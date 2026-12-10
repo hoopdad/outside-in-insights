@@ -1,0 +1,155 @@
+"""Microsoft Foundry Hosted Agent Invocation Server entrypoint (protocol 2.0.0).
+
+Serves POST /invocations via `azure.ai.agentserver.invocations.InvocationAgentServerHost`
+(installed via the `outside-in-agents[hosted]` optional extra) and dispatches to the
+workflow configured by `OUTSIDE_IN_WORKFLOW`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from outside_in_agents.config import Settings
+from outside_in_agents.models import FeedbackRequest
+from outside_in_agents.storage import create_storage_repository
+from outside_in_agents.workflows import (
+    run_feedback_provider_workflow,
+    run_news_scout_workflow,
+    run_research_author_workflow,
+    run_trusted_site_scout_workflow,
+)
+
+VALID_WORKFLOWS: tuple[str, ...] = (
+    "news_scout",
+    "trusted_site_scout",
+    "research_author",
+    "feedback_provider",
+)
+
+
+async def dispatch_invocation(
+    workflow_name: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Execute one Outside-in Insights workflow from an invocation JSON payload."""
+    if workflow_name not in VALID_WORKFLOWS:
+        raise ValueError(f"Unsupported workflow {workflow_name!r}; expected one of {VALID_WORKFLOWS}")
+
+    cfg = settings or Settings.from_env()
+    body = payload or {}
+    storage = create_storage_repository(cfg)
+    try:
+        await storage.ensure_seeded(include_demo_content=(cfg.agent_mode == "stub"))
+
+        if workflow_name == "news_scout":
+            raw_site_ids = body.get("site_ids")
+            site_ids = [str(s) for s in raw_site_ids] if isinstance(raw_site_ids, list) else None
+            run = await run_news_scout_workflow(cfg, storage, site_ids=site_ids)
+            return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
+
+        if workflow_name == "trusted_site_scout":
+            run = await run_trusted_site_scout_workflow(cfg, storage)
+            return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
+
+        if workflow_name == "research_author":
+            run = await run_research_author_workflow(cfg, storage)
+            return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
+
+        # feedback_provider
+        fb_payload = body.get("feedback") if isinstance(body.get("feedback"), dict) else body
+        feedback_req = FeedbackRequest.model_validate(fb_payload)
+        record, run = await run_feedback_provider_workflow(cfg, storage, feedback_req)
+        return {
+            "workflow": workflow_name,
+            "feedback": record.model_dump(mode="json"),
+            "run": run.model_dump(mode="json"),
+        }
+    finally:
+        await storage.close()
+
+
+def create_hosted_app(
+    workflow_name: str | None = None,
+    *,
+    enable_observability: bool = True,
+) -> Any:
+    """Create the Foundry Hosted Agent `InvocationAgentServerHost` ASGI application."""
+    selected = (workflow_name or os.environ.get("OUTSIDE_IN_WORKFLOW", "")).strip()
+    if selected not in VALID_WORKFLOWS:
+        raise ValueError(f"OUTSIDE_IN_WORKFLOW must be set to one of {VALID_WORKFLOWS}, got {selected!r}")
+
+    try:
+        from azure.ai.agentserver.invocations import InvocationAgentServerHost
+        from starlette.requests import Request
+        from starlette.responses import JSONResponse
+    except ImportError as exc:
+        raise RuntimeError(
+            "Foundry Hosted Agent server dependencies are not installed. "
+            "Install `outside-in-agents[hosted]` (azure-ai-agentserver-invocations==1.2.0, "
+            "azure-ai-agentserver-core==2.2.0)."
+        ) from exc
+
+    openapi_spec = {
+        "openapi": "3.1.0",
+        "info": {
+            "title": f"Outside-in Insights Hosted Workflow — {selected}",
+            "version": "0.1.0",
+        },
+        "paths": {
+            "/invocations": {
+                "post": {
+                    "summary": f"Invoke the {selected} Microsoft Agent Framework workflow.",
+                    "responses": {"200": {"description": "Workflow execution outcome"}},
+                }
+            }
+        },
+    }
+
+    host_kwargs: dict[str, Any] = {"openapi_spec": openapi_spec}
+    if not enable_observability or os.environ.get("OTEL_SDK_DISABLED", "").lower() == "true":
+        host_kwargs["configure_observability"] = None
+    app = InvocationAgentServerHost(**host_kwargs)
+
+    @app.invoke_handler
+    async def handle_invocation(request: Request) -> JSONResponse:
+        raw_body = await request.body()
+        payload: dict[str, Any] = {}
+        if raw_body:
+            try:
+                parsed = json.loads(raw_body.decode("utf-8"))
+                payload = parsed if isinstance(parsed, dict) else {"input": parsed}
+            except json.JSONDecodeError as exc:
+                return JSONResponse(
+                    {"error": f"Invalid JSON invocation body: {exc}"},
+                    status_code=400,
+                )
+        try:
+            result = await dispatch_invocation(selected, payload)
+            return JSONResponse(result, status_code=200)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc), "workflow": selected}, status_code=500)
+
+    return app
+
+
+def serve_hosted_workflow(
+    workflow_name: str | None = None,
+    *,
+    host: str = "0.0.0.0",
+    port: int | None = None,
+) -> None:
+    """Start the Foundry Hosted Agent server for the requested workflow."""
+    selected = (workflow_name or os.environ.get("OUTSIDE_IN_WORKFLOW", "")).strip()
+    app = create_hosted_app(selected)
+    resolved_port = port if port is not None else int(os.environ.get("PORT", "8088"))
+    app.run(host=host, port=resolved_port)
+
+
+if __name__ == "__main__":
+    serve_hosted_workflow()

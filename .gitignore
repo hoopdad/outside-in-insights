@@ -1,0 +1,64 @@
+# Environment-specific & local operator artifacts (public repo hygiene)
+initial-prompt.txt
+When we have a new valuable topic,.txt
+.env
+.env.*
+!.env.example
+*.local
+*.local.json
+*.local.ps1
+.npmrc
+pip.ini
+
+# Azure, Terraform, and deployment state
+.azure/
+.azure-cli/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!infra/terraform.tfvars.example
+*.tfplan
+tfplan
+tfplan*
+crash.log
+hosted/azure.yaml
+hosted/dist/
+run-logs/
+receipts/
+.bastion-browser/
+
+# Secrets, keys, certificates, VPN/browser profiles
+*.pem
+*.key
+*.pfx
+*.p12
+*.cer
+*.crt
+*.ovpn
+id_ed25519*
+id_rsa*
+known_hosts
+
+# Local data store & Python/Node build artifacts
+.local-data/
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+web/node_modules/
+web/dist/
+web/.vite/
+web/coverage/
+*.log
+.DS_Store
+Thumbs.db
+

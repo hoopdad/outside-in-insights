@@ -1,0 +1,365 @@
+variable "subscription_id" {
+  description = "Target Azure subscription ID for Outside-in Insights resources and shared lab data lookups."
+  type        = string
+
+  validation {
+    condition     = length(trimspace(var.subscription_id)) > 0
+    error_message = "subscription_id must be a non-empty Azure subscription ID."
+  }
+}
+
+variable "location" {
+  description = "Azure region for workload resources."
+  type        = string
+  default     = "eastus2"
+}
+
+variable "name_prefix" {
+  description = "Naming prefix applied to workload-owned resources."
+  type        = string
+  default     = "outside-in"
+}
+
+variable "resource_group_name" {
+  description = "Resource group created to own Outside-in Insights workload resources (UAMI, Container Apps, optional references)."
+  type        = string
+  default     = "outside-in-insights-rg"
+}
+
+# ---------------------------------------------------------------------------
+# Shared Lab Resources (Reused by Reference)
+# ---------------------------------------------------------------------------
+
+variable "foundry_resource_group_name" {
+  description = "Resource group containing the existing shared Microsoft Foundry (Cognitive Services) account."
+  type        = string
+}
+
+variable "foundry_account_name" {
+  description = "Name of the existing shared Microsoft Foundry account."
+  type        = string
+}
+
+variable "foundry_project_name" {
+  description = "Name of the new Microsoft Foundry project created under the shared Foundry account."
+  type        = string
+  default     = "outside-in-insights"
+}
+
+variable "storage_resource_group_name" {
+  description = "Resource group containing the existing shared Azure Storage account."
+  type        = string
+}
+
+variable "storage_account_name" {
+  description = "Name of the existing shared Azure Storage account."
+  type        = string
+}
+
+variable "storage_container_name" {
+  description = "Blob container name created via ARM control-plane on the shared Storage account."
+  type        = string
+  default     = "outside-in-insights"
+}
+
+variable "search_resource_group_name" {
+  description = "Resource group containing the existing shared Foundry IQ (Azure AI Search) service."
+  type        = string
+}
+
+variable "search_service_name" {
+  description = "Name of the existing shared Foundry IQ (Azure AI Search) service."
+  type        = string
+}
+
+variable "search_managed_identity_principal_id" {
+  description = "Optional principal ID of the shared AI Search service managed identity so it receives Storage Blob Data Contributor on the workload container."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "key_vault_resource_group_name" {
+  description = "Resource group containing the existing shared Azure Key Vault."
+  type        = string
+}
+
+variable "key_vault_name" {
+  description = "Name of the existing shared Azure Key Vault."
+  type        = string
+}
+
+variable "acr_resource_group_name" {
+  description = "Resource group containing the existing shared Azure Container Registry."
+  type        = string
+}
+
+variable "acr_name" {
+  description = "Name of the existing shared Azure Container Registry."
+  type        = string
+}
+
+variable "aca_environment_resource_group_name" {
+  description = "Resource group containing the existing internal Azure Container Apps Environment."
+  type        = string
+}
+
+variable "aca_environment_name" {
+  description = "Name of the existing internal Azure Container Apps Environment."
+  type        = string
+}
+
+# ---------------------------------------------------------------------------
+# Model Deployments, Foundry IQ, and Hosted Agents
+# ---------------------------------------------------------------------------
+
+variable "gpt_deployment_name" {
+  description = "Foundry deployment name for the primary reasoning model."
+  type        = string
+  default     = "gpt-6.2-sol"
+}
+
+variable "decision_deployment_name" {
+  description = "Foundry deployment name for the Microsoft Decision evaluator model."
+  type        = string
+  default     = "Decision-1.1"
+}
+
+variable "decision_model_name" {
+  description = "Logical Microsoft Decision model identifier sent to the Foundry model router/inference API."
+  type        = string
+  default     = "Microsoft-Decision-1.1"
+}
+
+variable "embedding_deployment_name" {
+  description = "Foundry deployment name for text embeddings used by Foundry IQ."
+  type        = string
+  default     = "text-embedding-3-large"
+}
+
+variable "foundry_iq_api_version" {
+  description = "Azure AI Search / Foundry IQ REST API version."
+  type        = string
+  default     = "2025-11-01-preview"
+}
+
+variable "foundry_iq_blob_ks_name" {
+  description = "Foundry IQ Azure Blob Knowledge Source name."
+  type        = string
+  default     = "outside-in-blob-ks"
+}
+
+variable "foundry_iq_web_ks_name" {
+  description = "Foundry IQ Web IQ Knowledge Source name."
+  type        = string
+  default     = "outside-in-web-iq"
+}
+
+variable "foundry_iq_research_kb_name" {
+  description = "Foundry IQ Knowledge Base name for the Research Author agent (blob-only, zero Internet)."
+  type        = string
+  default     = "outside-in-research-kb"
+}
+
+variable "foundry_iq_web_kb_name" {
+  description = "Foundry IQ Knowledge Base name for News Scout and Trusted Source Scout (Web IQ over Private Link)."
+  type        = string
+  default     = "outside-in-web-kb"
+}
+
+variable "hosted_news_scout_name" {
+  description = "Foundry Hosted Agent name for the News Scout workflow."
+  type        = string
+  default     = "outside-in-news-scout"
+}
+
+variable "hosted_trusted_site_scout_name" {
+  description = "Foundry Hosted Agent name for the Trusted Source Scout workflow."
+  type        = string
+  default     = "outside-in-trusted-site-scout"
+}
+
+variable "hosted_research_author_name" {
+  description = "Foundry Hosted Agent name for the Research Author workflow."
+  type        = string
+  default     = "outside-in-research-author"
+}
+
+variable "hosted_feedback_provider_name" {
+  description = "Foundry Hosted Agent name for the Feedback Provider workflow."
+  type        = string
+  default     = "outside-in-feedback-provider"
+}
+
+# ---------------------------------------------------------------------------
+# Container Apps Runtime & Images
+# ---------------------------------------------------------------------------
+
+variable "api_image" {
+  description = "Container image (recommended immutable digest) for the FastAPI/MAF backend. Defaults to placeholder_image during bootstrap."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "web_image" {
+  description = "Container image (recommended immutable digest) for the SPA + reverse-proxy web tier. Defaults to placeholder_image during bootstrap."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "placeholder_image" {
+  description = "Initial public quickstart image used before real application images are pushed to the private ACR."
+  type        = string
+  default     = "mcr.microsoft.com/k8se/quickstart:latest"
+}
+
+variable "api_target_port" {
+  description = "Container listening port for the real API container image (ignored while using placeholder_image)."
+  type        = number
+  default     = 8000
+}
+
+variable "web_target_port" {
+  description = "Container listening port for the real non-root web container image (ignored while using placeholder_image)."
+  type        = number
+  default     = 8080
+}
+
+variable "app_cpu" {
+  description = "vCPU allocation for each Container App."
+  type        = number
+  default     = 0.5
+}
+
+variable "app_memory" {
+  description = "Memory allocation for each Container App."
+  type        = string
+  default     = "1Gi"
+}
+
+variable "agent_mode" {
+  description = "Agent execution mode (Azure deployments require live Microsoft Foundry models: 'real')."
+  type        = string
+  default     = "real"
+
+  validation {
+    condition     = var.agent_mode == "real"
+    error_message = "agent_mode must be 'real' for Azure deployments."
+  }
+}
+
+variable "workflow_backend" {
+  description = "Workflow execution backend: 'local' (in-process MAF) or 'hosted' (Foundry Hosted Agents over Private Link)."
+  type        = string
+  default     = "local"
+
+  validation {
+    condition     = contains(["local", "hosted"], var.workflow_backend)
+    error_message = "workflow_backend must be either 'local' or 'hosted'."
+  }
+}
+
+variable "allow_direct_internet" {
+  description = "Whether agents may attempt direct outbound HTTP fetches. Keep false in deny-internet-outbound private subnets so retrieval flows exclusively through Web IQ over Private Link."
+  type        = bool
+  default     = false
+}
+
+# ---------------------------------------------------------------------------
+# Scheduled Container Apps Jobs (UTC Cron)
+# ---------------------------------------------------------------------------
+
+variable "enable_scheduled_jobs" {
+  description = "Provision scheduled Azure Container Apps Jobs for News Scout, Research Author, and Trusted Source Scout once api_image is set to a real application image."
+  type        = bool
+  default     = true
+}
+
+variable "news_scout_cron" {
+  description = "UTC 5-field cron expression for the scheduled News Scout Container Apps Job (default: daily at 06:00 UTC)."
+  type        = string
+  default     = "0 6 * * *"
+
+  validation {
+    condition     = length(regexall("\\S+", var.news_scout_cron)) == 5
+    error_message = "news_scout_cron must be a standard 5-field UTC cron expression (for example, \"0 6 * * *\")."
+  }
+}
+
+variable "research_author_cron" {
+  description = "UTC 5-field cron expression for the scheduled Research Author Container Apps Job (default: daily at 06:30 UTC, after News Scout)."
+  type        = string
+  default     = "30 6 * * *"
+
+  validation {
+    condition     = length(regexall("\\S+", var.research_author_cron)) == 5
+    error_message = "research_author_cron must be a standard 5-field UTC cron expression (for example, \"30 6 * * *\")."
+  }
+}
+
+variable "trusted_site_scout_cron" {
+  description = "UTC 5-field cron expression for the scheduled Trusted Source Scout Container Apps Job (default: weekly Mondays at 07:00 UTC)."
+  type        = string
+  default     = "0 7 * * 1"
+
+  validation {
+    condition     = length(regexall("\\S+", var.trusted_site_scout_cron)) == 5
+    error_message = "trusted_site_scout_cron must be a standard 5-field UTC cron expression (for example, \"0 7 * * 1\")."
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Identity & RBAC Grants
+# ---------------------------------------------------------------------------
+
+variable "hosted_agent_identities" {
+  description = "Optional map of logical hosted agent name => Entra ID principal ID to receive least-privilege Storage, Foundry, Decision-1.1, and AI Search RBAC grants."
+  type        = map(string)
+  default     = {}
+}
+
+variable "operator_principal_object_id" {
+  description = "Optional Entra ID object ID of an operator to grant Foundry Project Manager / User and Storage Blob Data Contributor on the workload container."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+# ---------------------------------------------------------------------------
+# Optional Reference-Only Static Web App & Policy Exception Controls
+# ---------------------------------------------------------------------------
+
+variable "enable_public_swa_reference" {
+  description = "Reference-only toggle (NOT recommended for private VNet deployments). When true, provisions an Azure Static Web App reference resource."
+  type        = bool
+  default     = false
+}
+
+variable "swa_location" {
+  description = "Supported Azure Static Web Apps region used only when enable_public_swa_reference = true."
+  type        = string
+  default     = "westeurope"
+}
+
+variable "apply_security_control_ignore_tag" {
+  description = "Optional tag toggle for organizations that use a temporary SecurityControl = 'Ignore' tag on reference public SWA deployments."
+  type        = bool
+  default     = false
+}
+
+variable "public_ip_first_party_tag" {
+  description = "Optional IP tag value if a Public IP is ever provisioned under policies requiring ipTags."
+  type        = string
+  default     = "/Unprivileged"
+}
+
+variable "tags" {
+  description = "Common tags applied to all workload-owned resources."
+  type        = map(string)
+  default = {
+    workload   = "outside-in-insights"
+    managed_by = "terraform"
+  }
+}

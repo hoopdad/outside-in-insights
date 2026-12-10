@@ -1,0 +1,139 @@
+# Outside-in Insights - Microsoft Foundry Hosted Agents (azd template)
+# Render to `hosted/azure.yaml` (gitignored) with your target Foundry project settings.
+# Never commit real Azure subscription IDs, resource names, private IPs, or secrets.
+
+name: outside-in-insights-hosted
+requiredVersions:
+  azd: ">=1.34.2"
+  extensions:
+    azure.ai.agents: ">=1.0.0-beta.18"
+
+services:
+  existing-foundry:
+    host: azure.ai.project
+    name: ${FOUNDRY_PROJECT_NAME}
+    endpoint: ${FOUNDRY_PROJECT_ENDPOINT}
+
+  outside-in-news-scout:
+    host: azure.ai.agent
+    project: ./dist/news_scout
+    kind: hosted
+    name: outside-in-news-scout
+    uses: [existing-foundry]
+    codeConfiguration:
+      runtime: python_3_14
+      entryPoint: main.py
+      dependencyResolution: remote_build
+    protocols:
+      - protocol: invocations
+        version: 2.0.0
+    container:
+      resources: { cpu: "0.5", memory: "1Gi" }
+    env:
+      OUTSIDE_IN_WORKFLOW: news_scout
+      OUTSIDE_IN_AGENT_MODE: ${OUTSIDE_IN_AGENT_MODE:-real}
+      OUTSIDE_IN_STORAGE_MODE: azure_blob
+      OUTSIDE_IN_AUTH_MODE: managed-identity
+      OUTSIDE_IN_ALLOW_DIRECT_INTERNET: "false"
+      OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT: ${FOUNDRY_PROJECT_ENDPOINT}
+      OUTSIDE_IN_GPT_DEPLOYMENT: ${OUTSIDE_IN_GPT_DEPLOYMENT:-gpt-6.2-sol}
+      OUTSIDE_IN_DECISION_DEPLOYMENT: ${OUTSIDE_IN_DECISION_DEPLOYMENT:-Decision-1.1}
+      OUTSIDE_IN_STORAGE_ACCOUNT_URL: ${OUTSIDE_IN_STORAGE_ACCOUNT_URL}
+      OUTSIDE_IN_STORAGE_CONTAINER: ${OUTSIDE_IN_STORAGE_CONTAINER:-outside-in-insights}
+      OUTSIDE_IN_SEARCH_ENDPOINT: ${OUTSIDE_IN_SEARCH_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_IQ_WEB_KS: ${OUTSIDE_IN_FOUNDRY_IQ_WEB_KS:-outside-in-web-iq}
+      OUTSIDE_IN_FOUNDRY_IQ_WEB_KB: ${OUTSIDE_IN_FOUNDRY_IQ_WEB_KB:-outside-in-web-kb}
+
+  outside-in-trusted-site-scout:
+    host: azure.ai.agent
+    project: ./dist/trusted_site_scout
+    kind: hosted
+    name: outside-in-trusted-site-scout
+    uses: [existing-foundry]
+    codeConfiguration:
+      runtime: python_3_14
+      entryPoint: main.py
+      dependencyResolution: remote_build
+    protocols:
+      - protocol: invocations
+        version: 2.0.0
+    container:
+      resources: { cpu: "0.5", memory: "1Gi" }
+    env:
+      OUTSIDE_IN_WORKFLOW: trusted_site_scout
+      OUTSIDE_IN_AGENT_MODE: ${OUTSIDE_IN_AGENT_MODE:-real}
+      OUTSIDE_IN_STORAGE_MODE: azure_blob
+      OUTSIDE_IN_AUTH_MODE: managed-identity
+      OUTSIDE_IN_ALLOW_DIRECT_INTERNET: "false"
+      OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT: ${FOUNDRY_PROJECT_ENDPOINT}
+      OUTSIDE_IN_GPT_DEPLOYMENT: ${OUTSIDE_IN_GPT_DEPLOYMENT:-gpt-6.2-sol}
+      OUTSIDE_IN_DECISION_DEPLOYMENT: ${OUTSIDE_IN_DECISION_DEPLOYMENT:-Decision-1.1}
+      OUTSIDE_IN_STORAGE_ACCOUNT_URL: ${OUTSIDE_IN_STORAGE_ACCOUNT_URL}
+      OUTSIDE_IN_STORAGE_CONTAINER: ${OUTSIDE_IN_STORAGE_CONTAINER:-outside-in-insights}
+      OUTSIDE_IN_SEARCH_ENDPOINT: ${OUTSIDE_IN_SEARCH_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_IQ_WEB_KS: ${OUTSIDE_IN_FOUNDRY_IQ_WEB_KS:-outside-in-web-iq}
+      OUTSIDE_IN_FOUNDRY_IQ_WEB_KB: ${OUTSIDE_IN_FOUNDRY_IQ_WEB_KB:-outside-in-web-kb}
+
+  outside-in-research-author:
+    host: azure.ai.agent
+    project: ./dist/research_author
+    kind: hosted
+    name: outside-in-research-author
+    uses: [existing-foundry]
+    codeConfiguration:
+      runtime: python_3_14
+      entryPoint: main.py
+      dependencyResolution: remote_build
+    protocols:
+      - protocol: invocations
+        version: 2.0.0
+    container:
+      resources: { cpu: "0.5", memory: "1Gi" }
+    env:
+      OUTSIDE_IN_WORKFLOW: research_author
+      OUTSIDE_IN_AGENT_MODE: ${OUTSIDE_IN_AGENT_MODE:-real}
+      OUTSIDE_IN_STORAGE_MODE: azure_blob
+      OUTSIDE_IN_AUTH_MODE: managed-identity
+      OUTSIDE_IN_ALLOW_DIRECT_INTERNET: "false"
+      OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT: ${FOUNDRY_PROJECT_ENDPOINT}
+      OUTSIDE_IN_GPT_DEPLOYMENT: ${OUTSIDE_IN_GPT_DEPLOYMENT:-gpt-6.2-sol}
+      OUTSIDE_IN_DECISION_DEPLOYMENT: ${OUTSIDE_IN_DECISION_DEPLOYMENT:-Decision-1.1}
+      OUTSIDE_IN_STORAGE_ACCOUNT_URL: ${OUTSIDE_IN_STORAGE_ACCOUNT_URL}
+      OUTSIDE_IN_STORAGE_CONTAINER: ${OUTSIDE_IN_STORAGE_CONTAINER:-outside-in-insights}
+      OUTSIDE_IN_SEARCH_ENDPOINT: ${OUTSIDE_IN_SEARCH_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_IQ_RESEARCH_KB: ${OUTSIDE_IN_FOUNDRY_IQ_RESEARCH_KB:-outside-in-research-kb}
+
+  outside-in-feedback-provider:
+    host: azure.ai.agent
+    project: ./dist/feedback_provider
+    kind: hosted
+    name: outside-in-feedback-provider
+    uses: [existing-foundry]
+    codeConfiguration:
+      runtime: python_3_14
+      entryPoint: main.py
+      dependencyResolution: remote_build
+    protocols:
+      - protocol: invocations
+        version: 2.0.0
+    container:
+      resources: { cpu: "0.5", memory: "1Gi" }
+    env:
+      OUTSIDE_IN_WORKFLOW: feedback_provider
+      OUTSIDE_IN_AGENT_MODE: ${OUTSIDE_IN_AGENT_MODE:-real}
+      OUTSIDE_IN_STORAGE_MODE: azure_blob
+      OUTSIDE_IN_AUTH_MODE: managed-identity
+      OUTSIDE_IN_ALLOW_DIRECT_INTERNET: "false"
+      OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT: ${FOUNDRY_PROJECT_ENDPOINT}
+      OUTSIDE_IN_GPT_DEPLOYMENT: ${OUTSIDE_IN_GPT_DEPLOYMENT:-gpt-6.2-sol}
+      OUTSIDE_IN_DECISION_DEPLOYMENT: ${OUTSIDE_IN_DECISION_DEPLOYMENT:-Decision-1.1}
+      OUTSIDE_IN_STORAGE_ACCOUNT_URL: ${OUTSIDE_IN_STORAGE_ACCOUNT_URL}
+      OUTSIDE_IN_STORAGE_CONTAINER: ${OUTSIDE_IN_STORAGE_CONTAINER:-outside-in-insights}
