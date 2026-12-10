@@ -1,0 +1,69 @@
+# Outside-in Insights - Sanitized Terraform Variables Example
+# Copy to `infra/terraform.tfvars` (gitignored) and replace every `<placeholder>`
+# with values for your target Azure environment.
+# NEVER commit real subscription IDs, tenant IDs, resource names, private IPs, or secrets.
+
+subscription_id     = "<subscription-id>"
+location            = "swedencentral"
+name_prefix         = "outside-in"
+resource_group_name = "outside-in-insights-rg"
+
+# Existing shared lab resources to reuse
+foundry_resource_group_name = "<your-foundry-rg>"
+foundry_account_name        = "<your-foundry-account>"
+foundry_project_name        = "outside-in-insights"
+
+storage_resource_group_name = "<your-storage-rg>"
+storage_account_name        = "<your-storage-account>"
+storage_container_name      = "outside-in-insights"
+
+search_resource_group_name           = "<your-search-rg>"
+search_service_name                  = "<your-search-service>"
+search_managed_identity_principal_id = "<search-mi-principal-id>"
+
+key_vault_resource_group_name = "<your-key-vault-rg>"
+key_vault_name                = "<your-key-vault>"
+
+acr_resource_group_name = "<your-acr-rg>"
+acr_name                = "<your-acr-name>"
+
+aca_environment_resource_group_name = "<your-aca-rg>"
+aca_environment_name                = "<your-aca-environment>"
+
+# Model deployments hosted on the shared Foundry account
+gpt_deployment_name       = "gpt-6.2-sol"
+decision_deployment_name  = "Decision-1.1"
+decision_model_name       = "Microsoft-Decision-1.1"
+embedding_deployment_name = "text-embedding-3-large"
+
+# Container images (leave null on first bootstrap apply to use placeholder_image,
+# then update to immutable ACR digests after pushing images)
+api_image = null # e.g. "<your-acr-name>.azurecr.io/outside-in-api@sha256:<digest>"
+web_image = null # e.g. "<your-acr-name>.azurecr.io/outside-in-web@sha256:<digest>"
+
+app_cpu    = 0.5
+app_memory = "1Gi"
+
+# Workflow execution mode
+agent_mode            = "real"
+workflow_backend      = "local" # Switch to "hosted" once Foundry Hosted Agents are deployed
+allow_direct_internet = false   # Keep false in deny-internet-outbound subnets (uses Web IQ over Private Link)
+
+# Optional Entra ID RBAC assignments
+operator_principal_object_id = "<operator-entra-object-id>"
+hosted_agent_identities = {
+  # "news-scout"         = "<hosted-agent-principal-id>"
+  # "trusted-site-scout" = "<hosted-agent-principal-id>"
+  # "research-author"    = "<hosted-agent-principal-id>"
+  # "feedback-provider"  = "<hosted-agent-principal-id>"
+}
+
+# Recommended internal ACA deployment keeps the reference SWA disabled
+enable_public_swa_reference       = false
+apply_security_control_ignore_tag = false
+public_ip_first_party_tag         = "/Unprivileged"
+
+tags = {
+  workload   = "outside-in-insights"
+  managed_by = "terraform"
+}

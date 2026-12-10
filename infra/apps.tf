@@ -1,0 +1,256 @@
+locals {
+  api_effective_image = coalesce(var.api_image, var.placeholder_image)
+  web_effective_image = coalesce(var.web_image, var.placeholder_image)
+
+  api_using_placeholder = local.api_effective_image == var.placeholder_image
+  web_using_placeholder = local.web_effective_image == var.placeholder_image
+
+  # The quickstart bootstrap image serves HTTP on port 80; real non-root containers
+  # use unprivileged ports (8000 for FastAPI, 8080 for nginx).
+  api_target_port = local.api_using_placeholder ? 80 : var.api_target_port
+  web_target_port = local.web_using_placeholder ? 80 : var.web_target_port
+}
+
+resource "azurerm_container_app" "api" {
+  name                         = "${var.name_prefix}-api"
+  container_app_environment_id = data.azurerm_container_app_environment.shared.id
+  resource_group_name          = azurerm_resource_group.this.name
+  revision_mode                = "Single"
+  tags                         = var.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [azurerm_user_assigned_identity.workload.id]
+  }
+
+  registry {
+    server   = data.azurerm_container_registry.shared.login_server
+    identity = azurerm_user_assigned_identity.workload.id
+  }
+
+  ingress {
+    external_enabled = false
+    # Internal-only ingress is reachable exclusively inside the ACA environment mesh;
+    # allowing HTTP on port 80 avoids 301 redirect loops from same-origin nginx proxy_pass.
+    allow_insecure_connections = true
+    target_port                = local.api_target_port
+    transport                  = "http"
+
+    traffic_weight {
+      latest_revision = true
+      percentage      = 100
+    }
+  }
+
+  template {
+    min_replicas = 1
+    max_replicas = 3
+
+    container {
+      name   = "api"
+      image  = local.api_effective_image
+      cpu    = var.app_cpu
+      memory = var.app_memory
+
+      env {
+        name  = "OUTSIDE_IN_AGENT_MODE"
+        value = var.agent_mode
+      }
+      env {
+        name  = "OUTSIDE_IN_STORAGE_MODE"
+        value = "azure_blob"
+      }
+      env {
+        name  = "OUTSIDE_IN_WORKFLOW_BACKEND"
+        value = var.workflow_backend
+      }
+      env {
+        name  = "OUTSIDE_IN_AUTH_MODE"
+        value = "managed-identity"
+      }
+      env {
+        name  = "AZURE_CLIENT_ID"
+        value = azurerm_user_assigned_identity.workload.client_id
+      }
+      env {
+        name  = "OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT"
+        value = local.foundry_openai_endpoint
+      }
+      env {
+        name  = "OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT"
+        value = local.foundry_services_endpoint
+      }
+      env {
+        name  = "OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT"
+        value = local.foundry_project_endpoint
+      }
+      env {
+        name  = "OUTSIDE_IN_GPT_DEPLOYMENT"
+        value = var.gpt_deployment_name
+      }
+      env {
+        name  = "OUTSIDE_IN_DECISION_DEPLOYMENT"
+        value = var.decision_deployment_name
+      }
+      env {
+        name  = "OUTSIDE_IN_DECISION_MODEL_NAME"
+        value = var.decision_model_name
+      }
+      env {
+        name  = "OUTSIDE_IN_EMBEDDING_DEPLOYMENT"
+        value = var.embedding_deployment_name
+      }
+      env {
+        name  = "OUTSIDE_IN_STORAGE_ACCOUNT_URL"
+        value = local.storage_blob_endpoint
+      }
+      env {
+        name  = "OUTSIDE_IN_STORAGE_CONTAINER"
+        value = var.storage_container_name
+      }
+      env {
+        name  = "OUTSIDE_IN_STORAGE_RESOURCE_ID"
+        value = data.azurerm_storage_account.shared.id
+      }
+      env {
+        name  = "OUTSIDE_IN_SEARCH_ENDPOINT"
+        value = local.search_endpoint
+      }
+      env {
+        name  = "OUTSIDE_IN_FOUNDRY_IQ_API_VERSION"
+        value = var.foundry_iq_api_version
+      }
+      env {
+        name  = "OUTSIDE_IN_FOUNDRY_IQ_BLOB_KS"
+        value = var.foundry_iq_blob_ks_name
+      }
+      env {
+        name  = "OUTSIDE_IN_FOUNDRY_IQ_WEB_KS"
+        value = var.foundry_iq_web_ks_name
+      }
+      env {
+        name  = "OUTSIDE_IN_FOUNDRY_IQ_RESEARCH_KB"
+        value = var.foundry_iq_research_kb_name
+      }
+      env {
+        name  = "OUTSIDE_IN_FOUNDRY_IQ_WEB_KB"
+        value = var.foundry_iq_web_kb_name
+      }
+      env {
+        name  = "OUTSIDE_IN_HOSTED_NEWS_SCOUT"
+        value = var.hosted_news_scout_name
+      }
+      env {
+        name  = "OUTSIDE_IN_HOSTED_TRUSTED_SITE_SCOUT"
+        value = var.hosted_trusted_site_scout_name
+      }
+      env {
+        name  = "OUTSIDE_IN_HOSTED_RESEARCH_AUTHOR"
+        value = var.hosted_research_author_name
+      }
+      env {
+        name  = "OUTSIDE_IN_HOSTED_FEEDBACK_PROVIDER"
+        value = var.hosted_feedback_provider_name
+      }
+      env {
+        name  = "OUTSIDE_IN_ALLOW_DIRECT_INTERNET"
+        value = tostring(var.allow_direct_internet)
+      }
+
+      dynamic "readiness_probe" {
+        for_each = local.api_using_placeholder ? [] : [1]
+        content {
+          transport               = "HTTP"
+          port                    = local.api_target_port
+          path                    = "/health"
+          initial_delay           = 5
+          interval_seconds        = 15
+          timeout                 = 5
+          failure_count_threshold = 3
+        }
+      }
+    }
+  }
+
+  depends_on = [
+    azapi_resource.foundry_project,
+    azapi_resource.storage_container,
+    azurerm_role_assignment.acr_pull_workload,
+    azurerm_role_assignment.storage_blob_workload,
+    azurerm_role_assignment.foundry_openai_user_workload,
+    azurerm_role_assignment.foundry_cognitive_user_workload,
+    azurerm_role_assignment.foundry_decision_invoke_workload,
+    azurerm_role_assignment.foundry_user_workload,
+    azurerm_role_assignment.foundry_agent_consumer_workload,
+    azurerm_role_assignment.search_index_data_workload,
+    azurerm_role_assignment.search_service_contributor_workload,
+    azurerm_role_assignment.key_vault_secrets_user_workload,
+  ]
+}
+
+resource "azurerm_container_app" "web" {
+  name                         = "${var.name_prefix}-web"
+  container_app_environment_id = data.azurerm_container_app_environment.shared.id
+  resource_group_name          = azurerm_resource_group.this.name
+  revision_mode                = "Single"
+  tags                         = var.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [azurerm_user_assigned_identity.workload.id]
+  }
+
+  registry {
+    server   = data.azurerm_container_registry.shared.login_server
+    identity = azurerm_user_assigned_identity.workload.id
+  }
+
+  ingress {
+    # Because the shared ACA Environment is internal-only, external_enabled = true
+    # exposes HTTPS solely on the environment's private VNet static IP (zero Public IP).
+    external_enabled           = true
+    allow_insecure_connections = false
+    target_port                = local.web_target_port
+    transport                  = "http"
+
+    traffic_weight {
+      latest_revision = true
+      percentage      = 100
+    }
+  }
+
+  template {
+    min_replicas = 1
+    max_replicas = 2
+
+    container {
+      name   = "web"
+      image  = local.web_effective_image
+      cpu    = var.app_cpu
+      memory = var.app_memory
+
+      env {
+        name  = "API_UPSTREAM"
+        value = "${azurerm_container_app.api.name}:80"
+      }
+
+      dynamic "readiness_probe" {
+        for_each = local.web_using_placeholder ? [] : [1]
+        content {
+          transport               = "HTTP"
+          port                    = local.web_target_port
+          path                    = "/health"
+          initial_delay           = 3
+          interval_seconds        = 15
+          timeout                 = 5
+          failure_count_threshold = 3
+        }
+      }
+    }
+  }
+
+  depends_on = [
+    azurerm_role_assignment.acr_pull_workload,
+    azurerm_container_app.api,
+  ]
+}

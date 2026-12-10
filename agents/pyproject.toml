@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=75.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "outside-in-agents"
+version = "0.1.0"
+description = "Outside-in Insights multi-agent workflows built with Microsoft Agent Framework, Microsoft Decision 1.1, GPT Sol 6.2, Foundry IQ, and Web IQ."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "agent-framework-core>=1.0",
+    "agent-framework-openai>=1.8.2",
+    "aiohttp>=3.13",
+    "azure-identity>=1.19",
+    "azure-storage-blob>=12.24",
+    "httpx>=0.28",
+    "pydantic>=2.10",
+    "beautifulsoup4>=4.12",
+    "certifi>=2025.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+]
+hosted = [
+    "azure-ai-agentserver-invocations==1.2.0",
+    "azure-ai-agentserver-core==2.2.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]

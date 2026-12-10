@@ -1,0 +1,18 @@
+"""Foundry Hosted Agent entrypoint for the offline Research Author workflow."""
+
+from __future__ import annotations
+
+import os
+
+from outside_in_agents.hosted_entrypoint import serve_hosted_workflow
+
+os.environ.setdefault("OUTSIDE_IN_WORKFLOW", "research_author")
+os.environ["OUTSIDE_IN_ALLOW_DIRECT_INTERNET"] = "false"
+
+
+def main() -> None:
+    serve_hosted_workflow("research_author")
+
+
+if __name__ == "__main__":
+    main()

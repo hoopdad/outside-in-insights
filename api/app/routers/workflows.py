@@ -1,0 +1,71 @@
+"""Workflows router: trigger MAF / Foundry Hosted Agent workflows and inspect run history."""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Body, HTTPException, Query
+from outside_in_agents.models import FeedbackRequest, WorkflowRun
+from pydantic import BaseModel, Field
+
+from ..deps import CANONICAL_WORKFLOWS, ContainerDep
+
+router = APIRouter(prefix="/api/workflows", tags=["workflows"])
+
+
+class WorkflowRunPayload(BaseModel):
+    site_ids: list[str] | None = None
+    message: str | None = Field(default=None, max_length=2000)
+    target_type: Literal["article", "site", "adhoc"] = "adhoc"
+    target_id: str | None = Field(default=None, max_length=200)
+    target_label: str | None = Field(default=None, max_length=300)
+
+
+class WorkflowRunsListResponse(BaseModel):
+    items: list[WorkflowRun]
+    total: int
+
+
+@router.post("/{workflow_name}/run", response_model=WorkflowRun)
+async def run_workflow(
+    workflow_name: str,
+    container: ContainerDep,
+    payload: Annotated[WorkflowRunPayload | None, Body()] = None,
+) -> WorkflowRun:
+    if workflow_name not in CANONICAL_WORKFLOWS:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown workflow '{workflow_name}'. Valid workflows: {', '.join(CANONICAL_WORKFLOWS)}.",
+        )
+
+    feedback_req: FeedbackRequest | None = None
+    site_ids: list[str] | None = payload.site_ids if payload else None
+
+    if workflow_name == "feedback_provider":
+        raw_message = (payload.message or "").strip() if payload else ""
+        if not raw_message:
+            raise HTTPException(
+                status_code=422,
+                detail="Running 'feedback_provider' requires a non-empty 'message' field in the request body.",
+            )
+        feedback_req = FeedbackRequest(
+            message=raw_message,
+            target_type=payload.target_type if payload else "adhoc",
+            target_id=payload.target_id if payload else None,
+            target_label=payload.target_label if payload else None,
+        )
+
+    return await container.dispatcher.run_workflow(
+        workflow_name,
+        site_ids=site_ids,
+        feedback_request=feedback_req,
+    )
+
+
+@router.get("/runs", response_model=WorkflowRunsListResponse)
+async def list_workflow_runs(
+    container: ContainerDep,
+    limit: int = Query(default=30, ge=1, le=200),
+) -> WorkflowRunsListResponse:
+    runs = await container.storage.list_workflow_runs(limit=limit)
+    return WorkflowRunsListResponse(items=runs, total=len(runs))
