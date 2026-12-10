@@ -268,6 +268,49 @@ variable "allow_direct_internet" {
 }
 
 # ---------------------------------------------------------------------------
+# Scheduled Container Apps Jobs (UTC Cron)
+# ---------------------------------------------------------------------------
+
+variable "enable_scheduled_jobs" {
+  description = "Provision scheduled Azure Container Apps Jobs for News Scout, Research Author, and Trusted Source Scout once api_image is set to a real application image."
+  type        = bool
+  default     = true
+}
+
+variable "news_scout_cron" {
+  description = "UTC 5-field cron expression for the scheduled News Scout Container Apps Job (default: daily at 06:00 UTC)."
+  type        = string
+  default     = "0 6 * * *"
+
+  validation {
+    condition     = length(regexall("\\S+", var.news_scout_cron)) == 5
+    error_message = "news_scout_cron must be a standard 5-field UTC cron expression (for example, \"0 6 * * *\")."
+  }
+}
+
+variable "research_author_cron" {
+  description = "UTC 5-field cron expression for the scheduled Research Author Container Apps Job (default: daily at 06:30 UTC, after News Scout)."
+  type        = string
+  default     = "30 6 * * *"
+
+  validation {
+    condition     = length(regexall("\\S+", var.research_author_cron)) == 5
+    error_message = "research_author_cron must be a standard 5-field UTC cron expression (for example, \"30 6 * * *\")."
+  }
+}
+
+variable "trusted_site_scout_cron" {
+  description = "UTC 5-field cron expression for the scheduled Trusted Source Scout Container Apps Job (default: weekly Mondays at 07:00 UTC)."
+  type        = string
+  default     = "0 7 * * 1"
+
+  validation {
+    condition     = length(regexall("\\S+", var.trusted_site_scout_cron)) == 5
+    error_message = "trusted_site_scout_cron must be a standard 5-field UTC cron expression (for example, \"0 7 * * 1\")."
+  }
+}
+
+# ---------------------------------------------------------------------------
 # Identity & RBAC Grants
 # ---------------------------------------------------------------------------
 

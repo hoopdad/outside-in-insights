@@ -43,7 +43,7 @@ async def dispatch_invocation(
     body = payload or {}
     storage = create_storage_repository(cfg)
     try:
-        await storage.ensure_seeded()
+        await storage.ensure_seeded(include_demo_content=(cfg.agent_mode == "stub"))
 
         if workflow_name == "news_scout":
             raw_site_ids = body.get("site_ids")

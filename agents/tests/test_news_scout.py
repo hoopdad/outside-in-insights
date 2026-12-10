@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from outside_in_agents.config import Settings
+from outside_in_agents.foundry_iq import FoundryIQClient
 from outside_in_agents.models import SiteRecord
 from outside_in_agents.storage import LocalFileStorageRepository
 from outside_in_agents.web_crawler import FetchedPage, WebCrawler
@@ -142,3 +145,124 @@ async def test_news_scout_three_consecutive_days_pauses_and_alerts_then_retry_re
     crawls = await seeded_storage.list_crawl_items(site_id=target.id)
     assert len(crawls) == 1
     assert "Actuarial Reserving" in crawls[0].title
+
+
+class _MockWebIQClient(FoundryIQClient):
+    """Simulates live Azure Web IQ responses to verify metadata cleaning and attribution."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        storage: LocalFileStorageRepository,
+        responses_by_domain: dict[str, dict[str, Any]],
+    ) -> None:
+        super().__init__(settings, storage=storage)
+        self._responses_by_domain = responses_by_domain
+
+    @property
+    def is_live_azure(self) -> bool:
+        return True
+
+    async def retrieve_from_web_iq(
+        self,
+        query: str,
+        allowed_domains: list[str] | None = None,
+        top: int = 5,
+    ) -> list[dict[str, Any]]:
+        domain = (allowed_domains or [""])[0]
+        raw = self._responses_by_domain.get(domain)
+        if not raw:
+            return []
+        return self._normalize_retrieve_response(raw, top=top)
+
+
+@pytest.mark.asyncio
+async def test_news_scout_web_iq_capture_cleans_metadata_and_extracts_outbound_links(
+    stub_settings: Settings,
+    work_dir: Path,
+) -> None:
+    repo = LocalFileStorageRepository(work_dir)
+    try:
+        await repo.ensure_seeded()  # 7 healthy trusted sites, 0 demo articles/crawls
+        stub_settings.allow_direct_internet = False
+
+        mock_web_iq = _MockWebIQClient(
+            stub_settings,
+            repo,
+            responses_by_domain={
+                "www.iii.org": {
+                    "references": [
+                        {
+                            "docKey": "ref-0",
+                            "title": "Wildfire &amp; Hail Deductible Shifts in 2026  ",
+                            "url": "https://www.iii.org/article/wildfire-hail-deductibles-2026#top",
+                            "content": (
+                                "Property insurers report stronger combined-ratio stability after adopting "
+                                "percentage hail deductibles, citing testing from https://www.ibhs.org/hail/ "
+                                "while ignoring internal http://127.0.0.1/private references."
+                            ),
+                            "sourceData": {
+                                "publishedDate": "2026-12-09T14:30:00Z",
+                                "outboundLinks": ["https://www.actuary.org/publications"],
+                            },
+                        },
+                        {
+                            # Cross-domain trusted hit returned by Web IQ should attribute to Swiss Re, not III.
+                            "docKey": "ref-1",
+                            "title": "ref-1",
+                            "url": "https://www.swissre.com/institute/sigma-catastrophe-outlook-2026.html",
+                            "snippet": "Swiss Re Institute projects $145B in global insured catastrophe losses.",
+                        },
+                        {
+                            # Unsafe URL must be rejected cleanly.
+                            "docKey": "ref-bad",
+                            "title": "Internal Metadata",
+                            "url": "http://169.254.169.254/latest/meta-data/",
+                            "snippet": "Should never be stored.",
+                        },
+                    ]
+                },
+                "www.swissre.com": {
+                    "references": [
+                        {
+                            # Duplicate of the URL already captured above must be deduplicated cleanly.
+                            "docKey": "ref-dup",
+                            "title": "Sigma Catastrophe Outlook 2026",
+                            "url": "https://www.swissre.com/institute/sigma-catastrophe-outlook-2026.html",
+                            "snippet": "Duplicate entry.",
+                        }
+                    ]
+                },
+            },
+        )
+
+        run = await run_news_scout_workflow(
+            stub_settings,
+            repo,
+            site_ids=["site-iii", "site-swissre"],
+            foundry_iq=mock_web_iq,
+        )
+
+        assert run.status == "succeeded"
+        assert run.artifacts_created == 2
+
+        crawls = await repo.list_crawl_items()
+        assert len(crawls) == 2
+        by_url = {c.url: c for c in crawls}
+
+        iii_item = by_url["https://www.iii.org/article/wildfire-hail-deductibles-2026"]
+        assert iii_item.site_id == "site-iii"
+        assert iii_item.site_name == "Insurance Information Institute"
+        assert iii_item.title == "Wildfire & Hail Deductible Shifts in 2026"
+        assert iii_item.published_at == "2026-12-09T14:30:00Z"
+        assert "https://www.ibhs.org/hail/" in iii_item.outbound_links
+        assert "https://www.actuary.org/publications" in iii_item.outbound_links
+        assert all("127.0.0.1" not in link for link in iii_item.outbound_links)
+
+        swissre_item = by_url["https://www.swissre.com/institute/sigma-catastrophe-outlook-2026.html"]
+        assert swissre_item.site_id == "site-swissre"
+        assert swissre_item.site_name == "Swiss Re Institute"
+        assert swissre_item.title == "Sigma Catastrophe Outlook 2026"
+        assert "169.254.169.254" not in by_url
+    finally:
+        await repo.close()

@@ -65,6 +65,15 @@ export function isSafeHttpUrl(rawUrl: string): boolean {
   }
 }
 
+export function extractHostname(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.hostname.replace(/^www\./i, "");
+  } catch {
+    return null;
+  }
+}
+
 export type RichBlock =
   | { type: "heading"; text: string }
   | { type: "list"; items: string[] }

@@ -122,8 +122,9 @@ npm run dev
 ### 4. Explore the App at `http://localhost:5173`
 
 - **Today's News** (landing view):
-  - Browse research articles in reverse chronological order with blog-style pagination and a highlighted **Top Story** (ranked by breadth of impact and novelty).
-  - Switch each brief across **2 Sentences** (summary), **2 Paragraphs** (overview), and **2 Pages** (deep dive with cross-article connections).
+  - Starts with **zero seeded demo articles** (initialization seeds only **Owner Goals** and initial **trusted Web IQ sites**). Trigger **News Scout** followed by **Research Author** from the Goals & Workflows drawer (or let the scheduled Azure Container Apps Jobs run in Azure) to author live briefs.
+  - Browse live research articles in reverse chronological order with blog-style pagination and a highlighted **Top Story** (ranked by breadth of impact and novelty).
+  - Switch each brief across the 4-tab attribution view: **2 Sentences** (summary), **2 Paragraphs** (overview), **2 Pages** (deep dive with cross-article connections), and **References** (grounded source URLs and citations).
   - Check the **3-day unreachable site alert** banner whenever a trusted source fails connectivity checks for three consecutive days (News Scout pauses retries until the owner acts).
   - Click the collapsed feedback icon on any article card—or use the permanently expanded single-turn **"Feedback for Outside-in"** card at the bottom—and press **Enter** to submit feedback. The Feedback Provider validates inclusion against core goals using `gpt-6.2-sol` + `Microsoft-Decision-1.1` and returns a 1-paragraph impact assessment.
 - **Trusted Sites**:
@@ -223,7 +224,12 @@ api_image = "<your-acr-name>.azurecr.io/outside-in/api@sha256:<api-digest>"
 web_image = "<your-acr-name>.azurecr.io/outside-in/web@sha256:<web-digest>"
 ```
 
-Re-apply Terraform to switch both Container Apps from the bootstrap placeholder (port `80`) to the hardened non-root containers (API `:8000`, Web `:8080`) with `/health` readiness probes enabled:
+Re-apply Terraform to switch both Container Apps from the bootstrap placeholder (port `80`) to the hardened non-root containers (API `:8000`, Web `:8080`) with `/health` readiness probes enabled, and to provision the three **Scheduled Azure Container Apps Jobs** (`infra/jobs.tf`, reusing `api_image` with zero Public IPs and zero extra images):
+
+- **News Scout** (`news-scout-job`): `0 6 * * *` (daily at 06:00 UTC)
+- **Research Author** (`research-author-job`): `30 6 * * *` (daily at 06:30 UTC, after News Scout)
+- **Trusted Source Scout** (`site-scout-job`): `0 7 * * 1` (weekly Mondays at 07:00 UTC)
+- *(**Feedback Provider** runs event-driven on owner UI submissions; customize `enable_scheduled_jobs` and the `*_cron` variables in `infra/terraform.tfvars`.)*
 
 ```powershell
 pwsh -NoProfile -File .\scripts\Deploy-OutsideInLab.ps1 -Step Terraform

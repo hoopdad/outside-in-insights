@@ -24,7 +24,9 @@ flowchart TB
         subgraph ACAEnv["Internal ACA Environment (&lt;aca-private-static-ip&gt;)"]
             Web["outside-in-web (nginx-unprivileged :8080)<br/>VNet-Only HTTPS Ingress<br/>SPA + Same-Origin /api/* Proxy"]
             API["outside-in-api (FastAPI + MAF :8000)<br/>Environment-Internal Ingress Only<br/>UAMI: outside-in-id"]
+            Jobs["3 Scheduled ACA Jobs (infra/jobs.tf)<br/>News Scout 06:00 UTC | Research Author 06:30 UTC<br/>Trusted Source Scout Mon 07:00 UTC"]
             Web -- "HTTP internal mesh<br/>API_UPSTREAM=outside-in-api:80" --> API
+            Jobs -- "HTTP internal mesh<br/>http://outside-in-api" --> API
         end
 
         subgraph Workflows["4 MAF Workflows (In-Process local or Foundry Hosted Agents)"]
@@ -67,10 +69,10 @@ flowchart TB
   │        │  GET /             -> React/Vite SPA                       │
   │        │  /api/*            -> proxy_pass http://outside-in-api:80  │
   │        ▼                                                            │
-  │   outside-in-api (internal-only ingress, FastAPI :8000, UAMI)       │
-  │        │                                                            │
-  │        ├── Workflow Backend: local (in-process MAF) OR              │
-  │        │                     hosted (Foundry Hosted Agents)         │
+  │   outside-in-api (internal-only ingress, FastAPI :8000, UAMI) ◄──── │ 3 Scheduled ACA Jobs
+  │        │                                                            │ (news_scout, research_author,
+  │        ├── Workflow Backend: local (in-process MAF) OR              │  trusted_site_scout via
+  │        │                     hosted (Foundry Hosted Agents)         │  http://outside-in-api)
   │        ▼                                                            │
   │   ┌──────────────────────────────────────────────────────────────┐  │
   │   │  Primary Agent (gpt-6.2-sol) ──► Microsoft-Decision-1.1      │  │
@@ -87,20 +89,30 @@ flowchart TB
      - outside-in-web-iq (web)   - owner goals & core instructions
      - outside-in-blob-ks        - live feedback addendums (per-agent)
      - outside-in-web-kb         - crawled items & 3-day health tracker
-     - outside-in-research-kb    - research briefs (2s / 2p / 2pg)
+     - outside-in-research-kb    - live research briefs (2s/2p/2pg + References)
 ```
 
 ### Agents & Workflow Contracts
 
 All four workflows follow the same **Primary Agent -> `Microsoft-Decision-1.1` Evaluator** bounded revision loop (`OUTSIDE_IN_MAX_REVISIONS=3`): if the evaluator returns `NO` on any compliance criterion (format compliance, owner goal alignment, target language, adherence to core + feedback addendum instructions), the workflow feeds the critique back to the primary agent until approved or capped.
 
-| Agent | Workflow | Model | Knowledge / Data Access | Direct Internet | Primary Responsibility & Storage Artifacts |
-| --- | --- | --- | --- | --- | --- |
-| **News Scout** | News Scout Workflow (`outside-in-news-scout`) | `gpt-6.2-sol` | Web IQ (`outside-in-web-kb`, `kind: "web"`) + Blob Storage | **No** (Web IQ over Private Link) | Checks trusted sites for content published since last visit, records visit history, stores extracted items + metadata, and raises a UI alert + pauses retries after 3 consecutive unreachable days. |
-| **Trusted Source Scout** | Trusted Source Scout Workflow (`outside-in-trusted-site-scout`) | `gpt-6.2-sol` | Web IQ (`outside-in-web-kb`, `kind: "web"`) + Blob Storage | **No** (Web IQ over Private Link) | Inspects outbound links from trusted sites, evaluates goal relevance, rejects predominantly AI-generated ("AI slop") or plagiarized sources, and queues candidate domains for owner inclusion/exclusion. Approved sites sync into Web IQ. |
-| **Research Author** | Research Author Workflow (`outside-in-research-author`) | `gpt-6.2-sol` | Foundry IQ Blob KB (`outside-in-research-kb`, `kind: "azureBlob"`) + Blob Storage | **Never** (Strictly offline by design & network) | Synthesizes newly ingested blob items without Internet access into a **2-sentence**, **2-paragraph**, and **2-page** research brief with cross-article connections, and ranks the most important daily item by breadth of impact and novelty. |
-| **Feedback Provider** | Feedback Provider Workflow (`outside-in-feedback-provider`) | `gpt-6.2-sol` | Blob Storage (goals + existing addendums) | **No** | Accepts single-turn feedback (per-article, per-site, or ad-hoc), routes it to the target agent(s), de-duplicates and resolves conflicting rules against core goals, writes addendum updates, and returns inclusion status plus a 1-paragraph impact assessment. |
-| **Evaluator** | Embedded Gate in all 4 Workflows | `Microsoft-Decision-1.1` (`Decision-1.1`) | Workflow payload + Goals + Addendums | **No** | Binary yes/no quality gate verifying format adherence, goal connection, owner language, and compliance with core and feedback-driven instructions; either approves completion or returns actionable revision feedback. |
+| Agent | Workflow | Trigger / Schedule | Model | Knowledge / Data Access | Direct Internet | Primary Responsibility & Storage Artifacts |
+| --- | --- | --- | --- | --- | --- | --- |
+| **News Scout** | News Scout Workflow (`outside-in-news-scout`) | Scheduled ACA Job (`0 6 * * *`, daily 06:00 UTC) + on-demand | `gpt-6.2-sol` | Web IQ (`outside-in-web-kb`, `kind: "web"`) + Blob Storage | **No** (Web IQ over Private Link) | Checks trusted sites for content published since last visit, records visit history, stores extracted items + metadata, and raises a UI alert + pauses retries after 3 consecutive unreachable days. |
+| **Trusted Source Scout** | Trusted Source Scout Workflow (`outside-in-trusted-site-scout`) | Scheduled ACA Job (`0 7 * * 1`, Mondays 07:00 UTC) + on-demand | `gpt-6.2-sol` | Web IQ (`outside-in-web-kb`, `kind: "web"`) + Blob Storage | **No** (Web IQ over Private Link) | Inspects outbound links from trusted sites, evaluates goal relevance, rejects predominantly AI-generated ("AI slop") or plagiarized sources, and queues candidate domains for owner inclusion/exclusion. Approved sites sync into Web IQ. |
+| **Research Author** | Research Author Workflow (`outside-in-research-author`) | Scheduled ACA Job (`30 6 * * *`, daily 06:30 UTC, after News Scout) + on-demand | `gpt-6.2-sol` | Foundry IQ Blob KB (`outside-in-research-kb`, `kind: "azureBlob"`) + Blob Storage | **Never** (Strictly offline by design & network) | Synthesizes newly ingested blob items without Internet access into a live research brief presented across four tabs (**`2 Sentences | 2 Paragraphs | 2 Pages | References`**) with source attribution and cross-article connections, and ranks the top daily story by breadth of impact and novelty. |
+| **Feedback Provider** | Feedback Provider Workflow (`outside-in-feedback-provider`) | **Event-driven** (single-turn owner UI submission) | `gpt-6.2-sol` | Blob Storage (goals + existing addendums) | **No** | Accepts single-turn feedback (per-article, per-site, or ad-hoc), routes it to the target agent(s), de-duplicates and resolves conflicting rules against core goals, writes addendum updates, and returns inclusion status plus a 1-paragraph impact assessment. |
+| **Evaluator** | Embedded Gate in all 4 Workflows | Inline gate on every workflow run | `Microsoft-Decision-1.1` (`Decision-1.1`) | Workflow payload + Goals + Addendums | **No** | Binary yes/no quality gate verifying format adherence, goal connection, owner language, and compliance with core and feedback-driven instructions; either approves completion or returns actionable revision feedback. |
+
+### Scheduled Automation & Live-Only Content
+
+- **Scheduled Azure Container Apps Jobs (`infra/jobs.tf`):** Three `azurerm_container_app_job` resources (`schedule_trigger_config`, `parallelism = 1`, `replica_completion_count = 1`, `replica_timeout_in_seconds = 600`, `replica_retry_limit = 1`) automate the recurring discovery and authoring cadence inside the same internal ACA environment with **zero Public IPs** and **zero extra container images**:
+  - **News Scout (`news-scout-job`)**: `0 6 * * *` (daily at 06:00 UTC)
+  - **Research Author (`research-author-job`)**: `30 6 * * *` (daily at 06:30 UTC, after News Scout completes)
+  - **Trusted Source Scout (`site-scout-job`)**: `0 7 * * 1` (weekly Mondays at 07:00 UTC)
+  - **Feedback Provider** remains strictly **event-driven**, invoked synchronously from the web UI whenever the owner submits feedback.
+  - Each job reuses `outside-in-api`'s image (`local.api_effective_image`), workload UAMI (`outside-in-id`), and private ACR, running `python -m outside_in_agents.job_runner --workflow <workflow>` against `OUTSIDE_IN_API_BASE_URL=http://outside-in-api` (`OUTSIDE_IN_JOB_TIMEOUT_S=540`) over the internal ACA mesh. All schedules and `enable_scheduled_jobs` are configurable via `infra/variables.tf`.
+- **Zero Seeded Demo Articles & 4-Tab Attribution:** Storage initialization seeds only **Owner Goals** and initial **trusted Web IQ sites**—never demo or placeholder articles. Every brief on Today's News is live-authored by the Research Author workflow and exposes a 4-tab view (**`2 Sentences | 2 Paragraphs | 2 Pages | References`**) so owners can inspect depth progressively and verify grounded source citations.
 
 ### Switchable Workflow Execution (`local` vs. `hosted`)
 
@@ -228,7 +240,7 @@ Outside-in Insights runs with **zero storage account keys**, **zero Foundry API 
 
 | Principal | Scope | Role / Role Definition ID | Purpose (Least Privilege) |
 | --- | --- | --- | --- |
-| `outside-in-id` (Workload UAMI) | Shared ACR | `AcrPull` | Pull private container images for `outside-in-api` and `outside-in-web`. |
+| `outside-in-id` (Workload UAMI) | Shared ACR | `AcrPull` | Pull private container images for `outside-in-api`, `outside-in-web`, and the 3 scheduled ACA Jobs. |
 | `outside-in-id` (Workload UAMI) | Container `outside-in-insights` | `Storage Blob Data Contributor` | Read/write goals, articles, feedback addendums, crawl state; isolated from sibling containers in the storage account. |
 | `outside-in-id` (Workload UAMI) | Shared Foundry Account | `Cognitive Services OpenAI User` + `Cognitive Services User` | Invoke `gpt-6.2-sol` and `text-embedding-3-large` via Entra ID tokens. |
 | `outside-in-id` (Workload UAMI) | Shared Foundry Account | Custom Role `outside-in-decision-model-invoke` (`Microsoft.CognitiveServices/accounts/AIServices/providers/action`) | Single least-privilege dataAction required to invoke `Microsoft-Decision-1.1` (`Decision-1.1`) without granting broad account contributor rights. |
@@ -302,6 +314,6 @@ While running the application itself always requires live Microsoft Foundry LLMs
 
 ### Bootstrap vs. Steady-State Deployment Sequence
 
-1. **Bootstrap apply (`api_image = null`, `web_image = null`):** `infra/apps.tf` automatically falls back to `var.placeholder_image` on port `80` while creating the Resource Group, `outside-in-id` UAMI, `outside-in-insights` Foundry project, `outside-in-insights` Blob container (via ARM control plane), least-privilege RBAC assignments, and both Container Apps.
-2. **Image publish & steady-state apply:** Build `outside-in-api` and `outside-in-web` using your configured package registries (`PIP_INDEX_URL` and optional `NPM_REGISTRY`), push immutable `@sha256:<digest>` references to `<your-acr-name>.azurecr.io`, set `api_image` and `web_image` in gitignored `infra/terraform.tfvars`, and re-apply. `apps.tf` automatically switches target ports to `8000` (API) and `8080` (Web) and activates `/health` HTTP readiness probes.
+1. **Bootstrap apply (`api_image = null`, `web_image = null`):** `infra/apps.tf` automatically falls back to `var.placeholder_image` on port `80` while creating the Resource Group, `outside-in-id` UAMI, `outside-in-insights` Foundry project, `outside-in-insights` Blob container (via ARM control plane), least-privilege RBAC assignments, and both Container Apps. Scheduled ACA Jobs (`infra/jobs.tf`) are automatically omitted while `api_image` uses the quickstart placeholder.
+2. **Image publish & steady-state apply:** Build `outside-in-api` and `outside-in-web` using your configured package registries (`PIP_INDEX_URL` and optional `NPM_REGISTRY`), push immutable `@sha256:<digest>` references to `<your-acr-name>.azurecr.io`, set `api_image` and `web_image` in gitignored `infra/terraform.tfvars`, and re-apply. `apps.tf` automatically switches target ports to `8000` (API) and `8080` (Web) with `/health` HTTP readiness probes, and `jobs.tf` provisions the three scheduled Container Apps Jobs (`news-scout-job`, `research-author-job`, `site-scout-job`) reusing `api_image` when `enable_scheduled_jobs = true`.
 3. **Foundry IQ & Hosted Agents activation:** Run `scripts/Provision-FoundryIQ.py` over private VNet connectivity to configure `outside-in-blob-ks`, `outside-in-web-iq`, `outside-in-research-kb`, and `outside-in-web-kb`. Once the four Foundry Hosted Agents are published, populate `hosted_agent_identities` and switch `workflow_backend = "hosted"` in `infra/terraform.tfvars`.

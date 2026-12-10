@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiClient } from "./api/client";
-import { GoalsAndWorkflowsDrawer } from "./components/GoalsAndWorkflowsDrawer";
+import {
+  GoalsAndWorkflowsDrawer,
+  type DrawerTab,
+} from "./components/GoalsAndWorkflowsDrawer";
 import { Header, type PrimaryView } from "./components/Header";
 import { TodaysNewsPage } from "./pages/TodaysNewsPage";
 import { TrustedSitesPage } from "./pages/TrustedSitesPage";
@@ -49,6 +52,7 @@ function readInitialPreferences(): A11yPreferences {
 export function App() {
   const [activeView, setActiveView] = useState<PrimaryView>("news");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerInitialTab, setDrawerInitialTab] = useState<DrawerTab>("goals");
   const [preferences, setPreferences] = useState<A11yPreferences>(readInitialPreferences);
   const [suggestedSitesCount, setSuggestedSitesCount] = useState(0);
   const [unreachableCount, setUnreachableCount] = useState(0);
@@ -110,7 +114,10 @@ export function App() {
         agentModeLabel={agentModeLabel}
         preferences={preferences}
         onChangePreferences={setPreferences}
-        onOpenDrawer={() => setDrawerOpen(true)}
+        onOpenDrawer={() => {
+          setDrawerInitialTab("goals");
+          setDrawerOpen(true);
+        }}
       />
 
       <main id="main-content" className="main-content" tabIndex={-1}>
@@ -120,6 +127,10 @@ export function App() {
               refreshToken={refreshToken}
               onUnreachableCountChange={setUnreachableCount}
               onDataMutated={triggerRefresh}
+              onOpenGoalsAndLoops={() => {
+                setDrawerInitialTab("loops");
+                setDrawerOpen(true);
+              }}
             />
           ) : (
             <TrustedSitesPage
@@ -143,6 +154,7 @@ export function App() {
 
       <GoalsAndWorkflowsDrawer
         open={drawerOpen}
+        initialTab={drawerInitialTab}
         onClose={() => setDrawerOpen(false)}
         onDataMutated={triggerRefresh}
       />

@@ -11,9 +11,12 @@ decides to retry or exclude it.
 from __future__ import annotations
 
 import hashlib
+import html
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 
 from outside_in_agents.config import Settings
 from outside_in_agents.decision_evaluator import DecisionEvaluator
@@ -27,8 +30,99 @@ from outside_in_agents.models import (
     utc_now_iso,
 )
 from outside_in_agents.storage import StorageRepository
-from outside_in_agents.web_crawler import WebCrawler
+from outside_in_agents.web_crawler import UnsafeUrlError, WebCrawler, validate_public_url
 from outside_in_agents.workflows.runner import run_evaluated_workflow
+
+_INLINE_URL_RE = re.compile(r"https?://[^\s<>\"'\]\)]+")
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_OPAQUE_TITLE_RE = re.compile(r"^(?:ref-\d+|[0-9a-f]{12,})$", re.IGNORECASE)
+
+
+def _normalize_domain(value: str) -> str:
+    raw = (value or "").strip().lower()
+    if "://" in raw:
+        raw = urlparse(raw).hostname or raw
+    return raw.split("/")[0].split(":")[0].strip(".")
+
+
+def _clean_whitespace(text: str) -> str:
+    stripped = _HTML_TAG_RE.sub(" ", html.unescape(text or ""))
+    return re.sub(r"\s+", " ", stripped).strip()
+
+
+def _clean_title(raw_title: Any, *, url: str, fallback_site_name: str) -> str:
+    cleaned = _clean_whitespace(str(raw_title or ""))
+    if not cleaned or _OPAQUE_TITLE_RE.match(cleaned) or cleaned.startswith(("http://", "https://")):
+        parsed = urlparse(url)
+        segments = [seg for seg in parsed.path.split("/") if seg]
+        if segments:
+            slug = re.sub(r"\.(html?|php|aspx?)$", "", segments[-1], flags=re.IGNORECASE)
+            slug = re.sub(r"[-_]+", " ", slug).strip()
+            if len(slug) >= 4 and not slug.isdigit():
+                return slug.title()[:220]
+        return f"Update from {fallback_site_name}"[:220]
+    return cleaned[:220]
+
+
+def _clean_summary(raw_text: Any, *, fallback: str, max_len: int = 500) -> str:
+    cleaned = _clean_whitespace(str(raw_text or ""))
+    if not cleaned:
+        return fallback
+    if len(cleaned) <= max_len:
+        return cleaned
+    trimmed = cleaned[:max_len].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return f"{trimmed}..." if trimmed else cleaned[:max_len]
+
+
+def _normalize_published_at(raw_ts: Any, *, fallback: str) -> str:
+    text = str(raw_ts or "").strip()
+    if not text:
+        return fallback
+    candidate = text.replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(candidate)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    except ValueError:
+        return fallback
+
+
+def _extract_outbound_links(
+    text: str,
+    *,
+    source_domain: str,
+    extra_links: list[str] | None = None,
+) -> list[str]:
+    source_bare = _normalize_domain(source_domain).removeprefix("www.")
+    raw_candidates: list[str] = list(extra_links or [])
+    raw_candidates.extend(_INLINE_URL_RE.findall(text or ""))
+
+    outbound: list[str] = []
+    seen_urls: set[str] = set()
+    for raw in raw_candidates:
+        cleaned = raw.rstrip(".,;:!?)")
+        try:
+            safe_url = validate_public_url(cleaned, resolve_dns=False)
+        except UnsafeUrlError:
+            continue
+        link_bare = _normalize_domain(safe_url).removeprefix("www.")
+        if not link_bare or link_bare == source_bare:
+            continue
+        if safe_url not in seen_urls:
+            seen_urls.add(safe_url)
+            outbound.append(safe_url)
+        if len(outbound) >= 15:
+            break
+    return outbound
+
+
+def _clean_external_site_name(raw_name: Any, *, domain: str, fallback: str) -> str:
+    cleaned = _clean_whitespace(str(raw_name or ""))
+    if cleaned and not cleaned.startswith(("http://", "https://")):
+        return cleaned[:140]
+    bare = _normalize_domain(domain).removeprefix("www.")
+    return bare or fallback
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
@@ -240,6 +334,16 @@ async def run_news_scout_workflow(
         errors: list[dict[str, Any]] = []
         newly_paused: list[str] = []
 
+        trusted_by_domain: dict[str, SiteRecord] = {}
+        for trusted_site in all_trusted:
+            norm_dom = _normalize_domain(trusted_site.domain)
+            if norm_dom:
+                trusted_by_domain[norm_dom] = trusted_site
+                trusted_by_domain[norm_dom.removeprefix("www.")] = trusted_site
+
+        seen_run_urls: set[str] = set()
+        extra_visited_by_site_id: dict[str, list[str]] = {}
+
         for site in target_sites:
             site_new_items: list[CrawlItem] = []
             visited_set = set(site.visited_urls)
@@ -252,24 +356,85 @@ async def run_news_scout_workflow(
                     top=3,
                 )
                 for hit in web_hits:
-                    hit_url = str(hit.get("url") or "").strip()
-                    if not hit_url or hit_url in visited_set:
+                    raw_url = str(hit.get("url") or "").strip().split("#", 1)[0]
+                    if not raw_url:
                         continue
-                    item = CrawlItem(
-                        id=_item_id_for(site.id, hit_url),
-                        site_id=site.id,
-                        site_name=site.name,
+                    try:
+                        hit_url = validate_public_url(raw_url, resolve_dns=False)
+                    except UnsafeUrlError:
+                        continue
+                    if hit_url in visited_set or hit_url in seen_run_urls:
+                        continue
+
+                    hit_domain = _normalize_domain(hit_url)
+                    matched_site = trusted_by_domain.get(hit_domain) or trusted_by_domain.get(
+                        hit_domain.removeprefix("www.")
+                    )
+                    if matched_site is not None:
+                        if hit_url in set(matched_site.visited_urls):
+                            continue
+                        item_site_id = matched_site.id
+                        item_site_name = matched_site.name
+                        source_domain = matched_site.domain
+                    else:
+                        item_site_id = site.id
+                        item_site_name = _clean_external_site_name(
+                            hit.get("site_name"),
+                            domain=hit_domain,
+                            fallback=site.name,
+                        )
+                        source_domain = hit_domain or site.domain
+
+                    title = _clean_title(
+                        hit.get("title"),
                         url=hit_url,
-                        title=str(hit.get("title") or site.name),
-                        published_at=now_iso,
+                        fallback_site_name=item_site_name,
+                    )
+                    raw_body = hit.get("content") or hit.get("snippet") or ""
+                    full_text = (
+                        _clean_whitespace(str(raw_body))[:4000] or f"Update captured from {item_site_name}."
+                    )
+                    summary = _clean_summary(
+                        hit.get("snippet") or full_text,
+                        fallback=f"Update captured from {item_site_name}.",
+                        max_len=500,
+                    )
+                    raw_extra_links = hit.get("outbound_links")
+                    extra_links = (
+                        [str(link) for link in raw_extra_links if isinstance(link, str)]
+                        if isinstance(raw_extra_links, list)
+                        else []
+                    )
+                    if matched_site is None and hit_domain and hit_domain != _normalize_domain(site.domain):
+                        extra_links.append(hit_url)
+                    outbound_links = _extract_outbound_links(
+                        full_text,
+                        source_domain=source_domain,
+                        extra_links=extra_links,
+                    )
+                    published_at = _normalize_published_at(
+                        hit.get("published_at"),
+                        fallback=now_iso,
+                    )
+
+                    item = CrawlItem(
+                        id=_item_id_for(item_site_id, hit_url),
+                        site_id=item_site_id,
+                        site_name=item_site_name,
+                        url=hit_url,
+                        title=title,
+                        published_at=published_at,
                         crawled_at=now_iso,
-                        summary=str(hit.get("snippet") or "")[:500] or f"Update captured from {site.name}.",
-                        full_text=str(hit.get("snippet") or "") or f"Update captured from {site.name}.",
-                        outbound_links=[],
+                        summary=summary,
+                        full_text=full_text,
+                        outbound_links=outbound_links,
                         processed_by_researcher=False,
                     )
                     site_new_items.append(item)
                     visited_set.add(hit_url)
+                    seen_run_urls.add(hit_url)
+                    if matched_site is not None and matched_site.id != site.id:
+                        extra_visited_by_site_id.setdefault(matched_site.id, []).append(hit_url)
 
             # 2. Try direct safe HTTP crawl when allowed (and either real mode or custom crawler injected).
             should_crawl_http = (
@@ -291,25 +456,36 @@ async def run_news_scout_workflow(
                             site_id=site.id,
                             site_name=site.name,
                             url=candidate_url,
-                            title=page.title or f"Update from {site.name}",
-                            published_at=page.published_at or now_iso,
+                            title=_clean_title(page.title, url=candidate_url, fallback_site_name=site.name),
+                            published_at=_normalize_published_at(page.published_at, fallback=now_iso),
                             crawled_at=now_iso,
-                            summary=page.summary or page.text[:400],
+                            summary=_clean_summary(
+                                page.summary or page.text[:400],
+                                fallback=f"Update captured from {site.name}.",
+                                max_len=500,
+                            ),
                             full_text=page.text or page.summary,
                             outbound_links=page.outbound_links,
                             processed_by_researcher=False,
                         )
                         site_new_items.append(item)
                         visited_set.add(candidate_url)
+                        seen_run_urls.add(candidate_url)
                 except Exception as exc:
                     crawl_failed_exc = exc
 
             # 3. Deterministic unit-test fixture discovery when running isolated pytest mocks.
-            if settings.agent_mode == "stub" and crawler is None and not site_new_items:
+            if (
+                settings.agent_mode == "stub"
+                and crawler is None
+                and not fiq.is_live_azure
+                and not site_new_items
+            ):
                 stub_item = _build_stub_discovery(site, goals, now_iso)
                 if stub_item is not None:
                     site_new_items.append(stub_item)
                     visited_set.add(stub_item.url)
+                    seen_run_urls.add(stub_item.url)
 
             if crawl_failed_exc is not None and not site_new_items:
                 failed_site = _record_site_failure(
@@ -331,13 +507,22 @@ async def run_news_scout_workflow(
                 if failed_site.paused:
                     newly_paused.append(site.id)
             else:
-                new_urls = [item.url for item in site_new_items] or [site.url]
+                new_urls = [item.url for item in site_new_items if item.site_id == site.id] or [site.url]
                 succeeded_site = _record_site_success(site, new_urls=new_urls, now_iso=now_iso)
                 updated_sites.append(succeeded_site)
                 captured_items.extend(site_new_items)
 
         # Persist updated site visit/error state immediately so failure/pause tracking is durable.
-        for updated_site in updated_sites:
+        updated_by_id = {s.id: s for s in updated_sites}
+        for site_id_key, extra_urls in extra_visited_by_site_id.items():
+            base_site = updated_by_id.get(site_id_key) or next(
+                (s for s in all_trusted if s.id == site_id_key), None
+            )
+            if base_site is not None:
+                merged_urls = list(dict.fromkeys([*base_site.visited_urls, *extra_urls]))[-200:]
+                updated_by_id[site_id_key] = base_site.model_copy(update={"visited_urls": merged_urls})
+
+        for updated_site in updated_by_id.values():
             await storage.save_site(updated_site)
 
         async def _produce_report(attempt: int, revision_feedback: str) -> dict[str, Any]:
@@ -406,8 +591,25 @@ async def run_news_scout_workflow(
 
         saved_count = 0
         if outcome.evaluation.passed:
+            refined_by_id: dict[str, dict[str, Any]] = {}
+            raw_refined_items = outcome.output.get("captured_items")
+            if isinstance(raw_refined_items, list):
+                for entry in raw_refined_items:
+                    if isinstance(entry, dict) and entry.get("id"):
+                        refined_by_id[str(entry["id"])] = entry
+
             for item in captured_items:
-                await storage.save_crawl_item(item)
+                refined = refined_by_id.get(item.id)
+                to_save = item
+                if refined is not None:
+                    refined_summary = _clean_summary(
+                        refined.get("summary"),
+                        fallback="",
+                        max_len=500,
+                    )
+                    if len(refined_summary) >= 20:
+                        to_save = to_save.model_copy(update={"summary": refined_summary})
+                await storage.save_crawl_item(to_save)
                 saved_count += 1
 
         alerts = await storage.list_unreachable_alerts(threshold_days=settings.unreachable_pause_days)

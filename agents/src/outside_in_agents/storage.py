@@ -36,6 +36,7 @@ from outside_in_agents.models import (
     WorkflowRun,
 )
 from outside_in_agents.seed_data import (
+    build_initial_trusted_sites,
     build_seed_addendums,
     build_seed_articles,
     build_seed_crawl_items,
@@ -84,8 +85,15 @@ class StorageRepository(ABC):
     async def close(self) -> None:
         """Release underlying clients/credentials."""
 
-    async def ensure_seeded(self) -> bool:
-        """Seed realistic initial Insurance-industry data if the store is empty."""
+    async def ensure_seeded(self, *, include_demo_content: bool = False) -> bool:
+        """Seed initial Owner Goals and trusted Web IQ sites when the store is empty.
+
+        When ``include_demo_content=False`` (the live/default mode), seeds ONLY
+        ``config/goals.json`` and the initial healthy trusted Web IQ sites—with
+        zero demo articles, zero fake suggested sites, zero unreachable alerts,
+        zero crawl items, zero addendums, zero feedback, and zero workflow runs.
+        Pass ``include_demo_content=True`` explicitly in isolated test fixtures.
+        """
         existing_goals = await self._read_json("config/goals.json")
         existing_sites = await self._read_json("sites/registry.json")
         if existing_goals is not None and existing_sites is not None:
@@ -93,6 +101,12 @@ class StorageRepository(ABC):
 
         if existing_goals is None:
             await self.save_goals(build_seed_goals())
+
+        if not include_demo_content:
+            if existing_sites is None:
+                await self.save_sites(build_initial_trusted_sites())
+            return True
+
         if existing_sites is None:
             await self.save_sites(build_seed_sites())
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   Activity,
   CheckCircle2,
+  Clock,
   Cpu,
   Play,
   Plus,
@@ -11,6 +12,7 @@ import {
   Trash2,
   X,
   XCircle,
+  Zap,
 } from "lucide-react";
 import { apiClient, ApiError } from "../api/client";
 import type {
@@ -22,34 +24,49 @@ import type {
 } from "../types/api";
 import { formatAgentName, formatDateTime } from "../utils/format";
 
-type DrawerTab = "goals" | "addendums" | "loops";
+export type DrawerTab = "goals" | "addendums" | "loops";
 
 interface GoalsAndWorkflowsDrawerProps {
   open: boolean;
+  initialTab?: DrawerTab;
   onClose: () => void;
   onDataMutated?: () => void;
 }
 
-const WORKFLOW_LIST: { key: AgentKey; label: string; desc: string }[] = [
+const WORKFLOW_LIST: {
+  key: AgentKey;
+  label: string;
+  desc: string;
+  schedule: string;
+  scheduleKind: "cron" | "event";
+}[] = [
   {
     key: "news_scout",
     label: "News Scout",
     desc: "Crawls trusted Web IQ sites for new content since last visit.",
-  },
-  {
-    key: "trusted_site_scout",
-    label: "Trusted Site Scout",
-    desc: "Evaluates outbound links for relevance, anti-AI-slop, and originality.",
+    schedule: "Scheduled • Daily 06:00 UTC",
+    scheduleKind: "cron",
   },
   {
     key: "research_author",
     label: "Research Author",
     desc: "Writes 2-sentence / 2-paragraph / 2-page briefs via Foundry IQ.",
+    schedule: "Scheduled • Daily 06:30 UTC",
+    scheduleKind: "cron",
+  },
+  {
+    key: "trusted_site_scout",
+    label: "Trusted Site Scout",
+    desc: "Evaluates outbound links for relevance, anti-AI-slop, and originality.",
+    schedule: "Scheduled • Weekly Mon 07:00 UTC",
+    scheduleKind: "cron",
   },
   {
     key: "feedback_provider",
     label: "Feedback Provider",
     desc: "Validates & reconciles feedback addendums against core goals.",
+    schedule: "Event-driven • On feedback submit",
+    scheduleKind: "event",
   },
 ];
 
@@ -62,10 +79,11 @@ const AGENT_KEYS: AgentKey[] = [
 
 export function GoalsAndWorkflowsDrawer({
   open,
+  initialTab = "goals",
   onClose,
   onDataMutated,
 }: GoalsAndWorkflowsDrawerProps) {
-  const [activeTab, setActiveTab] = useState<DrawerTab>("goals");
+  const [activeTab, setActiveTab] = useState<DrawerTab>(initialTab);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -113,8 +131,9 @@ export function GoalsAndWorkflowsDrawer({
 
   useEffect(() => {
     if (!open) return;
+    setActiveTab(initialTab);
     void loadDrawerData();
-  }, [open, loadDrawerData]);
+  }, [open, initialTab, loadDrawerData]);
 
   useEffect(() => {
     if (!open) return;
@@ -473,30 +492,44 @@ export function GoalsAndWorkflowsDrawer({
               <div className="drawer-card">
                 <h3 className="drawer-card-title">Run Agent Workflows On Demand</h3>
                 {WORKFLOW_LIST.map((wf) => (
-                  <div key={wf.key} className="workflow-run-row">
-                    <div style={{ flex: "1 1 220px" }}>
-                      <strong style={{ fontSize: "0.88rem" }}>{wf.label}</strong>
-                      <div className="feedback-hint">{wf.desc}</div>
-                      {wf.key === "feedback_provider" && (
-                        <input
-                          type="text"
-                          className="text-input"
-                          style={{ marginTop: "0.45rem" }}
-                          aria-label="Feedback Provider test message"
-                          value={feedbackRunMessage}
-                          onChange={(e) => setFeedbackRunMessage(e.target.value)}
-                        />
-                      )}
+                  <div key={wf.key} className="workflow-run-row workflow-trigger-row">
+                    <div className="workflow-trigger-top">
+                      <strong className="workflow-trigger-title">{wf.label}</strong>
+                      <div className="workflow-trigger-controls">
+                        <span
+                          className={`badge workflow-schedule-badge ${
+                            wf.scheduleKind === "cron" ? "badge-cobalt" : "badge-neutral"
+                          }`}
+                        >
+                          {wf.scheduleKind === "cron" ? (
+                            <Clock size={11} aria-hidden="true" />
+                          ) : (
+                            <Zap size={11} aria-hidden="true" />
+                          )}
+                          <span>{wf.schedule}</span>
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={runningWorkflow !== null}
+                          onClick={() => void handleRunWorkflow(wf.key)}
+                        >
+                          <Play size={13} aria-hidden="true" />
+                          <span>{runningWorkflow === wf.key ? "Running…" : "Run"}</span>
+                        </button>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={runningWorkflow !== null}
-                      onClick={() => void handleRunWorkflow(wf.key)}
-                    >
-                      <Play size={13} aria-hidden="true" />
-                      <span>{runningWorkflow === wf.key ? "Running…" : "Run"}</span>
-                    </button>
+                    <div className="feedback-hint">{wf.desc}</div>
+                    {wf.key === "feedback_provider" && (
+                      <input
+                        type="text"
+                        className="text-input"
+                        style={{ marginTop: "0.35rem" }}
+                        aria-label="Feedback Provider test message"
+                        value={feedbackRunMessage}
+                        onChange={(e) => setFeedbackRunMessage(e.target.value)}
+                      />
+                    )}
                   </div>
                 ))}
               </div>

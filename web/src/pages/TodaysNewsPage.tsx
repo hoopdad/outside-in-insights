@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Newspaper, Search, Settings2, X } from "lucide-react";
 import { apiClient, ApiError } from "../api/client";
 import { ArticleCard } from "../components/ArticleCard";
 import { FeedbackCard } from "../components/FeedbackCard";
@@ -14,6 +14,7 @@ interface TodaysNewsPageProps {
   refreshToken: number;
   onUnreachableCountChange?: (count: number) => void;
   onDataMutated?: () => void;
+  onOpenGoalsAndLoops?: () => void;
 }
 
 const PAGE_SIZE = 5;
@@ -22,6 +23,7 @@ export function TodaysNewsPage({
   refreshToken,
   onUnreachableCountChange,
   onDataMutated,
+  onOpenGoalsAndLoops,
 }: TodaysNewsPageProps) {
   const [page, setPage] = useState(1);
   const [searchInput, setSearchInput] = useState("");
@@ -111,11 +113,14 @@ export function TodaysNewsPage({
     }
   };
 
+  const articles = data?.items ?? [];
   const topStory =
     !appliedSearch && page === 1 && data?.top_story ? data.top_story : null;
-  const feedItems = (data?.items ?? []).filter(
+  const feedItems = articles.filter(
     (item) => !topStory || item.id !== topStory.id,
   );
+  const isFreshEmptyState =
+    !appliedSearch && !topStory && articles.length === 0 && (data?.total_items ?? 0) === 0;
   const totalPages = Math.max(1, data?.total_pages ?? 1);
   const pageNumbers = Array.from({ length: totalPages }, (_, index) => index + 1);
 
@@ -221,8 +226,8 @@ export function TodaysNewsPage({
                   Today&apos;s News
                 </h2>
                 <p className="section-lead">
-                  Switch any brief between 2 Sentences, 2 Paragraphs, and 2 Pages to inspect
-                  full context, source references, and Foundry IQ connections.
+                  Switch any brief between 2 Sentences, 2 Paragraphs, 2 Pages, and References to
+                  inspect full context, primary source citations, and Foundry IQ connections.
                 </p>
               </div>
 
@@ -256,13 +261,47 @@ export function TodaysNewsPage({
               </form>
             </div>
 
-            {feedItems.length === 0 ? (
+            {isFreshEmptyState ? (
+              <div
+                className="state-card empty-news-card"
+                role="region"
+                aria-label="No research articles published yet"
+              >
+                <div className="empty-news-icon" aria-hidden="true">
+                  <Newspaper size={26} />
+                </div>
+                <p className="section-kicker" style={{ marginBottom: "0.3rem" }}>
+                  Live Research Desk • Zero Mock Seed Data
+                </p>
+                <h3 className="empty-news-title">No research briefings published yet</h3>
+                <p className="empty-news-copy">
+                  No mock or demo articles are seeded in this deployment. Every brief is discovered
+                  live from your trusted Web IQ sources by <strong>News Scout</strong> and authored
+                  offline from Foundry IQ by <strong>Research Author</strong>.
+                </p>
+                <p className="empty-news-schedule">
+                  Open <strong>Goals &amp; Loops</strong> to trigger News Scout and Research Author
+                  immediately, or wait for the next scheduled daily run (06:00 UTC News Scout •
+                  06:30 UTC Research Author).
+                </p>
+                {onOpenGoalsAndLoops && (
+                  <div className="empty-news-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={onOpenGoalsAndLoops}
+                    >
+                      <Settings2 size={15} aria-hidden="true" />
+                      <span>Open Goals &amp; Loops</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : feedItems.length === 0 ? (
               <div className="state-card">
                 {topStory && !appliedSearch
                   ? "Today's Top Story is highlighted above. Additional briefings will appear here after the next Research Author run."
-                  : appliedSearch
-                    ? `No briefings matched "${appliedSearch}".`
-                    : "No research articles published yet."}
+                  : `No briefings matched "${appliedSearch}".`}
               </div>
             ) : (
               <div className="page-stack" style={{ gap: "1.1rem" }}>

@@ -48,11 +48,13 @@ and pauses attempts until the owner decides.
 
 This agent works through the content in Azure Storage, and does not use the Internet. It looks for
 items since its last run and uses them as the basis for a research article. Using Foundry IQ as
-a knowledge source, the researcher writes 2 sentences, 2 paragraphs, and 2 pages summarizing,
-descdribing, then detailing (respectively) the topic, drawing connections to other articles it
-has already found. The new page is highlighted on the Outside-in Insights Page. This agent also
-has the task of identifying the most important news item of the day, based on a scoring of breadth
-of impact and novelty.
+a knowledge source, the researcher writes a live brief structured across four tabs — **2 Sentences**,
+**2 Paragraphs**, **2 Pages**, and **References** — summarizing, describing, detailing, and attributing
+the topic while drawing connections to other articles it has already found. No demo articles are
+pre-seeded (only Owner Goals and initial trusted Web IQ sites are initialized); every brief is live
+agent-authored. The new page is highlighted on the Outside-in Insights Page. This agent also has the
+task of identifying the most important news item of the day, based on a scoring of breadth of impact
+and novelty.
 
 ### Evaluator
 
@@ -79,7 +81,9 @@ with light and dark modes, with accessibility issues considered and easily confi
 
 ### Today's News
 
-This is the landing page and shows the articles created by the research agent in reverse chronological order .
+This is the landing page and shows the live agent-authored articles created by the research agent in
+reverse chronological order (zero seeded demo articles — only Owner Goals and initial trusted Web IQ
+sites are initialized). Each brief opens across a 4-tab attribution view (**`2 Sentences | 2 Paragraphs | 2 Pages | References`**).
 It shows a reasonable number on this page with a blog-style paging navigation controls. It has a feedback
 card that is expandable (starting collapsed as an icon), for each item and a permanently expanded
 "Feedback for Outside-in" window at the bottom. Typing into any of them and hitting enter will send
@@ -100,6 +104,7 @@ News feedback. The user can choose to include or exclude a site; inclusions are 
 - **Foundry IQ (Azure AI Search)** with an **`azureBlob` Knowledge Source** + Knowledge Base (`outside-in-research-kb`) for strictly offline Research Author grounding
 - **Microsoft Web IQ** (`web` Knowledge Source `outside-in-web-iq` + `outside-in-web-kb`) over Private Link for trusted-domain news discovery and one-click Include/Exclude domain synchronization
 - **Internal Azure Container Apps (`outside-in-web` + `outside-in-api`)** simplifying Static Web App + Azure Functions into a single private HTTPS origin with zero Public IPs (see [ADR-001 in `docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md))
+- **Scheduled Azure Container Apps Jobs (`infra/jobs.tf`)** reusing the shared internal ACA environment and `outside-in-api` image (zero Public IPs, zero extra images) for recurring UTC runs — **News Scout** (`0 6 * * *`), **Research Author** (`30 6 * * *`), and **Trusted Source Scout** (`0 7 * * 1`) — while **Feedback Provider** stays event-driven via owner UI submissions
 - **Private Link enabled** across Foundry, Storage, Foundry IQ / Web IQ, Container Registry, and Key Vault
 - **Foundry Hosted Agents** (`hosted/`) for **Microsoft Agent Framework Workflows** where each primary agent performs work and the **Decision-1.1 Evaluator** either returns revision guidance or declares success:
   - News Scout Workflow (`outside-in-news-scout`)
@@ -119,9 +124,13 @@ Captured from a live private Azure Container Apps & Microsoft Foundry deployment
 
 ![Expanded per-item single-turn feedback showing Included status, routed Research Author badge, and 1-paragraph outcome assessment](docs/screenshots/02-live-single-turn-feedback-dark.jpg)
 
-### Today's News — Full Light Mode Briefing, Layered Depth & Pagination
+### Today's News — Live Agent-Authored Briefing (Light Mode, 4-Tab Reader)
 
-![Full Light Mode Today's News view with Decision-1.1 four-check quality gate, 2 Sentences / 2 Paragraphs / 2 Pages tabs, blog pagination, and bottom Feedback for Outside-in](docs/screenshots/03-todays-news-light-mode-full.jpg)
+![Live Today's News in Light Mode with 100% agent-authored Top Story, Breadth of Impact and Novelty gauges, and 2 Sentences / 2 Paragraphs / 2 Pages / References tabs](docs/screenshots/03-todays-news-light-mode-live.jpg)
+
+### Source Attribution & Foundry IQ Connections (`References` Tab)
+
+![Fourth References tab displaying primary Web IQ source citations, domains, timestamps, excerpts, clickable URLs, and Foundry IQ cross-article connections](docs/screenshots/07-article-references-attribution.jpg)
 
 ### Trusted Sites — Active Web IQ Domains & Trusted Source Scout Suggestions
 
@@ -129,9 +138,9 @@ Captured from a live private Azure Container Apps & Microsoft Foundry deployment
 
 ![Suggested by Trusted Source Scout cards with Goal Relevance, Low AI-Slop Risk, Original Content Verified badges, and Include in Web IQ controls](docs/screenshots/05-trusted-sites-suggestions.jpg)
 
-### Goals, Instruction Addendums & Foundry Agent Loops
+### Goals, Instruction Addendums, Hosted Agents & Cron Schedules
 
-![Goals, Addendums & Agent Loops drawer showing live gpt-6.2-sol, Microsoft-Decision-1.1, healthy Foundry IQ, Web IQ source, and on-demand workflow controls](docs/screenshots/06-foundry-iq-and-agent-loops.jpg)
+![Goals, Addendums & Agent Loops drawer showing live gpt-6.2-sol, Microsoft-Decision-1.1, healthy Foundry IQ, Web IQ source, workflow_backend hosted, and scheduled daily/weekly cron badges](docs/screenshots/06-foundry-iq-and-agent-loops.jpg)
 
 ## Documentation & Local CI/CD
 

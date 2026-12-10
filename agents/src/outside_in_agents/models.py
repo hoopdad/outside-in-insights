@@ -129,6 +129,10 @@ class SourceRef(BaseModel):
 
     title: str
     url: str
+    site_name: str | None = None
+    published_at: str | None = None
+    crawled_at: str | None = None
+    excerpt: str | None = None
 
 
 class RelatedArticleRef(BaseModel):

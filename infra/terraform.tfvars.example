@@ -49,6 +49,12 @@ agent_mode            = "real"
 workflow_backend      = "local" # Switch to "hosted" once Foundry Hosted Agents are deployed
 allow_direct_internet = false   # Keep false in deny-internet-outbound subnets (uses Web IQ over Private Link)
 
+# Scheduled Azure Container Apps Jobs (UTC cron; deployed once api_image is set)
+enable_scheduled_jobs   = true
+news_scout_cron         = "0 6 * * *"  # Daily at 06:00 UTC
+research_author_cron    = "30 6 * * *" # Daily at 06:30 UTC (after News Scout)
+trusted_site_scout_cron = "0 7 * * 1"  # Weekly Mondays at 07:00 UTC
+
 # Optional Entra ID RBAC assignments
 operator_principal_object_id = "<operator-entra-object-id>"
 hosted_agent_identities = {

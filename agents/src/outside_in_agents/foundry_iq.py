@@ -8,6 +8,7 @@ and local Web IQ registry synchronization while emitting exact wire payloads.
 
 from __future__ import annotations
 
+import html
 import re
 from typing import Any
 from urllib.parse import urlparse
@@ -347,7 +348,24 @@ class FoundryIQClient:
         return [item for _, item in scored[:top]]
 
     @staticmethod
-    def _normalize_retrieve_response(data: dict[str, Any], *, top: int) -> list[dict[str, Any]]:
+    def _clean_text(value: Any) -> str:
+        if value is None:
+            return ""
+        return re.sub(r"\s+", " ", html.unescape(str(value))).strip()
+
+    @classmethod
+    def _derive_title_from_url(cls, url: str) -> str:
+        parsed = urlparse(url)
+        segments = [seg for seg in parsed.path.split("/") if seg]
+        if segments:
+            slug = re.sub(r"\.(html?|php|aspx?)$", "", segments[-1], flags=re.IGNORECASE)
+            slug = re.sub(r"[-_]+", " ", slug).strip()
+            if len(slug) >= 4 and not slug.isdigit():
+                return slug.title()
+        return (parsed.hostname or "").removeprefix("www.")
+
+    @classmethod
+    def _normalize_retrieve_response(cls, data: dict[str, Any], *, top: int) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         synthesized_chunks: list[str] = []
         for entry in data.get("response") or []:
@@ -356,34 +374,104 @@ class FoundryIQClient:
             for part in entry.get("content") or []:
                 if isinstance(part, dict) and part.get("text"):
                     synthesized_chunks.append(str(part["text"]))
-        synthesized_text = "\n\n".join(synthesized_chunks).strip()
+        synthesized_text = cls._clean_text("\n\n".join(synthesized_chunks))
 
         references = data.get("references") or data.get("value") or []
         for idx, ref in enumerate(references):
             if not isinstance(ref, dict):
                 continue
             source_data = ref.get("sourceData") if isinstance(ref.get("sourceData"), dict) else {}
-            doc_id = str(ref.get("docKey") or ref.get("id") or f"ref-{idx}")
-            title = str(ref.get("title") or source_data.get("title") or doc_id)
-            url = str(ref.get("url") or ref.get("webUrl") or source_data.get("url") or "")
-            snippet = str(
+            doc_id = str(ref.get("docKey") or ref.get("id") or f"ref-{idx}").strip()
+            url = str(
+                ref.get("url")
+                or ref.get("webUrl")
+                or source_data.get("url")
+                or source_data.get("webUrl")
+                or ""
+            ).strip()
+
+            raw_title = cls._clean_text(
+                ref.get("title")
+                or source_data.get("title")
+                or source_data.get("headline")
+                or source_data.get("name")
+                or ""
+            )
+            if not raw_title or raw_title == doc_id or raw_title.startswith(("http://", "https://")):
+                derived = cls._derive_title_from_url(url) if url else ""
+                title = derived or raw_title or doc_id
+            else:
+                title = raw_title
+
+            site_name = cls._clean_text(
+                ref.get("siteName")
+                or ref.get("site_name")
+                or source_data.get("siteName")
+                or source_data.get("site_name")
+                or source_data.get("publisher")
+                or source_data.get("sourceName")
+                or ""
+            )
+            published_at = cls._clean_text(
+                ref.get("publishedAt")
+                or ref.get("published_at")
+                or ref.get("publishedDate")
+                or ref.get("datePublished")
+                or source_data.get("publishedAt")
+                or source_data.get("published_at")
+                or source_data.get("publishedDate")
+                or source_data.get("datePublished")
+                or source_data.get("lastModified")
+                or ""
+            )
+
+            raw_content = cls._clean_text(
                 ref.get("content")
+                or source_data.get("content")
+                or source_data.get("body")
                 or ref.get("snippet")
                 or source_data.get("snippet")
-                or source_data.get("content")
+                or source_data.get("description")
                 or synthesized_text
                 or title
             )
-            results.append(
-                {
-                    "id": doc_id,
-                    "title": title,
-                    "url": url,
-                    "snippet": snippet[:1200],
-                    "score": float(ref.get("rerankerScore") or ref.get("score") or 0.75),
-                    "source": "foundry_iq",
-                }
+            raw_snippet = cls._clean_text(
+                ref.get("snippet")
+                or source_data.get("snippet")
+                or source_data.get("description")
+                or raw_content
             )
+
+            outbound_links: list[str] = []
+            for container in (ref, source_data):
+                for key in ("outboundLinks", "outbound_links", "links", "citations"):
+                    val = container.get(key)
+                    if isinstance(val, list):
+                        for entry in val:
+                            if isinstance(entry, str) and entry.strip():
+                                outbound_links.append(entry.strip())
+                            elif isinstance(entry, dict):
+                                link_url = entry.get("url") or entry.get("webUrl")
+                                if isinstance(link_url, str) and link_url.strip():
+                                    outbound_links.append(link_url.strip())
+
+            item_payload: dict[str, Any] = {
+                "id": doc_id,
+                "title": title,
+                "url": url,
+                "snippet": raw_snippet[:1200],
+                "content": raw_content[:4000],
+                "score": float(ref.get("rerankerScore") or ref.get("score") or 0.75),
+                "source": "foundry_iq",
+            }
+            if site_name:
+                item_payload["site_name"] = site_name
+            if published_at:
+                item_payload["published_at"] = published_at
+            if outbound_links:
+                item_payload["outbound_links"] = list(dict.fromkeys(outbound_links))[:20]
+
+            results.append(item_payload)
             if len(results) >= top:
                 break
         return results

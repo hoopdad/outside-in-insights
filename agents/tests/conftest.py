@@ -49,7 +49,7 @@ def stub_settings(work_dir: Path) -> Settings:
 @pytest_asyncio.fixture
 async def seeded_storage(stub_settings: Settings) -> AsyncIterator[LocalFileStorageRepository]:
     repo = LocalFileStorageRepository(stub_settings.local_data_dir)
-    await repo.ensure_seeded()
+    await repo.ensure_seeded(include_demo_content=True)
     try:
         yield repo
     finally:

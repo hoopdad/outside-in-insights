@@ -22,6 +22,10 @@ export interface EvaluationResult {
 export interface SourceRef {
   title: string;
   url: string;
+  site_name?: string | null;
+  published_at?: string | null;
+  crawled_at?: string | null;
+  excerpt?: string | null;
 }
 
 export interface RelatedArticleRef {
@@ -256,7 +260,7 @@ export interface WorkflowRunsResponse {
   total: number;
 }
 
-export type ReadingDepth = "two_sentences" | "two_paragraphs" | "two_pages";
+export type ReadingDepth = "sentences" | "paragraphs" | "pages" | "references";
 export type ThemeMode = "light" | "dark" | "high-contrast";
 export type TextSizeMode = "standard" | "large" | "xlarge";
 export type MotionMode = "standard" | "reduced";

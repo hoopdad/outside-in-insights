@@ -114,6 +114,8 @@ class WorkflowDispatcher:
         candidate = (
             data.get("workflow_run")
             if isinstance(data.get("workflow_run"), dict)
+            else data.get("run")
+            if isinstance(data.get("run"), dict)
             else data
         )
         if isinstance(candidate, dict) and {
@@ -370,7 +372,9 @@ class AppContainer:
 
     async def startup(self) -> None:
         self.settings.validate_live_llm_config()
-        await self.storage.ensure_seeded()
+        await self.storage.ensure_seeded(
+            include_demo_content=(self.settings.agent_mode == "stub")
+        )
         sites = await self.storage.list_sites()
         allowed, blocked = compute_domain_lists(sites)
         self.last_web_iq_sync = {

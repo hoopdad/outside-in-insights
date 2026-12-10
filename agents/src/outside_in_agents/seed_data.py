@@ -1,8 +1,10 @@
-"""Realistic initial Insurance-industry seed dataset for Outside-in Insights.
+"""Initial configuration and optional demo/test fixture data for Outside-in Insights.
 
-Used idempotently by `StorageRepository.ensure_seeded()` only when the target
-store is empty so local and fresh cloud deployments demonstrate every feature
-described in README.md immediately.
+In live/default mode (`StorageRepository.ensure_seeded(include_demo_content=False)`),
+only Owner Goals and the initial active trusted Web IQ sites are seeded—zero demo
+articles, zero fake alerts, zero fake crawl items, and zero fake workflow history.
+Full demo fixtures are seeded ONLY when `include_demo_content=True` (isolated
+unit/API test suites).
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from outside_in_agents.models import (
     SiteRecord,
     SourceRef,
     WorkflowRun,
+    utc_now_iso,
 )
 
 
@@ -78,8 +81,119 @@ def build_seed_goals() -> GoalConfig:
             "Discover authoritative, original insurance research publications while filtering out AI-generated content farms and plagiarized syndication.",
         ],
         language="en",
-        updated_at=_iso_days_ago(4, hour=9, minute=0),
+        updated_at=utc_now_iso(),
     )
+
+
+def build_initial_trusted_sites() -> list[SiteRecord]:
+    """Return the healthy initial active Web IQ trusted sites for live deployments."""
+    return [
+        SiteRecord(
+            id="site-iii",
+            name="Insurance Information Institute",
+            domain="www.iii.org",
+            url="https://www.iii.org/news-and-events",
+            status="trusted",
+            in_web_iq=True,
+            description="Industry-wide property/casualty research, catastrophe loss statistics, and consumer risk briefings.",
+            consecutive_error_days=0,
+            paused=False,
+            goal_relevance_score=96,
+            ai_slop_risk="low",
+            plagiarism_risk="low",
+            discovered_from="Initial Web IQ seed",
+        ),
+        SiteRecord(
+            id="site-naic",
+            name="NAIC Newsroom",
+            domain="content.naic.org",
+            url="https://content.naic.org/newsroom",
+            status="trusted",
+            in_web_iq=True,
+            description="Official U.S. state insurance regulatory releases, AI model bulletins, and RBC capital updates.",
+            consecutive_error_days=0,
+            paused=False,
+            goal_relevance_score=98,
+            ai_slop_risk="low",
+            plagiarism_risk="low",
+            discovered_from="Initial Web IQ seed",
+        ),
+        SiteRecord(
+            id="site-swissre",
+            name="Swiss Re Institute",
+            domain="www.swissre.com",
+            url="https://www.swissre.com/institute/research.html",
+            status="trusted",
+            in_web_iq=True,
+            description="Sigma research reports on global insured catastrophe losses, macro underwriting cycles, and emerging risks.",
+            consecutive_error_days=0,
+            paused=False,
+            goal_relevance_score=97,
+            ai_slop_risk="low",
+            plagiarism_risk="low",
+            discovered_from="Initial Web IQ seed",
+        ),
+        SiteRecord(
+            id="site-munichre",
+            name="Munich Re Topics & Insights",
+            domain="www.munichre.com",
+            url="https://www.munichre.com/en/insights.html",
+            status="trusted",
+            in_web_iq=True,
+            description="Natural catastrophe analysis, cyber accumulation modeling, and energy transition underwriting insights.",
+            consecutive_error_days=0,
+            paused=False,
+            goal_relevance_score=95,
+            ai_slop_risk="low",
+            plagiarism_risk="low",
+            discovered_from="Initial Web IQ seed",
+        ),
+        SiteRecord(
+            id="site-ij",
+            name="Insurance Journal",
+            domain="www.insurancejournal.com",
+            url="https://www.insurancejournal.com/news/national/",
+            status="trusted",
+            in_web_iq=True,
+            description="Daily U.S. property and casualty carrier news, rate filing coverage, and litigation trends.",
+            consecutive_error_days=0,
+            paused=False,
+            goal_relevance_score=92,
+            ai_slop_risk="low",
+            plagiarism_risk="low",
+            discovered_from="Initial Web IQ seed",
+        ),
+        SiteRecord(
+            id="site-cm",
+            name="Carrier Management",
+            domain="www.carriermanagement.com",
+            url="https://www.carriermanagement.com/news/",
+            status="trusted",
+            in_web_iq=True,
+            description="Executive-level P&C carrier strategy, underwriting modernization, and AI deployment case studies.",
+            consecutive_error_days=0,
+            paused=False,
+            goal_relevance_score=93,
+            ai_slop_risk="low",
+            plagiarism_risk="low",
+            discovered_from="Initial Web IQ seed",
+        ),
+        SiteRecord(
+            id="site-artemis",
+            name="Artemis — Catastrophe Bonds & ILS",
+            domain="www.artemis.bm",
+            url="https://www.artemis.bm/news/",
+            status="trusted",
+            in_web_iq=True,
+            description="Specialized primary reporting on catastrophe bonds, insurance-linked securities (ILS), and parametric risk transfer deals.",
+            consecutive_error_days=0,
+            paused=False,
+            goal_relevance_score=91,
+            ai_slop_risk="low",
+            plagiarism_risk="low",
+            discovered_from="Initial Web IQ seed",
+        ),
+    ]
 
 
 def build_seed_sites() -> list[SiteRecord]:

@@ -37,6 +37,8 @@ from outside_in_agents.models import (
 from outside_in_agents.storage import StorageRepository
 from outside_in_agents.workflows.runner import run_evaluated_workflow
 
+_GENERIC_TOPICS: frozenset[str] = frozenset({"Insurance Industry"})
+
 
 def _extract_topics(title: str, text: str) -> list[str]:
     candidates = [
@@ -55,6 +57,115 @@ def _extract_topics(title: str, text: str) -> list[str]:
     return matched[:4] or ["Insurance Industry", "Underwriting"]
 
 
+def _build_source_refs(items: list[CrawlItem]) -> list[SourceRef]:
+    """Construct strictly grounded source references from actual CrawlItem objects."""
+    refs: list[SourceRef] = []
+    seen_urls: set[str] = set()
+    for item in items:
+        url = (item.url or "").strip()
+        if not url or url in seen_urls:
+            continue
+        seen_urls.add(url)
+        excerpt_raw = (item.summary or item.full_text or "").strip()
+        excerpt = excerpt_raw[:240] if excerpt_raw else None
+        refs.append(
+            SourceRef(
+                title=item.title.strip() or item.site_name,
+                url=url,
+                site_name=item.site_name.strip() or None,
+                published_at=(item.published_at or "").strip() or None,
+                crawled_at=(item.crawled_at or "").strip() or None,
+                excerpt=excerpt,
+            )
+        )
+    return refs
+
+
+def _primary_group_key(item: CrawlItem) -> tuple[str, list[str]]:
+    topics = _extract_topics(item.title, f"{item.summary}\n{item.full_text}")
+    specific = [t for t in topics if t not in _GENERIC_TOPICS]
+    if specific:
+        return f"topic:{specific[0].lower()}", specific
+    return f"site:{item.site_id}", topics
+
+
+def _group_crawl_items_for_articles(
+    items: list[CrawlItem],
+    *,
+    max_articles_per_run: int = 4,
+    max_items_per_article: int = 4,
+) -> list[list[CrawlItem]]:
+    """Group unprocessed CrawlItems cleanly by topic/source into coherent article batches."""
+    if not items:
+        return []
+    if len(items) == 1:
+        return [list(items)]
+
+    max_articles = max(1, max_articles_per_run)
+    max_per_article = max(1, max_items_per_article)
+
+    buckets: dict[str, list[tuple[CrawlItem, set[str]]]] = {}
+    for item in items:
+        key, specific_topics = _primary_group_key(item)
+        buckets.setdefault(key, []).append((item, set(specific_topics)))
+
+    raw_batches: list[tuple[list[CrawlItem], set[str], set[str]]] = []
+    for entries in buckets.values():
+        if len(entries) <= max_per_article:
+            batch_items = [e[0] for e in entries]
+            batch_topics = set().union(*(e[1] for e in entries))
+            batch_sites = {e[0].site_id for e in entries}
+            raw_batches.append((batch_items, batch_topics, batch_sites))
+        else:
+            sorted_entries = sorted(entries, key=lambda e: (e[0].site_id, e[0].crawled_at), reverse=True)
+            chunk_count = (len(sorted_entries) + max_per_article - 1) // max_per_article
+            base_size, remainder = divmod(len(sorted_entries), chunk_count)
+            offset = 0
+            for idx in range(chunk_count):
+                size = base_size + (1 if idx < remainder else 0)
+                chunk = sorted_entries[offset : offset + size]
+                offset += size
+                batch_items = [e[0] for e in chunk]
+                batch_topics = set().union(*(e[1] for e in chunk))
+                batch_sites = {e[0].site_id for e in chunk}
+                raw_batches.append((batch_items, batch_topics, batch_sites))
+
+    raw_batches.sort(
+        key=lambda b: (len(b[0]), max(c.crawled_at for c in b[0])),
+        reverse=True,
+    )
+
+    if len(raw_batches) <= max_articles:
+        return [b[0] for b in raw_batches]
+
+    selected = [list(b[0]) for b in raw_batches[:max_articles]]
+    selected_topics = [set(b[1]) for b in raw_batches[:max_articles]]
+    selected_sites = [set(b[2]) for b in raw_batches[:max_articles]]
+
+    # Fold overflow items into a selected batch only when sharing a topic or source site and capacity allows.
+    for overflow_items, _, _ in raw_batches[max_articles:]:
+        for item in overflow_items:
+            _, item_topics_list = _primary_group_key(item)
+            item_topics = set(item_topics_list)
+            best_idx: int | None = None
+            best_score = 0
+            for idx, batch in enumerate(selected):
+                if len(batch) >= max_per_article:
+                    continue
+                score = len(item_topics & selected_topics[idx]) * 2 + (
+                    1 if item.site_id in selected_sites[idx] else 0
+                )
+                if score > best_score:
+                    best_score = score
+                    best_idx = idx
+            if best_idx is not None:
+                selected[best_idx].append(item)
+                selected_topics[best_idx] |= item_topics
+                selected_sites[best_idx].add(item.site_id)
+
+    return selected
+
+
 def _build_stub_article_draft(
     *,
     crawl_items: list[CrawlItem],
@@ -68,6 +179,7 @@ def _build_stub_article_draft(
     title = lead.title.strip()
     source_names = sorted({c.site_name for c in crawl_items})
     sources_phrase = ", ".join(source_names)
+    source_citations = ", ".join(f"[{name}]" for name in source_names)
 
     related_refs: list[dict[str, str]] = []
     for hit in related_hits[:3]:
@@ -116,31 +228,31 @@ def _build_stub_article_draft(
     )
 
     two_paragraphs = (
-        f"{lead.summary} Synthesizing newly archived material in Azure Storage from {sources_phrase}, this shift directly impacts "
+        f"{lead.summary} [{lead.site_name}] Synthesizing newly archived material in Azure Storage from {source_citations}, this shift directly impacts "
         f"{goals.industry_focus.lower()} carriers balancing loss-cost volatility, state rate-filing discipline, and capital allocation. "
         f"Underlying technical findings indicate measurable underwriting differentiation—often spanning 180 to 400 basis points of combined-ratio improvement—"
         f"for organizations that integrate verified risk-mitigation evidence into pricing and treaty negotiations.\n\n"
-        f"{addendum_clause.strip()}Foundry IQ cross-corpus retrieval links this development to ongoing industry structural shifts across catastrophe modeling, "
+        f"{addendum_clause.strip()}Foundry IQ cross-corpus retrieval links this development from {source_citations} to ongoing industry structural shifts across catastrophe modeling, "
         f"regulatory accountability, and operational modernization. Rather than treating {title} as an isolated headline, underwriting, actuarial, "
         f"and reinsurance leaders should evaluate how updated filing guidance, parcel-level risk controls, and capital structures reinforce one another "
         f"across the next two renewal cycles."
     ).strip()
 
     body_snippets = "\n\n".join(
-        f"Source evidence from **{item.site_name}** (*{item.title}*): {item.full_text[:950]}"
-        for item in crawl_items[:3]
+        f"Source evidence from [{item.site_name}] (*{item.title}*): {item.full_text[:950]}"
+        for item in crawl_items[:4]
     )
 
     two_pages = (
         "## Executive Context\n\n"
-        f"{lead.summary} Captured offline from archived Azure Storage materials sourced via {sources_phrase}, this briefing examines "
+        f"{lead.summary} [{lead.site_name}] Captured offline from archived Azure Storage materials sourced via {source_citations}, this briefing examines "
         f"why {title} represents a material strategic inflection point for {goals.industry_focus.lower()} underwriting, actuarial reserving, "
         "and reinsurance capital planning. Across both personal and commercial portfolios, carriers face mounting pressure to move beyond "
         "backward-looking historical averages toward forward-looking, evidence-backed risk selection.\n\n"
         "## Technical & Market Mechanics\n\n"
         f"{body_snippets}\n\n"
         "From a financial and combined-ratio perspective, the operational divide between lagging and leading carriers continues to widen. "
-        "Carriers that quantify parcel-level hardening, deductible parity, and validated catastrophe-model assumptions in state rate filings "
+        f"As documented across {source_citations}, carriers that quantify parcel-level hardening, deductible parity, and validated catastrophe-model assumptions in state rate filings "
         "can improve technical loss ratios by 200 to 400 basis points while unlocking more favorable reinsurance attachment points and capacity terms. "
         "Conversely, portfolios relying on static territory averages risk adverse selection, heightened regulatory pushback, and trapped capital charges.\n\n"
         "## Connections to Prior Research\n\n"
@@ -159,12 +271,13 @@ def _build_stub_article_draft(
     if revision_feedback:
         two_pages += f"\n\n<!-- Evaluator revision addressed: {revision_feedback[:180]} -->"
 
+    combined_text = "\n".join(f"{c.title} {c.summary} {c.full_text}" for c in crawl_items)
     return {
         "title": title,
         "two_sentences": two_sentences,
         "two_paragraphs": two_paragraphs,
         "two_pages": two_pages,
-        "topics": _extract_topics(title, lead.full_text),
+        "topics": _extract_topics(title, combined_text),
         "related_articles": related_refs,
         "used_internet": False,
         "require_related_links": bool(related_hits),
@@ -174,29 +287,39 @@ def _build_stub_article_draft(
 async def _recompute_daily_top_story_and_highlights(
     storage: StorageRepository,
     *,
-    newest_article_id: str,
+    new_article_ids: list[str],
 ) -> ResearchArticle:
-    """Update is_new_highlight and recalculate is_top_story_of_day for the article's UTC day."""
+    """Update is_new_highlight and select the single highest-scoring Top Story for the day."""
     all_articles = await storage.list_articles()
-    newest = next((a for a in all_articles if a.id == newest_article_id), None)
-    if newest is None:
-        raise RuntimeError(f"Saved article {newest_article_id!r} not found in storage.")
+    new_id_set = set(new_article_ids)
+    newly_authored = [a for a in all_articles if a.id in new_id_set]
+    if not newly_authored:
+        raise RuntimeError(f"Saved article(s) {new_article_ids!r} not found in storage.")
 
-    target_day = newest.published_at[:10]
+    target_day = max(a.published_at[:10] for a in newly_authored)
+    latest_day_overall = max(a.published_at[:10] for a in all_articles)
     same_day = [a for a in all_articles if a.published_at[:10] == target_day]
     top_article = max(
         same_day,
-        key=lambda a: (a.importance_score, a.breadth_of_impact_score, a.novelty_score, a.published_at),
+        key=lambda a: (
+            a.importance_score,
+            a.breadth_of_impact_score,
+            a.novelty_score,
+            a.published_at,
+            a.id,
+        ),
     )
 
-    updated_newest = newest
+    final_top = top_article
     for article in all_articles:
-        desired_highlight = article.id == newest_article_id
-        desired_top = (
-            (article.id == top_article.id)
-            if article.published_at[:10] == target_day
-            else article.is_top_story_of_day
-        )
+        desired_highlight = article.id in new_id_set
+        if article.published_at[:10] == target_day:
+            desired_top = article.id == top_article.id
+        elif target_day == latest_day_overall:
+            desired_top = False
+        else:
+            desired_top = article.is_top_story_of_day
+
         if article.is_new_highlight != desired_highlight or article.is_top_story_of_day != desired_top:
             updated = article.model_copy(
                 update={
@@ -205,9 +328,9 @@ async def _recompute_daily_top_story_and_highlights(
                 }
             )
             await storage.save_article(updated)
-            if updated.id == newest_article_id:
-                updated_newest = updated
-    return updated_newest
+            if updated.id == top_article.id:
+                final_top = updated
+    return final_top
 
 
 async def run_research_author_workflow(
@@ -217,8 +340,10 @@ async def run_research_author_workflow(
     foundry_iq: FoundryIQClient | None = None,
     llm: FoundryLLMClient | None = None,
     evaluator: DecisionEvaluator | None = None,
+    max_articles_per_run: int = 4,
+    max_items_per_article: int = 4,
 ) -> WorkflowRun:
-    """Synthesize a new ResearchArticle strictly offline from Azure Storage + Foundry IQ."""
+    """Synthesize distinct ResearchArticle(s) strictly offline from Azure Storage + Foundry IQ."""
     started_at = utc_now_iso()
     run_id = f"run-research-{uuid.uuid4().hex[:10]}"
 
@@ -246,161 +371,300 @@ async def run_research_author_workflow(
                 evaluation=None,
                 summary="No unprocessed crawl items waiting in Azure Storage; existing research articles are up to date.",
                 artifacts_created=0,
-                details={"unprocessed_items": 0, "offline_only": True},
+                details={
+                    "unprocessed_items": 0,
+                    "batches_planned": 0,
+                    "article_ids": [],
+                    "offline_only": True,
+                },
             )
             await storage.save_workflow_run(run)
             return run
 
-        batch = unprocessed[:3]
-        query_text = " ".join(f"{c.title} {c.summary}" for c in batch)
-        # Strictly enterprise Foundry IQ retrieval (Blob KB / stored research corpus) — NEVER Web IQ!
-        related_hits = await fiq.retrieve_from_foundry_iq(query_text, top=4)
+        batches = _group_crawl_items_for_articles(
+            unprocessed,
+            max_articles_per_run=max_articles_per_run,
+            max_items_per_article=max_items_per_article,
+        )
 
-        async def _produce_article(attempt: int, revision_feedback: str) -> dict[str, Any]:
-            stub_draft = _build_stub_article_draft(
-                crawl_items=batch,
-                related_hits=related_hits,
+        created_articles: list[ResearchArticle] = []
+        created_article_summaries: list[dict[str, Any]] = []
+        processed_crawl_ids: list[str] = []
+        combined_trace: list[dict[str, Any]] = []
+        total_revisions = 0
+        total_foundry_iq_related = 0
+        last_evaluation = None
+        any_failed = False
+
+        for batch_index, batch in enumerate(batches, start=1):
+            query_text = " ".join(f"{c.title} {c.summary}" for c in batch)
+            # Strictly enterprise Foundry IQ retrieval (Blob KB / stored research corpus) — NEVER public internet!
+            related_hits = await fiq.retrieve_from_foundry_iq(query_text, top=4)
+            total_foundry_iq_related += len(related_hits)
+
+            source_names_list = sorted({c.site_name for c in batch})
+            grounded_source_refs = _build_source_refs(batch)
+
+            async def _produce_article(
+                attempt: int,
+                revision_feedback: str,
+                *,
+                _batch: list[CrawlItem] = batch,
+                _related_hits: list[dict[str, Any]] = related_hits,
+                _source_names: list[str] = source_names_list,
+            ) -> dict[str, Any]:
+                stub_draft = _build_stub_article_draft(
+                    crawl_items=_batch,
+                    related_hits=_related_hits,
+                    goals=goals,
+                    addendums=addendums,
+                    revision_feedback=revision_feedback,
+                )
+                if not llm_client.is_real:
+                    return stub_draft
+
+                citation_examples = ", ".join(f"[{name}]" for name in _source_names)
+                prompt = (
+                    f"Owner: {goals.owner_name} ({goals.industry_focus})\n"
+                    f"Language: {goals.language}\n"
+                    "Owner goals:\n- " + "\n- ".join(goals.goals) + "\n"
+                    "Active Storage addendums:\n- "
+                    + ("\n- ".join(r.rule_text for r in addendums if r.active) or "None")
+                    + "\n"
+                    f"Evaluator revision feedback from previous attempt: {revision_feedback or 'None'}\n\n"
+                    "Unprocessed Storage crawl items (use ONLY these offline sources — NEVER fabricate URLs, dates, or sources):\n"
+                    + "\n\n".join(
+                        f"Source Name: {c.site_name}\n"
+                        f"Title: {c.title}\n"
+                        f"URL: {c.url}\n"
+                        f"Published: {c.published_at}\n"
+                        f"Crawled: {c.crawled_at}\n"
+                        f"Summary: {c.summary}\n"
+                        f"Text: {c.full_text[:2000]}"
+                        for c in _batch
+                    )
+                    + "\n\nRelated prior articles returned by Foundry IQ:\n"
+                    + (
+                        "\n".join(
+                            f"- id={h.get('id')} | title={h.get('title')} | snippet={h.get('snippet', '')[:240]}"
+                            for h in _related_hits
+                        )
+                        or "None"
+                    )
+                    + "\n\nAttribution & Citation Requirements:\n"
+                    f"- Cite source names inline in BOTH `two_paragraphs` and `two_pages` using crisp bracketed source names matching the provided Source Name values (e.g. {citation_examples}).\n"
+                    "- Attribute every concrete claim, statistic, and regulatory or market update to its provided `[Source Name]`.\n"
+                    "- NEVER invent or alter source URLs, publication dates, or external organizations not present in the Storage crawl items above.\n\n"
+                    "Return JSON with keys: title, two_sentences (exactly 2 sentences), "
+                    "two_paragraphs (exactly 2 paragraphs separated by a blank line with inline [Source Name] citations), "
+                    "two_pages (detailed ~600-850 word markdown briefing with ## section headings, inline [Source Name] citations, and explicit connections to the related Foundry IQ articles), "
+                    "topics (list of 2-4 tags), related_articles (list of {id, title, connection})."
+                )
+                draft = await llm_client.generate_json(
+                    agent_name="research_author",
+                    instructions=(
+                        "You are the Research Author for Outside-in Insights. You operate strictly offline from "
+                        "Azure Storage crawl items and Foundry IQ prior research. Produce crisp, executive-grade "
+                        "insurance analysis in 2 sentences, 2 paragraphs, and 2 pages with accurate inline "
+                        "[Source Name] attribution and zero fabricated URLs or facts."
+                    ),
+                    prompt=prompt,
+                    fallback_payload=stub_draft,
+                )
+                draft["used_internet"] = False
+                draft["require_related_links"] = bool(_related_hits)
+                if not draft.get("related_articles") and stub_draft.get("related_articles"):
+                    draft["related_articles"] = stub_draft["related_articles"]
+                return draft
+
+            outcome = await run_evaluated_workflow(
+                workflow_name=f"research_author_workflow_{batch_index}",
+                agent_name="research_author",
+                producer=_produce_article,
+                evaluator=eval_client,
                 goals=goals,
                 addendums=addendums,
-                revision_feedback=revision_feedback,
+                max_revisions=settings.max_revisions,
             )
-            if not llm_client.is_real:
-                return stub_draft
 
-            prompt = (
-                f"Owner: {goals.owner_name} ({goals.industry_focus})\n"
-                f"Language: {goals.language}\n"
-                "Owner goals:\n- " + "\n- ".join(goals.goals) + "\n"
-                "Active Storage addendums:\n- "
-                + ("\n- ".join(r.rule_text for r in addendums if r.active) or "None")
-                + "\n"
-                f"Evaluator revision feedback from previous attempt: {revision_feedback or 'None'}\n\n"
-                "Unprocessed Storage crawl items (use ONLY these offline sources):\n"
-                + "\n\n".join(
-                    f"[{c.site_name}] {c.title}\nURL: {c.url}\nSummary: {c.summary}\nText: {c.full_text[:2000]}"
-                    for c in batch
-                )
-                + "\n\nRelated prior articles returned by Foundry IQ:\n"
-                + "\n".join(
-                    f"- id={h.get('id')} | title={h.get('title')} | snippet={h.get('snippet', '')[:240]}"
-                    for h in related_hits
-                )
-                + "\n\nReturn JSON with keys: title, two_sentences (exactly 2 sentences), "
-                "two_paragraphs (exactly 2 paragraphs separated by a blank line), "
-                "two_pages (detailed ~600-850 word markdown briefing with ## section headings drawing explicit connections to the related Foundry IQ articles), "
-                "topics (list of 2-4 tags), related_articles (list of {id, title, connection})."
-            )
-            draft = await llm_client.generate_json(
-                agent_name="research_author",
-                instructions=(
-                    "You are the Research Author for Outside-in Insights. You operate strictly offline from "
-                    "Azure Storage crawl items and Foundry IQ prior research. Produce crisp, executive-grade "
-                    "insurance analysis in 2 sentences, 2 paragraphs, and 2 pages."
-                ),
-                prompt=prompt,
-                fallback_payload=stub_draft,
-            )
-            draft["used_internet"] = False
-            draft["require_related_links"] = bool(related_hits)
-            if not draft.get("related_articles") and stub_draft.get("related_articles"):
-                draft["related_articles"] = stub_draft["related_articles"]
-            return draft
+            total_revisions += outcome.revisions
+            last_evaluation = outcome.evaluation
+            for entry in outcome.trace:
+                combined_trace.append({"batch": batch_index, **entry})
 
-        outcome = await run_evaluated_workflow(
-            workflow_name="research_author_workflow",
-            agent_name="research_author",
-            producer=_produce_article,
-            evaluator=eval_client,
-            goals=goals,
-            addendums=addendums,
-            max_revisions=settings.max_revisions,
-        )
-
-        draft_out = outcome.output
-        breadth, novelty, importance = await eval_client.score_importance(
-            title=str(draft_out.get("title") or batch[0].title),
-            two_sentences=str(draft_out.get("two_sentences") or ""),
-            two_paragraphs=str(draft_out.get("two_paragraphs") or ""),
-            goals=goals,
-        )
-
-        artifacts_created = 0
-        article_id: str | None = None
-        is_top_story = False
-
-        if outcome.evaluation.passed:
-            article_id = f"art-{uuid.uuid4().hex[:10]}"
-            published_at = utc_now_iso()
-            raw_related = draft_out.get("related_articles") or []
-            related_models = [
-                RelatedArticleRef(
-                    id=str(ref.get("id", "")),
-                    title=str(ref.get("title", "")),
-                    connection=str(ref.get("connection", "Related research from Foundry IQ.")),
-                )
-                for ref in raw_related
-                if isinstance(ref, dict) and ref.get("id") and ref.get("title")
-            ]
-
-            article = ResearchArticle(
-                id=article_id,
+            draft_out = outcome.output
+            breadth, novelty, importance = await eval_client.score_importance(
                 title=str(draft_out.get("title") or batch[0].title),
-                published_at=published_at,
-                two_sentences=str(draft_out["two_sentences"]),
-                two_paragraphs=str(draft_out["two_paragraphs"]),
-                two_pages=str(draft_out["two_pages"]),
-                breadth_of_impact_score=breadth,
-                novelty_score=novelty,
-                importance_score=importance,
-                is_top_story_of_day=False,
-                is_new_highlight=True,
-                topics=[
-                    str(t)
-                    for t in (draft_out.get("topics") or _extract_topics(batch[0].title, batch[0].full_text))
-                ],
-                source_site_ids=sorted({c.site_id for c in batch}),
-                source_urls=[SourceRef(title=f"{c.site_name} — {c.title}", url=c.url) for c in batch],
-                related_articles=related_models,
-                evaluation=outcome.evaluation,
+                two_sentences=str(draft_out.get("two_sentences") or ""),
+                two_paragraphs=str(draft_out.get("two_paragraphs") or ""),
+                goals=goals,
             )
-            await storage.save_article(article)
-            finalized = await _recompute_daily_top_story_and_highlights(
-                storage,
-                newest_article_id=article_id,
-            )
-            is_top_story = finalized.is_top_story_of_day
 
-            for item in batch:
-                await storage.save_crawl_item(item.model_copy(update={"processed_by_researcher": True}))
-            artifacts_created = 1
+            if outcome.evaluation.passed:
+                article_id = f"art-{uuid.uuid4().hex[:10]}"
+                published_at = utc_now_iso()
+                raw_related = draft_out.get("related_articles") or []
+                related_models = [
+                    RelatedArticleRef(
+                        id=str(ref.get("id", "")),
+                        title=str(ref.get("title", "")),
+                        connection=str(ref.get("connection", "Related research from Foundry IQ.")),
+                    )
+                    for ref in raw_related
+                    if isinstance(ref, dict) and ref.get("id") and ref.get("title")
+                ]
+
+                combined_batch_text = "\n".join(f"{c.title} {c.summary} {c.full_text}" for c in batch)
+                article = ResearchArticle(
+                    id=article_id,
+                    title=str(draft_out.get("title") or batch[0].title),
+                    published_at=published_at,
+                    two_sentences=str(draft_out["two_sentences"]),
+                    two_paragraphs=str(draft_out["two_paragraphs"]),
+                    two_pages=str(draft_out["two_pages"]),
+                    breadth_of_impact_score=breadth,
+                    novelty_score=novelty,
+                    importance_score=importance,
+                    is_top_story_of_day=False,
+                    is_new_highlight=True,
+                    topics=[
+                        str(t)
+                        for t in (
+                            draft_out.get("topics") or _extract_topics(batch[0].title, combined_batch_text)
+                        )
+                    ],
+                    source_site_ids=sorted({c.site_id for c in batch}),
+                    # Strictly grounded from actual CrawlItem objects — never LLM-fabricated.
+                    source_urls=grounded_source_refs,
+                    related_articles=related_models,
+                    evaluation=outcome.evaluation,
+                )
+                await storage.save_article(article)
+                created_articles.append(article)
+
+                for item in batch:
+                    await storage.save_crawl_item(item.model_copy(update={"processed_by_researcher": True}))
+                    processed_crawl_ids.append(item.id)
+
+                created_article_summaries.append(
+                    {
+                        "article_id": article_id,
+                        "title": article.title,
+                        "breadth_of_impact_score": breadth,
+                        "novelty_score": novelty,
+                        "importance_score": importance,
+                        "source_count": len(grounded_source_refs),
+                        "source_crawl_ids": [c.id for c in batch],
+                        "foundry_iq_related_count": len(related_hits),
+                        "revisions": outcome.revisions,
+                        "passed": True,
+                    }
+                )
+            else:
+                any_failed = True
+                created_article_summaries.append(
+                    {
+                        "article_id": None,
+                        "title": str(draft_out.get("title") or batch[0].title),
+                        "breadth_of_impact_score": breadth,
+                        "novelty_score": novelty,
+                        "importance_score": importance,
+                        "source_count": len(grounded_source_refs),
+                        "source_crawl_ids": [c.id for c in batch],
+                        "foundry_iq_related_count": len(related_hits),
+                        "revisions": outcome.revisions,
+                        "passed": False,
+                        "revision_feedback": outcome.evaluation.revision_feedback,
+                    }
+                )
+
+        top_story_article: ResearchArticle | None = None
+        if created_articles:
+            top_story_article = await _recompute_daily_top_story_and_highlights(
+                storage,
+                new_article_ids=[a.id for a in created_articles],
+            )
+
+        remaining_unprocessed = await storage.list_crawl_items(unprocessed_only=True)
+        artifacts_created = len(created_articles)
+
+        primary_article = (
+            max(
+                created_articles,
+                key=lambda a: (
+                    a.importance_score,
+                    a.breadth_of_impact_score,
+                    a.novelty_score,
+                    a.published_at,
+                ),
+            )
+            if created_articles
+            else None
+        )
+        primary_is_top = (
+            primary_article is not None
+            and top_story_article is not None
+            and primary_article.id == top_story_article.id
+        )
+        first_summary = created_article_summaries[0] if created_article_summaries else {}
+
+        workflow_status = "succeeded" if (artifacts_created > 0 and not any_failed) else "needs_review"
+        if artifacts_created == 1 and primary_article is not None:
+            summary = (
+                f"Authored '{primary_article.title}' strictly offline from {len(processed_crawl_ids)} Storage crawl item(s) "
+                f"and {total_foundry_iq_related} Foundry IQ connection(s) "
+                f"(importance={primary_article.importance_score}, top_story={primary_is_top})."
+            )
+        elif artifacts_created > 1 and primary_article is not None:
+            summary = (
+                f"Authored {artifacts_created} distinct research briefs strictly offline from "
+                f"{len(processed_crawl_ids)} Storage crawl item(s) and {total_foundry_iq_related} Foundry IQ connection(s); "
+                f"top brief '{primary_article.title}' (importance={primary_article.importance_score})."
+            )
+        else:
+            feedback_note = last_evaluation.revision_feedback if last_evaluation else "Evaluation failed."
+            summary = (
+                f"Research Author draft required review after {total_revisions} revision(s): {feedback_note}"
+            )
 
         completed_at = utc_now_iso()
-        summary = (
-            f"Authored '{draft_out.get('title', batch[0].title)}' strictly offline from {len(batch)} Storage crawl item(s) "
-            f"and {len(related_hits)} Foundry IQ connection(s) (importance={importance}, top_story={is_top_story})."
-            if artifacts_created
-            else f"Research Author draft required review after {outcome.revisions} revision(s): {outcome.evaluation.revision_feedback}"
-        )
         run = WorkflowRun(
             id=run_id,
             workflow="research_author",
-            status=outcome.status,
+            status=workflow_status,
             started_at=started_at,
             completed_at=completed_at,
-            revisions=outcome.revisions,
-            evaluation=outcome.evaluation,
+            revisions=total_revisions,
+            evaluation=primary_article.evaluation if primary_article else last_evaluation,
             summary=summary,
             artifacts_created=artifacts_created,
             details={
-                "article_id": article_id,
-                "breadth_of_impact_score": breadth,
-                "novelty_score": novelty,
-                "importance_score": importance,
-                "is_top_story_of_day": is_top_story,
-                "source_crawl_ids": [c.id for c in batch],
-                "foundry_iq_related_count": len(related_hits),
+                "article_id": primary_article.id if primary_article else None,
+                "article_ids": [a.id for a in created_articles],
+                "top_story_article_id": top_story_article.id if top_story_article else None,
+                "breadth_of_impact_score": (
+                    primary_article.breadth_of_impact_score
+                    if primary_article
+                    else first_summary.get("breadth_of_impact_score", 0)
+                ),
+                "novelty_score": (
+                    primary_article.novelty_score
+                    if primary_article
+                    else first_summary.get("novelty_score", 0)
+                ),
+                "importance_score": (
+                    primary_article.importance_score
+                    if primary_article
+                    else first_summary.get("importance_score", 0.0)
+                ),
+                "is_top_story_of_day": primary_is_top,
+                "source_crawl_ids": processed_crawl_ids,
+                "batches_planned": len(batches),
+                "remaining_unprocessed_items": len(remaining_unprocessed),
+                "foundry_iq_related_count": total_foundry_iq_related,
+                "articles": created_article_summaries,
                 "offline_only": True,
-                "trace": outcome.trace,
+                "trace": combined_trace,
             },
         )
         await storage.save_workflow_run(run)

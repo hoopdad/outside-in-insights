@@ -59,7 +59,23 @@ const TOP_STORY: ResearchArticle = {
   topics: ["Reinsurance", "Parametric", "Catastrophe Modeling"],
   source_site_ids: ["site-1"],
   source_urls: [
-    { title: "Insurance Journal Catastrophe Desk", url: "https://www.insurancejournal.com/news" },
+    {
+      title: "Insurance Journal Catastrophe Desk",
+      url: "https://www.insurancejournal.com/news/national/2026/12/10/parametric-wildfire.htm",
+      site_name: "Insurance Journal",
+      published_at: "2026-12-10T07:30:00Z",
+      crawled_at: "2026-12-10T08:15:00Z",
+      excerpt:
+        "Western property reinsurers expanded parametric wildfire layers by 34% in Q4 renewals.",
+    },
+    {
+      title: "Artemis Parametric Wildfire Telemetry Review",
+      url: "https://www.artemis.bm/news/parametric-wildfire-telemetry-2026/",
+      site_name: "Artemis ILS",
+      crawled_at: "2026-12-10T08:20:00Z",
+      excerpt:
+        "Orbital infrared trigger feeds cut settlement verification windows below 72 hours.",
+    },
   ],
   related_articles: [
     {
@@ -260,6 +276,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 describe("Outside-in Insights Web App", () => {
   let sitesState: SitesResponse;
   let unreachableState: typeof UNREACHABLE_ALERT[];
+  let emptyArticlesMode: boolean;
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -270,6 +287,7 @@ describe("Outside-in Insights Web App", () => {
 
     sitesState = makeInitialSites();
     unreachableState = [UNREACHABLE_ALERT];
+    emptyArticlesMode = false;
 
     fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -280,6 +298,21 @@ describe("Outside-in Insights Web App", () => {
       }
 
       if (url.startsWith("/api/articles?")) {
+        if (emptyArticlesMode) {
+          const emptyRes: ArticlesResponse = {
+            items: [],
+            top_story: null,
+            page: 1,
+            page_size: 5,
+            total_items: 0,
+            total_pages: 0,
+            has_next: false,
+            has_prev: false,
+            search: "",
+            unreachable_alerts: [],
+          };
+          return jsonResponse(emptyRes);
+        }
         const parsed = new URL(url, "http://localhost");
         const page = Number(parsed.searchParams.get("page") ?? "1");
         const res: ArticlesResponse =
@@ -471,7 +504,7 @@ describe("Outside-in Insights Web App", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders Today's News, Top Story gauges, Decision-1.1 checklist, and switches 2 Sentences / 2 Paragraphs / 2 Pages", async () => {
+  it("renders Today's News, Top Story gauges, Decision-1.1 checklist, and switches 2 Sentences / 2 Paragraphs / 2 Pages / References", async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -487,6 +520,10 @@ describe("Outside-in Insights Web App", () => {
     expect(within(topStoryCard).getByText("Novelty")).toBeInTheDocument();
     expect(within(topStoryCard).getByText("89/100")).toBeInTheDocument();
 
+    // 4th tab renders with combined count badge (2 sources + 1 Foundry IQ connection = 3)
+    const referencesTab = within(topStoryCard).getByRole("tab", { name: "References (3)" });
+    expect(referencesTab).toHaveAttribute("aria-selected", "false");
+
     // Default depth is 2 Sentences
     expect(
       within(topStoryCard).getByText(/Parametric wildfire covers are shrinking settlement timelines/),
@@ -498,13 +535,77 @@ describe("Outside-in Insights Web App", () => {
       within(topStoryCard).getByText(/Actuarial teams are integrating real-time orbital infrared/),
     ).toBeInTheDocument();
 
-    // Switch to 2 Pages -> shows headings, sources, and Foundry IQ related articles
+    // Switch to 2 Pages -> shows structured prose + compact footer jump link to References
     await user.click(within(topStoryCard).getByRole("tab", { name: "2 Pages" }));
     expect(within(topStoryCard).getByText("Executive Synthesis")).toBeInTheDocument();
-    expect(within(topStoryCard).getByText("Foundry IQ Related Reports")).toBeInTheDocument();
     expect(
-      within(topStoryCard).getByRole("link", { name: /Insurance Journal Catastrophe Desk/ }),
+      within(topStoryCard).queryByText("Foundry IQ Related Research Connections"),
+    ).not.toBeInTheDocument();
+
+    const jumpToReferences = within(topStoryCard).getByRole("button", {
+      name: /View all 3 sources & Foundry IQ connections →/,
+    });
+    await user.click(jumpToReferences);
+
+    // References tab is now active and shows Attribution & References panel
+    expect(referencesTab).toHaveAttribute("aria-selected", "true");
+    expect(within(topStoryCard).getByText("Attribution & References")).toBeInTheDocument();
+    expect(within(topStoryCard).getByText("Primary Web Sources")).toBeInTheDocument();
+
+    const primaryLink = within(topStoryCard).getByRole("link", {
+      name: /Insurance Journal Catastrophe Desk/,
+    });
+    expect(primaryLink).toHaveAttribute(
+      "href",
+      "https://www.insurancejournal.com/news/national/2026/12/10/parametric-wildfire.htm",
+    );
+    expect(primaryLink).toHaveAttribute("target", "_blank");
+    expect(primaryLink).toHaveAttribute("rel", "noopener noreferrer");
+
+    // Site name pill, domain pill, excerpt, and explicit full URL display
+    expect(within(topStoryCard).getByText("Insurance Journal")).toBeInTheDocument();
+    expect(within(topStoryCard).getByText("insurancejournal.com")).toBeInTheDocument();
+    expect(
+      within(topStoryCard).getByText(
+        /Western property reinsurers expanded parametric wildfire layers by 34% in Q4 renewals\./,
+      ),
     ).toBeInTheDocument();
+    expect(
+      within(topStoryCard).getByText(
+        "https://www.insurancejournal.com/news/national/2026/12/10/parametric-wildfire.htm",
+      ),
+    ).toBeInTheDocument();
+    expect(within(topStoryCard).getByText("Artemis ILS")).toBeInTheDocument();
+    expect(
+      within(topStoryCard).getByText(
+        "https://www.artemis.bm/news/parametric-wildfire-telemetry-2026/",
+      ),
+    ).toBeInTheDocument();
+
+    // Foundry IQ Related Research Connections
+    expect(
+      within(topStoryCard).getByText("Foundry IQ Related Research Connections"),
+    ).toBeInTheDocument();
+    const relatedBtn = within(topStoryCard).getByRole("button", {
+      name: /AI Claims Triage Cuts Auto Severity Leakage/,
+    });
+    expect(relatedBtn).toBeInTheDocument();
+    expect(
+      within(topStoryCard).getByText(
+        "Shared trend toward automated claims verification and faster payout liquidity.",
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(relatedBtn);
+    expect(document.getElementById("article-art-2")).toHaveClass("is-highlighted");
+
+    // Research Provenance & Evaluation Audit
+    expect(
+      within(topStoryCard).getByText("Research Provenance & Evaluation Audit"),
+    ).toBeInTheDocument();
+    expect(within(topStoryCard).getByText("Microsoft-Decision-1.1")).toBeInTheDocument();
+    expect(within(topStoryCard).getByText(/First pass \(0 revisions\)/)).toBeInTheDocument();
+    expect(within(topStoryCard).getByText("site-1")).toBeInTheDocument();
 
     // Expand Decision-1.1 Evaluator 4-question checklist
     await user.click(within(topStoryCard).getByRole("button", { name: /Decision-1\.1 Verified/ }));
@@ -514,6 +615,30 @@ describe("Outside-in Insights Web App", () => {
     expect(
       within(topStoryCard).getByText("Follows core & feedback instructions"),
     ).toBeInTheDocument();
+  });
+
+  it("renders a clean editorial empty state when zero articles are seeded and opens Goals & Loops", async () => {
+    const user = userEvent.setup();
+    emptyArticlesMode = true;
+
+    render(<App />);
+
+    const emptyRegion = await screen.findByRole("region", {
+      name: "No research articles published yet",
+    });
+    expect(
+      within(emptyRegion).getByText(/No mock or demo articles are seeded/i),
+    ).toBeInTheDocument();
+
+    await user.click(within(emptyRegion).getByRole("button", { name: /Open Goals & Loops/i }));
+
+    const drawer = await screen.findByRole("dialog", { name: /Goals, Addendums & Agent Loops/i });
+    expect(within(drawer).getByRole("tab", { name: /Foundry & Loops/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(within(drawer).getByText("Scheduled • Daily 06:00 UTC")).toBeInTheDocument();
+    expect(within(drawer).getByText("Scheduled • Daily 06:30 UTC")).toBeInTheDocument();
   });
 
   it("supports blog-style pagination controls across pages", async () => {
@@ -666,6 +791,10 @@ describe("Outside-in Insights Web App", () => {
     await user.click(within(drawer).getByRole("tab", { name: /Foundry & Loops/i }));
     expect(within(drawer).getByText("gpt-6.2-sol")).toBeInTheDocument();
     expect(within(drawer).getByText("Microsoft-Decision-1.1")).toBeInTheDocument();
+    expect(within(drawer).getByText("Scheduled • Daily 06:00 UTC")).toBeInTheDocument();
+    expect(within(drawer).getByText("Scheduled • Daily 06:30 UTC")).toBeInTheDocument();
+    expect(within(drawer).getByText("Scheduled • Weekly Mon 07:00 UTC")).toBeInTheDocument();
+    expect(within(drawer).getByText("Event-driven • On feedback submit")).toBeInTheDocument();
 
     const runButtons = within(drawer).getAllByRole("button", { name: "Run" });
     await user.click(runButtons[0]);

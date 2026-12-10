@@ -543,3 +543,83 @@ def test_real_mode_is_default_and_fails_fast_without_foundry_llm_config(
         TestClient(app),
     ):
         pass
+
+
+def test_real_mode_startup_seeds_zero_demo_articles_and_healthy_web_iq_sites(
+    tmp_path: Path,
+) -> None:
+    live_settings = Settings(
+        agent_mode="real",
+        storage_mode="local",
+        local_data_dir=str(tmp_path / "live-store"),
+        workflow_backend="local",
+        auth_mode="local-cli",
+        foundry_openai_endpoint="https://example-foundry.openai.azure.com",
+        foundry_services_endpoint="https://example-foundry.services.ai.azure.com",
+        allow_direct_internet=False,
+    )
+    app = create_app(settings=live_settings)
+    with TestClient(app) as live_client:
+        articles_res = live_client.get("/api/articles")
+        assert articles_res.status_code == 200
+        articles_body = articles_res.json()
+        assert articles_body["items"] == []
+        assert articles_body["top_story"] is None
+        assert articles_body["total_items"] == 0
+        assert articles_body["unreachable_alerts"] == []
+
+        sites_res = live_client.get("/api/sites")
+        assert sites_res.status_code == 200
+        sites_body = sites_res.json()
+        expected_domains = {
+            "www.iii.org",
+            "content.naic.org",
+            "www.swissre.com",
+            "www.munichre.com",
+            "www.insurancejournal.com",
+            "www.carriermanagement.com",
+            "www.artemis.bm",
+        }
+        assert {s["domain"] for s in sites_body["trusted"]} == expected_domains
+        assert all(
+            s["in_web_iq"] is True
+            and s["paused"] is False
+            and s["consecutive_error_days"] == 0
+            for s in sites_body["trusted"]
+        )
+        assert sites_body["suggested"] == []
+        assert sites_body["excluded"] == []
+        assert sites_body["unreachable_alerts"] == []
+
+        status_res = live_client.get("/api/status")
+        assert status_res.status_code == 200
+        counts = status_res.json()["counts"]
+        assert counts["articles"] == 0
+        assert counts["trusted_sites"] == 7
+        assert counts["suggested_sites"] == 0
+        assert counts["excluded_sites"] == 0
+        assert counts["unreachable_alerts"] == 0
+        assert counts["feedback_items"] == 0
+        assert counts["workflow_runs"] == 0
+
+
+def test_articles_api_returns_rich_source_ref_attribution_fields(
+    client: TestClient,
+) -> None:
+    run_res = client.post("/api/workflows/research_author/run", json={})
+    assert run_res.status_code == 200
+    article_id = run_res.json()["details"]["article_id"]
+    assert article_id
+
+    detail_res = client.get(f"/api/articles/{article_id}")
+    assert detail_res.status_code == 200
+    article = detail_res.json()
+    assert len(article["source_urls"]) >= 1
+    first_source = article["source_urls"][0]
+    assert first_source["title"]
+    assert first_source["url"].startswith("https://")
+    assert first_source["site_name"]
+    assert first_source["published_at"]
+    assert first_source["crawled_at"]
+    assert first_source["excerpt"]
+    assert len(first_source["excerpt"]) <= 240
