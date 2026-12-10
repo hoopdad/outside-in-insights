@@ -95,7 +95,7 @@ class FoundryLLMClient:
         """Execute a single Microsoft Agent Framework Agent turn returning plain text."""
         if not self.is_real:
             raise RuntimeError(
-                "run_agent_text requires real mode; use generate_json or stub helpers in stub mode."
+                "run_agent_text requires live Microsoft Foundry mode (OUTSIDE_IN_AGENT_MODE=real)."
             )
 
         from agent_framework import Agent

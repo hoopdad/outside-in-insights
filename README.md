@@ -109,7 +109,7 @@ News feedback. The user can choose to include or exclude a site; inclusions are 
 
 ## Screenshots
 
-Captured directly from the live private Sweden Central deployment using the GitHub Copilot Browser Extension over the lab Bastion SOCKS5 tunnel:
+Captured from a live private Azure Container Apps & Microsoft Foundry deployment:
 
 ### Today's News — Dark Mode & 3-Day Unreachable Site Alert
 
@@ -135,7 +135,7 @@ Captured directly from the live private Sweden Central deployment using the GitH
 
 ## Documentation & Local CI/CD
 
-- **[QUICKSTART.md](QUICKSTART.md)** — Local offline setup, local CI/CD (`.\scripts\Invoke-LocalCI.ps1`), and private Azure lab deployment
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System architecture, networking, ADR-001 (Internal ACA vs. Static Web App + Functions & policy exception analysis), VPN DNS relay, and Bastion browser connectivity
+- **[QUICKSTART.md](QUICKSTART.md)** — Local Microsoft Foundry setup, local CI/CD (`.\scripts\Invoke-LocalCI.ps1`), and private Azure deployment
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System architecture, Private Link networking, ADR-001 (Internal ACA vs. Static Web App + Functions & policy rationale), and Entra ID RBAC security
 - **Local CI/CD (no GitHub Actions):** Run `pwsh -NoProfile -File .\scripts\Invoke-LocalCI.ps1` to execute secret/public-repo hygiene checks, `ruff`, `pytest` (`agents` + `api`), Hosted Agent SHA256 verification, TypeScript check, Vitest, Vite production build, `npm audit`, and `terraform validate`.
 

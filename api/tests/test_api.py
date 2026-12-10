@@ -526,3 +526,20 @@ def test_hosted_agent_client_invocations_and_error_handling() -> None:
             await hosted.close()
 
     asyncio.run(_exercise())
+
+
+def test_real_mode_is_default_and_fails_fast_without_foundry_llm_config(
+    tmp_path: Path,
+) -> None:
+    default_settings = Settings.from_env({"OUTSIDE_IN_LOCAL_DATA_DIR": str(tmp_path)})
+    assert default_settings.agent_mode == "real"
+
+    with pytest.raises(ValueError, match="OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT"):
+        default_settings.validate_live_llm_config()
+
+    app = create_app(settings=default_settings)
+    with (
+        pytest.raises(ValueError, match="requires a configured Microsoft Foundry LLM"),
+        TestClient(app),
+    ):
+        pass

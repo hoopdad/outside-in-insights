@@ -17,7 +17,7 @@ Compact navigation map for the **Outside-in Insights** multi-agent research, eva
 | **FastAPI Backend & Hosted Gateway** | REST API for articles, sites, feedback, goals/addendums, workflow execution, SSRF URL validation, and `local` vs. `hosted` workflow dispatch | `api/app/`, `api/tests/`, `api/Dockerfile`, `api/requirements.txt` |
 | **Editorial Web SPA** | React 19 + TypeScript + Vite SPA (Today's News, Trusted Sites, Goals & Workflows drawer, single-turn feedback, A11y controls) + hardened `nginx-unprivileged` same-origin `/api/*` proxy | `web/src/`, `web/docker/`, `web/Dockerfile`, `web/package.json` |
 | **Foundry Hosted Agent Packaging** | Per-workflow `invocations` 2.0.0 entrypoints, offline SHA256 bundle packager, and sanitized `azd` deployment template (`python_3_14`, `remote_build`) | `hosted/entrypoints/`, `hosted/build_hosted_packages.py`, `hosted/azure.yaml.template` |
-| **Infrastructure as Code (Terraform)** | Sweden Central private-lab deployment reusing shared Foundry, Storage, AI Search, Key Vault, ACR, and Internal ACA (zero Public IPs) + disabled optional SWA reference | `infra/` (`main.tf`, `data.tf`, `apps.tf`, `optional_swa.tf`, `variables.tf`, `outputs.tf`, `versions.tf`, `terraform.tfvars.example`) |
+| **Infrastructure as Code (Terraform)** | Private Azure deployment reusing shared Foundry, Storage, AI Search, Key Vault, ACR, and Internal ACA (zero Public IPs) + disabled optional SWA reference | `infra/` (`main.tf`, `data.tf`, `apps.tf`, `optional_swa.tf`, `variables.tf`, `outputs.tf`, `versions.tf`, `terraform.tfvars.example`) |
 | **Local CI/CD & Provisioning Scripts** | Local CI gate runner (no GitHub Actions), secret-hygiene scanner, Terraform lab deployer, and Entra ID Foundry IQ / Web IQ provisioner | `scripts/` (`Invoke-LocalCI.ps1`, `Test-SecretHygiene.ps1`, `Deploy-OutsideInLab.ps1`, `Provision-FoundryIQ.py`) |
 | **Documentation & Media** | Pattern overview, hero graphic, live screenshots, quickstart guide, and Architecture / ADR-001 / networking / RBAC design | `README.md`, `QUICKSTART.md`, `docs/ARCHITECTURE.md`, `docs/assets/`, `docs/screenshots/` |
 
@@ -68,7 +68,7 @@ Browser (SPA)
 - **No GitHub Actions:** `.github/workflows/` must remain absent; CI runs locally via `pwsh -NoProfile -File .\scripts\Invoke-LocalCI.ps1`.
 - **Public-Repo Hygiene:** Run `pwsh -NoProfile -File .\scripts\Test-SecretHygiene.ps1` before commits. Keep `.env`, `infra/terraform.tfvars`, `hosted/azure.yaml`, `.npmrc`, `pip.ini`, `.local-data/`, and `*.tfstate*` gitignored.
 - **Internal Package Proxies:** Use configured `~/.npmrc` (`NPM_REGISTRY`) and `pip.ini` (`PIP_INDEX_URL`); `api/Dockerfile` fails fast if `PIP_INDEX_URL` is unset.
-- **Targeted Test Commands (stub/local mode):**
+- **Targeted Test Commands (isolated unit-test mocks; runtime requires Microsoft Foundry LLMs):**
   - Python agents: `pytest -c agents/pyproject.toml agents/tests -v`
   - Python API: `pytest -c api/pytest.ini api/tests -v` (with `PYTHONPATH=agents/src;api`)
   - Python lint/format: `ruff check agents api hosted scripts` and `ruff format --check agents api hosted scripts`

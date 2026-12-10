@@ -327,6 +327,21 @@ class AppContainer:
         foundry_iq: FoundryIQClient | None = None,
         hosted_client: HostedAgentClient | None = None,
     ) -> None:
+        if settings is None:
+            try:
+                from pathlib import Path
+
+                from dotenv import load_dotenv
+
+                for candidate in (
+                    Path.cwd() / ".env",
+                    Path(__file__).resolve().parents[2] / ".env",
+                ):
+                    if candidate.is_file():
+                        load_dotenv(candidate, override=False)
+                        break
+            except Exception as exc:  # noqa: BLE001 — optional dotenv convenience
+                logger.debug("Skipping .env preload: %s", exc)
         self.settings = settings or Settings.from_env()
         self.storage = storage or create_storage_repository(self.settings)
         if foundry_iq is not None:
@@ -354,6 +369,7 @@ class AppContainer:
         }
 
     async def startup(self) -> None:
+        self.settings.validate_live_llm_config()
         await self.storage.ensure_seeded()
         sites = await self.storage.list_sites()
         allowed, blocked = compute_domain_lists(sites)
@@ -455,7 +471,7 @@ class AppContainer:
             return {
                 "status": "stub",
                 "configured": configured,
-                "detail": "Running in deterministic offline stub mode.",
+                "detail": "Running with isolated unit-test mock fixtures.",
             }
         return {
             "status": "configured" if configured else "unconfigured",

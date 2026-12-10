@@ -49,7 +49,7 @@ output "web_fqdn" {
 }
 
 output "web_origin" {
-  description = "HTTPS origin URL for the web Container App (add to OpenWrt dnsmasq and browser PAC)."
+  description = "HTTPS origin URL for the private web Container App."
   value       = "https://${azurerm_container_app.web.ingress[0].fqdn}"
 }
 

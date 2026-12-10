@@ -4,7 +4,7 @@
 # NEVER commit real subscription IDs, tenant IDs, resource names, private IPs, or secrets.
 
 subscription_id     = "<subscription-id>"
-location            = "swedencentral"
+location            = "<azure-region>"
 name_prefix         = "outside-in"
 resource_group_name = "outside-in-insights-rg"
 

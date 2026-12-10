@@ -11,7 +11,7 @@ variable "subscription_id" {
 variable "location" {
   description = "Azure region for workload resources."
   type        = string
-  default     = "swedencentral"
+  default     = "eastus2"
 }
 
 variable "name_prefix" {
@@ -240,13 +240,13 @@ variable "app_memory" {
 }
 
 variable "agent_mode" {
-  description = "Agent execution mode: 'stub' (deterministic offline) or 'real' (live Microsoft Foundry + Azure services)."
+  description = "Agent execution mode (Azure deployments require live Microsoft Foundry models: 'real')."
   type        = string
   default     = "real"
 
   validation {
-    condition     = contains(["stub", "real"], var.agent_mode)
-    error_message = "agent_mode must be either 'stub' or 'real'."
+    condition     = var.agent_mode == "real"
+    error_message = "agent_mode must be 'real' for Azure deployments."
   }
 }
 
@@ -289,25 +289,25 @@ variable "operator_principal_object_id" {
 # ---------------------------------------------------------------------------
 
 variable "enable_public_swa_reference" {
-  description = "Reference-only toggle (NOT recommended for the internal lab). When true, provisions an Azure Static Web App reference resource."
+  description = "Reference-only toggle (NOT recommended for private VNet deployments). When true, provisions an Azure Static Web App reference resource."
   type        = bool
   default     = false
 }
 
 variable "swa_location" {
-  description = "Supported Azure Static Web Apps region used only when enable_public_swa_reference = true (SWA is not available in swedencentral)."
+  description = "Supported Azure Static Web Apps region used only when enable_public_swa_reference = true."
   type        = string
   default     = "westeurope"
 }
 
 variable "apply_security_control_ignore_tag" {
-  description = "When true alongside enable_public_swa_reference, applies the temporary 14-day managed-environment tag SecurityControl = 'Ignore' ONLY to the optional public SWA reference resource."
+  description = "Optional tag toggle for organizations that use a temporary SecurityControl = 'Ignore' tag on reference public SWA deployments."
   type        = bool
   default     = false
 }
 
 variable "public_ip_first_party_tag" {
-  description = "FirstPartyUsage IP tag value required at creation time by SFI-NS2.1 / cps-require-publicip-firstpartyusage-tag if a Public IP is ever provisioned."
+  description = "Optional IP tag value if a Public IP is ever provisioned under policies requiring ipTags."
   type        = string
   default     = "/Unprivileged"
 }

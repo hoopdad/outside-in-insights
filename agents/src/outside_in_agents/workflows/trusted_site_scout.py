@@ -164,7 +164,7 @@ async def run_trusted_site_scout_workflow(
                         {
                             "domain": domain,
                             "url": candidate_url,
-                            "reason": "Skipped in offline stub mode (no live fetch profile available).",
+                            "reason": "Skipped in isolated unit-test mock (no live fetch profile available).",
                         }
                     )
                     continue

@@ -36,7 +36,7 @@ def _parse_int(value: str | None, default: int, *, minimum: int = 1) -> int:
 class Settings:
     """Runtime settings loaded from OUTSIDE_IN_* environment variables."""
 
-    agent_mode: AgentMode = "stub"
+    agent_mode: AgentMode = "real"
     storage_mode: StorageMode = "local"
     local_data_dir: str = ".local-data"
     workflow_backend: WorkflowBackend = "local"
@@ -115,7 +115,7 @@ class Settings:
         env = os.environ if environ is None else environ
         client_id = env.get("AZURE_CLIENT_ID", "").strip() or None
         return cls(
-            agent_mode=env.get("OUTSIDE_IN_AGENT_MODE", "stub").strip().lower(),  # type: ignore[arg-type]
+            agent_mode=env.get("OUTSIDE_IN_AGENT_MODE", "real").strip().lower(),  # type: ignore[arg-type]
             storage_mode=env.get("OUTSIDE_IN_STORAGE_MODE", "local").strip().lower(),  # type: ignore[arg-type]
             local_data_dir=env.get("OUTSIDE_IN_LOCAL_DATA_DIR", ".local-data").strip() or ".local-data",
             workflow_backend=env.get("OUTSIDE_IN_WORKFLOW_BACKEND", "local").strip().lower(),  # type: ignore[arg-type]
@@ -166,6 +166,27 @@ class Settings:
             unreachable_pause_days=_parse_int(env.get("OUTSIDE_IN_UNREACHABLE_PAUSE_DAYS"), 3, minimum=1),
             allow_direct_internet=_parse_bool(env.get("OUTSIDE_IN_ALLOW_DIRECT_INTERNET"), True),
         )
+
+    def validate_live_llm_config(self) -> None:
+        """Ensure Microsoft Foundry LLM endpoints are configured for live execution."""
+        if self.agent_mode != "real":
+            return
+        missing: list[str] = []
+        if not self.foundry_openai_endpoint or "<" in self.foundry_openai_endpoint:
+            missing.append("OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT")
+        if not self.foundry_services_endpoint or "<" in self.foundry_services_endpoint:
+            missing.append("OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT")
+        if self.workflow_backend == "hosted" and (
+            not self.foundry_project_endpoint or "<" in self.foundry_project_endpoint
+        ):
+            missing.append("OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT")
+        if missing:
+            joined = ", ".join(missing)
+            raise ValueError(
+                "Outside-in Insights requires a configured Microsoft Foundry LLM to run. "
+                f"Set {joined} in `.env` (see `.env.example` and `QUICKSTART.md`) and "
+                "authenticate via `az login` (local-cli) or Managed Identity."
+            )
 
     def hosted_agent_name(self, workflow: str) -> str:
         """Return the configured Foundry Hosted Agent name for a workflow identifier."""

@@ -326,7 +326,7 @@ class DecisionEvaluator:
         candidate_output: dict[str, Any],
         revisions: int,
     ) -> EvaluationResult:
-        """Deterministic rule-accurate evaluator for offline tests and stub mode."""
+        """Deterministic rule-accurate evaluator for isolated unit tests."""
         checks: dict[str, EvaluationCheck] = {}
         serialized_text = self._flatten_candidate_text(candidate_output)
 

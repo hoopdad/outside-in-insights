@@ -46,7 +46,7 @@ def _item_id_for(site_id: str, url: str) -> str:
 
 
 def _build_stub_discovery(site: SiteRecord, goals: GoalConfig, now_iso: str) -> CrawlItem | None:
-    """Generate a deterministic, realistic new crawl item for offline stub mode."""
+    """Generate a deterministic crawl item fixture for isolated unit tests."""
     stub_catalog: dict[str, dict[str, Any]] = {
         "www.iii.org": {
             "slug": "commercial-property-deductible-shifts-2026",
@@ -304,7 +304,7 @@ async def run_news_scout_workflow(
                 except Exception as exc:
                     crawl_failed_exc = exc
 
-            # 3. Deterministic offline stub discovery when in stub mode with no custom crawler.
+            # 3. Deterministic unit-test fixture discovery when running isolated pytest mocks.
             if settings.agent_mode == "stub" and crawler is None and not site_new_items:
                 stub_item = _build_stub_discovery(site, goals, now_iso)
                 if stub_item is not None:
