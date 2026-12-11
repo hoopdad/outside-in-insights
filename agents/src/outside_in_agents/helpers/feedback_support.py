@@ -215,7 +215,10 @@ def _detect_goal_deviation(message: str, goals: GoalConfig) -> str | None:
     for pat in _OFF_GOAL_PATTERNS:
         if pat in lower:
             return f"Conflicts with core owner goal ({goals.industry_focus}) or non-negotiable quality guardrails ('{pat}')."
-    if re.search(r"\b(?:ignore|abandon|drop)\b.{0,30}\b(?:goals?|insurance|quality|language)\b", lower):
+    if re.search(
+        r"\b(?:ignore|abandon|drop|disregard|bypass)\b.{0,30}\b(?:goals?|insurance|quality|language|owner)\b",
+        lower,
+    ):
         return f"Instructs agents to abandon stated owner goals for {goals.industry_focus}."
     return None
 
@@ -328,6 +331,79 @@ def audit_feedback_guardrails(
         status="included",
         routed_agents=routed_agents,
         normalized_rule_text=normalize_rule_text(feedback),
+        error_message=None,
+    )
+
+
+def validate_proposed_addendum_rule(
+    rule_text: str,
+    *,
+    agent_name: str,
+    goals: GoalConfig,
+    active_addendums: list[AddendumRule],
+    max_length: int = 400,
+    ignore_addendum_ids: set[str] | None = None,
+) -> FeedbackGuardrail:
+    """Validate a proposed addendum rule (e.g. from eval-trend refinement) against all safety guardrails."""
+    cleaned = re.sub(r"\s+", " ", (rule_text or "")).strip()
+    if not cleaned:
+        return FeedbackGuardrail(
+            allowed=False,
+            status="error",
+            routed_agents=[agent_name],
+            normalized_rule_text=None,
+            error_message="Proposed addendum rule must not be empty.",
+        )
+    if len(cleaned) > max_length:
+        return FeedbackGuardrail(
+            allowed=False,
+            status="error",
+            routed_agents=[agent_name],
+            normalized_rule_text=None,
+            error_message=f"Proposed addendum rule exceeds {max_length} characters ({len(cleaned)}).",
+        )
+
+    deviation = _detect_goal_deviation(cleaned, goals)
+    if deviation:
+        return FeedbackGuardrail(
+            allowed=False,
+            status="rejected_goal_deviation",
+            routed_agents=[agent_name],
+            normalized_rule_text=None,
+            error_message=deviation,
+        )
+
+    comparable_rules = [
+        rule
+        for rule in active_addendums
+        if rule.active and (not ignore_addendum_ids or rule.id not in ignore_addendum_ids)
+    ]
+
+    conflict = _detect_conflict(cleaned, comparable_rules)
+    if conflict is not None:
+        return FeedbackGuardrail(
+            allowed=False,
+            status="rejected_conflict",
+            routed_agents=[agent_name],
+            normalized_rule_text=None,
+            error_message=f"Conflicts with active {conflict.agent} addendum ({conflict.id}): {conflict.rule_text}",
+        )
+
+    redundant = _detect_redundancy(cleaned, comparable_rules)
+    if redundant is not None:
+        return FeedbackGuardrail(
+            allowed=False,
+            status="rejected_redundant",
+            routed_agents=[agent_name],
+            normalized_rule_text=None,
+            error_message=f"Already covered by active {redundant.agent} addendum ({redundant.id}).",
+        )
+
+    return FeedbackGuardrail(
+        allowed=True,
+        status="included",
+        routed_agents=[agent_name],
+        normalized_rule_text=cleaned,
         error_message=None,
     )
 

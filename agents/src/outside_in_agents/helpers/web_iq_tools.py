@@ -168,12 +168,19 @@ def build_trusted_site_scout_web_tools(
         ),
     )
     async def verify_site_auto_approval(url: str, parent_site_id: str = "") -> str:
-        parent = await storage.get_site(parent_site_id) if parent_site_id.strip() else None
+        existing_sites = await storage.list_sites()
+        cleaned_parent_id = parent_site_id.strip()
+        parent = (
+            next((site for site in existing_sites if site.id == cleaned_parent_id), None)
+            if cleaned_parent_id
+            else None
+        )
         check = await evaluate_site_auto_approval(
             url,
             parent_site=parent,
             settings=settings,
             web_tools=web_tool_holder.get("set"),
+            existing_sites=existing_sites,
         )
         return json.dumps(
             {
@@ -184,6 +191,7 @@ def build_trusted_site_scout_web_tools(
                 "gov_filing_reference": check.gov_filing_reference,
                 "trusted_via_parent_site_id": check.trusted_via_parent_site_id,
                 "trusted_via_parent_name": check.trusted_via_parent_name,
+                "trust_depth": check.trust_depth,
             },
             ensure_ascii=False,
         )

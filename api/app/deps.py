@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -43,20 +44,25 @@ CANONICAL_WORKFLOWS: tuple[str, ...] = (
 )
 
 
+def utc_now() -> datetime:
+    """Return current timezone-aware UTC datetime."""
+    return datetime.now(timezone.utc)
+
+
 def utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format with trailing Z."""
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return utc_now().isoformat().replace("+00:00", "Z")
 
 
 def compute_unreachable_alerts(
     sites: list[SiteRecord],
     pause_days: int = 3,
 ) -> list[UnreachableAlert]:
-    """Return unreachable alerts for non-excluded sites meeting error threshold or paused."""
+    """Return unacknowledged unreachable alerts for non-excluded sites."""
     threshold = max(1, int(pause_days))
     alerts: list[UnreachableAlert] = []
     for site in sites:
-        if site.status == "excluded":
+        if site.status == "excluded" or site.alert_acknowledged:
             continue
         if site.consecutive_error_days >= threshold or site.paused:
             alerts.append(
@@ -140,6 +146,13 @@ class WorkflowDispatcher:
         }.issubset(candidate.keys()):
             return WorkflowRun.model_validate(candidate)
         completed_at = utc_now_iso()
+        extra_details = (
+            dict(candidate["details"])
+            if isinstance(candidate.get("details"), dict)
+            else {}
+        )
+        extra_details.setdefault("backend", "hosted")
+        extra_details.setdefault("response_keys", sorted(data.keys()))
         return WorkflowRun(
             id=str(candidate.get("id") or f"run-{uuid.uuid4().hex[:12]}"),
             workflow=workflow_name,
@@ -153,8 +166,26 @@ class WorkflowDispatcher:
                 or f"Hosted workflow '{workflow_name}' completed."
             ),
             artifacts_created=int(candidate.get("artifacts_created") or 0),
-            details={"backend": "hosted", "response_keys": sorted(data.keys())},
+            details=extra_details,
         )
+
+    @staticmethod
+    def _apply_max_items_kwarg(
+        fn: Any,
+        kwargs: dict[str, Any],
+        max_items: int | None,
+    ) -> dict[str, Any]:
+        if max_items is None:
+            return kwargs
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            return kwargs
+        for candidate in ("max_items", "max_candidates", "max_articles_per_run"):
+            if candidate in params:
+                kwargs[candidate] = max_items
+                break
+        return kwargs
 
     async def run_workflow(
         self,
@@ -162,6 +193,7 @@ class WorkflowDispatcher:
         *,
         site_ids: list[str] | None = None,
         feedback_request: FeedbackRequest | None = None,
+        max_items: int | None = None,
     ) -> WorkflowRun:
         if workflow_name not in CANONICAL_WORKFLOWS:
             raise ValueError(f"Unknown workflow: {workflow_name}")
@@ -175,52 +207,59 @@ class WorkflowDispatcher:
             return run
 
         if self._settings.workflow_backend == "hosted":
-            return await self._run_hosted_workflow(workflow_name, site_ids=site_ids)
+            return await self._run_hosted_workflow(
+                workflow_name,
+                site_ids=site_ids,
+                max_items=max_items,
+            )
 
         if workflow_name == "news_scout":
-            return await run_news_scout(
-                self._settings,
-                self._storage,
-                site_ids=site_ids,
-                foundry_iq=self._foundry_iq,
-                llm=self._llm,
-                decision_client=self._decision_client,
-            )
+            kwargs: dict[str, Any] = {
+                "site_ids": site_ids,
+                "foundry_iq": self._foundry_iq,
+                "llm": self._llm,
+                "decision_client": self._decision_client,
+            }
+            self._apply_max_items_kwarg(run_news_scout, kwargs, max_items)
+            return await run_news_scout(self._settings, self._storage, **kwargs)
         if workflow_name == "trusted_site_scout":
-            return await run_trusted_site_scout(
-                self._settings,
-                self._storage,
-                foundry_iq=self._foundry_iq,
-                llm=self._llm,
-                decision_client=self._decision_client,
-            )
+            kwargs = {
+                "foundry_iq": self._foundry_iq,
+                "llm": self._llm,
+                "decision_client": self._decision_client,
+            }
+            self._apply_max_items_kwarg(run_trusted_site_scout, kwargs, max_items)
+            return await run_trusted_site_scout(self._settings, self._storage, **kwargs)
         if workflow_name == "podcast_producer":
-            return await run_podcast_producer(
-                self._settings,
-                self._storage,
-                llm=self._llm,
-                decision_client=self._decision_client,
-                tts_client=self._tts_client,
-            )
-        return await run_research_author(
-            self._settings,
-            self._storage,
-            foundry_iq=self._foundry_iq,
-            llm=self._llm,
-            decision_client=self._decision_client,
-        )
+            kwargs = {
+                "llm": self._llm,
+                "decision_client": self._decision_client,
+                "tts_client": self._tts_client,
+            }
+            self._apply_max_items_kwarg(run_podcast_producer, kwargs, max_items)
+            return await run_podcast_producer(self._settings, self._storage, **kwargs)
+        kwargs = {
+            "foundry_iq": self._foundry_iq,
+            "llm": self._llm,
+            "decision_client": self._decision_client,
+        }
+        self._apply_max_items_kwarg(run_research_author, kwargs, max_items)
+        return await run_research_author(self._settings, self._storage, **kwargs)
 
     async def _run_hosted_workflow(
         self,
         workflow_name: str,
         *,
         site_ids: list[str] | None = None,
+        max_items: int | None = None,
     ) -> WorkflowRun:
         started_at = utc_now_iso()
         agent_name = self._resolve_hosted_agent_name(workflow_name)
         payload: dict[str, Any] = {"workflow": workflow_name}
         if site_ids:
             payload["site_ids"] = site_ids
+        if max_items is not None:
+            payload["max_items"] = max_items
         try:
             response = await self._hosted_client.invoke(agent_name, payload)
             run = self._normalize_workflow_run(workflow_name, response, started_at)
@@ -245,7 +284,34 @@ class WorkflowDispatcher:
             await self._storage.save_workflow_run(run)
             return run
 
-        await self._storage.save_workflow_run(run)
+        details = run.details or {}
+        is_noop = bool(
+            details.get("idle")
+            or details.get("skipped")
+            or details.get("nothing_to_do")
+        )
+        if not is_noop:
+            already_persisted = False
+            get_run = getattr(self._storage, "get_workflow_run", None)
+            if callable(get_run):
+                already_persisted = (await get_run(run.id)) is not None
+            else:
+                safe_run_id = "".join(
+                    ch if ch.isalnum() or ch in ("-", "_", ".") else "_"
+                    for ch in run.id.strip()
+                )
+                if safe_run_id and safe_run_id not in {".", ".."}:
+                    try:
+                        already_persisted = (
+                            await self._storage.read_artifact(
+                                f"workflows/{safe_run_id}.json"
+                            )
+                            is not None
+                        )
+                    except ValueError:
+                        already_persisted = False
+            if not already_persisted:
+                await self._storage.save_workflow_run(run)
         return run
 
     async def run_feedback_provider(

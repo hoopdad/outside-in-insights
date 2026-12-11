@@ -79,14 +79,97 @@ function PodcastEpisodeCard({ episode, isLead }: PodcastEpisodeCardProps) {
       ]
     : [];
 
-  const renderScriptBlocks = (text: string) => {
-    const blocks = parseRichBlocks(text);
-    if (blocks.length === 0) {
-      return <p>{text}</p>;
+  const renderTranscriptContent = () => {
+    const storiesWithSegue = episode.stories
+      .map((story, idx) => ({
+        index: idx,
+        title: story.title,
+        transitionIn: (story.transition_in ?? "").trim(),
+        scriptText: (story.script_text ?? "").trim(),
+      }))
+      .filter((entry) => Boolean(entry.transitionIn));
+
+    if (!episode.script_markdown) {
+      if (episode.stories.some((s) => Boolean(s.script_text?.trim()))) {
+        return (
+          <>
+            {episode.greeting_text && (
+              <>
+                <h4>Opening</h4>
+                <p>{episode.greeting_text}</p>
+              </>
+            )}
+            {episode.stories.map((story, idx) => {
+              const segue = (story.transition_in ?? "").trim();
+              return (
+                <div key={story.article_id}>
+                  {segue && (
+                    <p
+                      className="podcast-transcript-segue"
+                      aria-label={`Transition into story ${idx + 1}`}
+                    >
+                      <span className="podcast-story-segue-label">Story Segue</span>
+                      <span>&ldquo;{segue}&rdquo;</span>
+                    </p>
+                  )}
+                  <h4>
+                    Story {idx + 1}: {story.title}
+                  </h4>
+                  {story.script_text && <p>{story.script_text}</p>}
+                </div>
+              );
+            })}
+          </>
+        );
+      }
+      return <p>Transcript not available for this broadcast.</p>;
     }
-    return blocks.map((block, index) => {
+
+    const blocks = parseRichBlocks(episode.script_markdown);
+    if (blocks.length === 0) {
+      return <p>{episode.script_markdown}</p>;
+    }
+
+    const renderedSegueIndices = new Set<number>();
+    const markdownLower = episode.script_markdown.toLowerCase();
+
+    const findMatchingSegue = (headingText: string) => {
+      const headingLower = headingText.trim().toLowerCase();
+      return storiesWithSegue.find((entry) => {
+        if (renderedSegueIndices.has(entry.index)) return false;
+        const storyPrefix = `story ${entry.index + 1}`;
+        const titleLower = entry.title.trim().toLowerCase();
+        return (
+          headingLower.startsWith(storyPrefix) ||
+          (titleLower.length >= 6 &&
+            (headingLower.includes(titleLower) || titleLower.includes(headingLower)))
+        );
+      });
+    };
+
+    const renderedBlocks = blocks.map((block, index) => {
       if (block.type === "heading") {
-        return <h4 key={index}>{block.text}</h4>;
+        const matched = findMatchingSegue(block.text);
+        if (matched) {
+          renderedSegueIndices.add(matched.index);
+        }
+        const alreadyInScript =
+          matched !== undefined &&
+          markdownLower.includes(matched.transitionIn.toLowerCase());
+        return (
+          <div key={index}>
+            {matched && !alreadyInScript && (
+              <p
+                className="podcast-transcript-segue"
+                aria-label={`Transition into story ${matched.index + 1}`}
+              >
+                <span className="podcast-story-segue-label">Story Segue</span>
+                <span>&ldquo;{matched.transitionIn}&rdquo;</span>
+              </p>
+            )}
+            <h4>{block.text}</h4>
+          </div>
+        );
       }
       if (block.type === "list") {
         return (
@@ -99,6 +182,35 @@ function PodcastEpisodeCard({ episode, isLead }: PodcastEpisodeCardProps) {
       }
       return <p key={index}>{block.text}</p>;
     });
+
+    const unmatchedSegues = storiesWithSegue.filter(
+      (entry) =>
+        !renderedSegueIndices.has(entry.index) &&
+        !markdownLower.includes(entry.transitionIn.toLowerCase()),
+    );
+
+    return (
+      <>
+        {renderedBlocks}
+        {unmatchedSegues.length > 0 && (
+          <div className="podcast-transcript-segues">
+            <h4 className="podcast-subhead">Story Transitions</h4>
+            {unmatchedSegues.map((entry) => (
+              <p
+                key={entry.index}
+                className="podcast-transcript-segue"
+                aria-label={`Transition into story ${entry.index + 1}`}
+              >
+                <span className="podcast-story-segue-label">
+                  Story {entry.index + 1} Segue
+                </span>
+                <span>&ldquo;{entry.transitionIn}&rdquo;</span>
+              </p>
+            ))}
+          </div>
+        )}
+      </>
+    );
   };
 
   const voiceLine = `${episode.voice_name} (${episode.voice_region}${
@@ -240,12 +352,22 @@ function PodcastEpisodeCard({ episode, isLead }: PodcastEpisodeCardProps) {
             {episode.stories.map((story, idx) => {
               const chapterNum = String(idx + 1).padStart(2, "0");
               const topics = story.topics.slice(0, 3);
+              const transitionCue = (story.transition_in ?? "").trim();
               return (
                 <li key={story.article_id} className="podcast-chapter-item">
                   <span className="podcast-chapter-num mono" aria-hidden="true">
                     {chapterNum}
                   </span>
                   <div className="podcast-chapter-body">
+                    {transitionCue && (
+                      <p
+                        className="podcast-story-segue"
+                        aria-label={`Transition into story ${idx + 1}`}
+                      >
+                        <span className="podcast-story-segue-label">Segue</span>
+                        <span>&ldquo;{transitionCue}&rdquo;</span>
+                      </p>
+                    )}
                     <div className="podcast-chapter-title">{story.title}</div>
                     <div className="podcast-chapter-meta">
                       <time dateTime={story.published_at}>{formatDateShort(story.published_at)}</time>
@@ -291,11 +413,7 @@ function PodcastEpisodeCard({ episode, isLead }: PodcastEpisodeCardProps) {
 
         {transcriptOpen && (
           <div id={transcriptPanelId} className="podcast-transcript-body article-body">
-            {episode.script_markdown ? (
-              renderScriptBlocks(episode.script_markdown)
-            ) : (
-              <p>Transcript not available for this broadcast.</p>
-            )}
+            {renderTranscriptContent()}
             {showClosingSeparately && (
               <p className="podcast-closing-line">
                 <em>{episode.closing_text}</em>

@@ -108,6 +108,7 @@ class EvalOutcomeRef:
     evaluation: EvaluationResult
     critique: str = ""
     trace: list[dict[str, Any]] = field(default_factory=list)
+    evaluations: list[EvaluationResult] = field(default_factory=list)
 
 
 def build_eval_questions(eval_instructions: str) -> dict[str, dict[str, Any]]:
@@ -165,6 +166,18 @@ class EvalAgent(Executor):
         self.tools = self.storage_tools.as_list()
         self._questions = build_eval_questions(self.eval_instructions)
         self._trace: list[dict[str, Any]] = []
+        self._evaluations: list[EvaluationResult] = []
+        self._last_run_id: str | None = None
+
+    @property
+    def evaluations(self) -> list[EvaluationResult]:
+        """Return all `EvaluationResult` attempts recorded for the current workflow run."""
+        return list(self._evaluations)
+
+    @property
+    def trace(self) -> list[dict[str, Any]]:
+        """Return the per-attempt evaluation trace for the current workflow run."""
+        return list(self._trace)
 
     @handler
     async def evaluate(
@@ -173,6 +186,11 @@ class EvalAgent(Executor):
         ctx: WorkflowContext[EvalOutcomeRef, EvalOutcomeRef],
     ) -> None:
         """Read the candidate artifact from storage via tools, score with Decision 1.1, and route."""
+        if self._last_run_id is not None and self._last_run_id != ref.run_id:
+            self._trace.clear()
+            self._evaluations.clear()
+        self._last_run_id = ref.run_id
+
         # STAGE 1: Read candidate draft, owner goals, and active addendums from durable storage via tools.
         raw_draft = await self.storage_tools.read_storage_artifact(path=ref.draft_path)
         candidate = json.loads(raw_draft) if isinstance(raw_draft, str) else raw_draft
@@ -249,6 +267,7 @@ class EvalAgent(Executor):
             ),
         )
 
+        self._evaluations.append(evaluation)
         self._trace.append(
             {
                 "attempt": ref.attempt,
@@ -274,6 +293,7 @@ class EvalAgent(Executor):
             evaluation=evaluation,
             critique=critique,
             trace=list(self._trace),
+            evaluations=list(self._evaluations),
         )
         if passed or ref.attempt >= self.max_attempts:
             await ctx.yield_output(outcome)

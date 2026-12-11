@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from outside_in_agents.helpers.models import AddendumRule, GoalConfig
 from pydantic import BaseModel, Field, field_validator
 
@@ -95,12 +95,17 @@ async def update_goals(
 @router.get("/api/addendums", response_model=AddendumsResponse)
 async def get_addendums(
     container: ContainerDep,
+    active_only: bool = Query(default=False),
 ) -> AddendumsResponse:
     raw = await container.storage.get_all_addendums()
+
+    def _select(rules: list[AddendumRule]) -> list[AddendumRule]:
+        return [r for r in rules if r.active] if active_only else list(rules)
+
     agents: dict[str, list[AddendumRule]] = {
-        name: list(raw.get(name, [])) for name in CANONICAL_WORKFLOWS
+        name: _select(raw.get(name, [])) for name in CANONICAL_WORKFLOWS
     }
     for extra_key, extra_rules in raw.items():
         if extra_key not in agents:
-            agents[extra_key] = list(extra_rules)
+            agents[extra_key] = _select(extra_rules)
     return AddendumsResponse(agents=agents)

@@ -18,6 +18,8 @@ AGENT_INSTRUCTIONS = (
     "draft storage path."
 )
 
+NEWS_SCOUT_INSTRUCTIONS = AGENT_INSTRUCTIONS
+
 
 def build_news_scout_prompt(
     input_path: str,

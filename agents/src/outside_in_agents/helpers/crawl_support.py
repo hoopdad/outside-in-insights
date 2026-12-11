@@ -11,13 +11,18 @@ import html
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_iq import FoundryIQClient
-from outside_in_agents.helpers.models import CrawlItem, GoalConfig, SiteRecord
+from outside_in_agents.helpers.models import (
+    CandidateInspectionRecord,
+    CrawlItem,
+    GoalConfig,
+    SiteRecord,
+)
 from outside_in_agents.helpers.site_trust import TLSCertificateInfo, evaluate_site_auto_approval
 from outside_in_agents.helpers.storage import StorageRepository
 from outside_in_agents.helpers.web_crawler import UnsafeUrlError, WebCrawler, validate_public_url
@@ -119,6 +124,21 @@ def _parse_iso(ts: str | None) -> datetime | None:
         return None
 
 
+def _as_utc(value: datetime | str | None) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        parsed = _parse_iso(value.strip())
+        if parsed is None:
+            return None
+        dt = parsed
+    else:
+        dt = value
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 def item_id_for(site_id: str, url: str) -> str:
     digest = hashlib.sha256(f"{site_id}:{url}".encode()).hexdigest()[:12]
     return f"crawl-{site_id}-{digest}"
@@ -139,7 +159,8 @@ def record_site_failure(
     pause_threshold_days: int,
 ) -> SiteRecord:
     """Increment consecutive error days and auto-pause at >= threshold days."""
-    now_iso = now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    now_utc = _as_utc(now) or datetime.now(UTC)
+    now_iso = now_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z")
     first_dt = _parse_iso(site.first_failed_at)
     last_attempt_dt = _parse_iso(site.last_attempted_at)
 
@@ -148,8 +169,8 @@ def record_site_failure(
         consecutive_days = 1
     else:
         first_failed_at = site.first_failed_at or now_iso
-        elapsed_calendar_days = max(1, (now.date() - first_dt.date()).days + 1)
-        if last_attempt_dt is not None and now.date() > last_attempt_dt.date():
+        elapsed_calendar_days = max(1, (now_utc.date() - first_dt.date()).days + 1)
+        if last_attempt_dt is not None and now_utc.date() > last_attempt_dt.date():
             consecutive_days = max(site.consecutive_error_days + 1, elapsed_calendar_days)
         else:
             consecutive_days = max(site.consecutive_error_days, elapsed_calendar_days, 1)
@@ -167,6 +188,7 @@ def record_site_failure(
             "consecutive_error_days": consecutive_days,
             "first_failed_at": first_failed_at,
             "last_attempted_at": now_iso,
+            "last_polled_at": now_utc,
             "last_error": error_message[:500],
             "paused": should_pause,
             "health_status": "paused" if should_pause else "degraded",
@@ -175,18 +197,28 @@ def record_site_failure(
     )
 
 
-def record_site_success(site: SiteRecord, *, new_urls: list[str], now_iso: str) -> SiteRecord:
+def record_site_success(
+    site: SiteRecord,
+    *,
+    new_urls: list[str],
+    now_iso: str,
+    now: datetime | None = None,
+) -> SiteRecord:
+    now_utc = _as_utc(now) or _as_utc(now_iso) or datetime.now(UTC)
     visited = list(dict.fromkeys([*site.visited_urls, *new_urls]))
     return site.model_copy(
         update={
             "last_visited_at": now_iso,
             "last_attempted_at": now_iso,
+            "last_polled_at": now_utc,
             "visited_urls": visited[-200:],
             "pages_visited_count": site.pages_visited_count + max(len(new_urls), 1),
             "consecutive_error_days": 0,
             "first_failed_at": None,
             "last_error": None,
             "paused": False,
+            "alert_acknowledged": False,
+            "alert_acknowledged_at": None,
             "health_status": "healthy",
         }
     )
@@ -198,6 +230,8 @@ class PollBatchResult:
 
     target_site_count: int
     skipped_paused: list[str] = field(default_factory=list)
+    skipped_cooldown: list[str] = field(default_factory=list)
+    polled_site_ids: list[str] = field(default_factory=list)
     captured_items: list[CrawlItem] = field(default_factory=list)
     errors: list[dict[str, Any]] = field(default_factory=list)
     newly_paused: list[str] = field(default_factory=list)
@@ -213,22 +247,58 @@ async def poll_trusted_sites(
     crawler: WebCrawler | None,
     site_ids: list[str] | None,
     now: datetime,
+    max_items: int = 1,
+    force: bool = False,
 ) -> PollBatchResult:
-    """Poll active trusted sites through Web IQ / safe-crawler tools and persist site health state."""
-    now_iso = now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    all_trusted = await storage.list_sites(status="trusted")
-    explicit_targets = set(site_ids) if site_ids else None
+    """Poll eligible trusted sites fairly (round-robin + cooldown, bounded by `max_items`)."""
+    now_utc = _as_utc(now) or datetime.now(UTC)
+    now_iso = now_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    effective_max_items = max(1, int(max_items))
+    cooldown_delta = timedelta(minutes=max(0, int(settings.news_scout_site_cooldown_minutes)))
 
-    target_sites: list[SiteRecord] = []
+    all_trusted = await storage.list_sites(status="trusted")
+    explicit_targets = list(dict.fromkeys(site_ids)) if site_ids else None
+
+    eligible_sites: list[SiteRecord] = []
     skipped_paused: list[str] = []
-    for site in all_trusted:
-        if explicit_targets is not None:
-            if site.id in explicit_targets:
-                target_sites.append(site)
-        elif site.paused:
-            skipped_paused.append(site.id)
-        else:
-            target_sites.append(site)
+    skipped_cooldown: list[str] = []
+    if explicit_targets is not None:
+        by_id = {site.id: site for site in all_trusted}
+        for requested_id in explicit_targets:
+            matched = by_id.get(requested_id)
+            if matched is not None:
+                eligible_sites.append(matched)
+    else:
+        for site in all_trusted:
+            if site.paused:
+                skipped_paused.append(site.id)
+                continue
+            if not force:
+                last_polled = _as_utc(site.last_polled_at)
+                if last_polled is not None and (now_utc - last_polled) < cooldown_delta:
+                    skipped_cooldown.append(site.id)
+                    continue
+            eligible_sites.append(site)
+
+        eligible_sites.sort(
+            key=lambda s: (
+                0 if s.last_polled_at is None else 1,
+                _as_utc(s.last_polled_at) or datetime.min.replace(tzinfo=UTC),
+                s.id,
+            )
+        )
+
+    target_sites = eligible_sites[:effective_max_items]
+    if not target_sites:
+        return PollBatchResult(
+            target_site_count=0,
+            skipped_paused=skipped_paused,
+            skipped_cooldown=skipped_cooldown,
+            polled_site_ids=[],
+            captured_items=[],
+            errors=[],
+            newly_paused=[],
+        )
 
     trusted_by_domain: dict[str, SiteRecord] = {}
     for trusted_site in all_trusted:
@@ -239,24 +309,32 @@ async def poll_trusted_sites(
 
     captured_items: list[CrawlItem] = []
     updated_sites: list[SiteRecord] = []
+    polled_site_ids: list[str] = []
     errors: list[dict[str, Any]] = []
     newly_paused: list[str] = []
     seen_run_urls: set[str] = set()
     extra_visited_by_site_id: dict[str, list[str]] = {}
 
     for site in target_sites:
+        remaining_budget = effective_max_items - len(captured_items)
+        if remaining_budget <= 0:
+            break
+
+        polled_site_ids.append(site.id)
         site_new_items: list[CrawlItem] = []
         visited_set = set(site.visited_urls)
 
         # 1. Query Microsoft Web IQ through the bound MAF tool when Azure AI Search is configured.
-        if foundry_iq.is_live_azure:
+        if foundry_iq.is_live_azure and len(site_new_items) < remaining_budget:
             raw_hits = await web_tools.search_web_iq(
                 query=f"latest {goals.industry_focus} news and research from {site.name}",
                 domain=site.domain,
-                top=3,
+                top=max(3, remaining_budget),
             )
             web_hits = json.loads(raw_hits) if isinstance(raw_hits, str) else raw_hits
             for hit in web_hits:
+                if len(site_new_items) >= remaining_budget:
+                    break
                 raw_url = str(hit.get("url") or "").strip().split("#", 1)[0]
                 if not raw_url:
                     continue
@@ -326,7 +404,7 @@ async def poll_trusted_sites(
 
         # 2. Try direct SSRF-guarded HTTP crawl when allow_direct_internet is enabled.
         crawl_failed_exc: Exception | None = None
-        if settings.allow_direct_internet and crawler is not None:
+        if settings.allow_direct_internet and crawler is not None and len(site_new_items) < remaining_budget:
             try:
                 page = await crawler.fetch_page(site.url)
                 candidate_url = page.final_url or site.url
@@ -360,7 +438,7 @@ async def poll_trusted_sites(
             failed_site = record_site_failure(
                 site,
                 error_message=str(crawl_failed_exc),
-                now=now,
+                now=now_utc,
                 pause_threshold_days=settings.unreachable_pause_days,
             )
             updated_sites.append(failed_site)
@@ -377,10 +455,10 @@ async def poll_trusted_sites(
                 newly_paused.append(site.id)
         else:
             new_urls = [item.url for item in site_new_items if item.site_id == site.id] or [site.url]
-            updated_sites.append(record_site_success(site, new_urls=new_urls, now_iso=now_iso))
+            updated_sites.append(record_site_success(site, new_urls=new_urls, now_iso=now_iso, now=now_utc))
             captured_items.extend(site_new_items)
 
-    # Persist updated site visit/error state immediately so 3-day pause tracking is durable.
+    # Persist updated site visit/error/cooldown state immediately so tracking is durable even on idle runs.
     updated_by_id = {s.id: s for s in updated_sites}
     for site_id_key, extra_urls in extra_visited_by_site_id.items():
         base_site = updated_by_id.get(site_id_key) or next(
@@ -394,8 +472,10 @@ async def poll_trusted_sites(
         await storage.save_site(updated_site)
 
     return PollBatchResult(
-        target_site_count=len(target_sites),
+        target_site_count=len(polled_site_ids),
         skipped_paused=skipped_paused,
+        skipped_cooldown=skipped_cooldown,
+        polled_site_ids=polled_site_ids,
         captured_items=captured_items,
         errors=errors,
         newly_paused=newly_paused,
@@ -409,17 +489,38 @@ async def collect_and_inspect_candidates(
     settings: Settings | None = None,
     cert_overrides: dict[str, TLSCertificateInfo] | None = None,
     filing_evidence_overrides: dict[str, list[dict[str, Any]]] | None = None,
+    max_candidates: int = 1,
+    force: bool = False,
+    now: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
-    """Collect unknown outbound public domains from crawled storage, vet quality, and check auto-approval."""
+    """Collect unknown outbound public domains respecting cooldown, vet up to `max_candidates`, and check auto-approval."""
+    current_dt = _as_utc(now) or datetime.now(UTC)
+    effective_max = max(1, int(max_candidates))
+    cooldown_hours = settings.site_scout_candidate_cooldown_hours if settings is not None else 24
+    cooldown_delta = timedelta(hours=max(0, int(cooldown_hours)))
+
     existing_sites = await storage.list_sites()
+    effective_existing_sites = list(existing_sites)
     sites_by_id = {s.id: s for s in existing_sites}
     known_domains = {normalize_domain(s.domain) for s in existing_sites}
     known_domains |= {normalize_domain(s.domain).removeprefix("www.") for s in existing_sites}
-    crawl_items = await storage.list_crawl_items()
 
-    candidates_by_domain: dict[str, tuple[str, str, str]] = {}
-    for item in crawl_items:
-        for link in item.outbound_links:
+    inspections = await storage.get_candidate_inspections()
+    crawl_items = await storage.list_crawl_items()
+    oldest_first_crawls = sorted(
+        crawl_items,
+        key=lambda item: (
+            _as_utc(item.crawled_at) or datetime.min.replace(tzinfo=UTC),
+            item.id,
+        ),
+    )
+
+    candidates_by_domain: dict[
+        str, tuple[str, str, str, datetime, int, CandidateInspectionRecord | None]
+    ] = {}
+    for item in oldest_first_crawls:
+        crawl_ts = _as_utc(item.crawled_at) or datetime.min.replace(tzinfo=UTC)
+        for link_idx, link in enumerate(item.outbound_links):
             try:
                 safe_url = validate_public_url(link, resolve_dns=False)
             except UnsafeUrlError:
@@ -428,8 +529,40 @@ async def collect_and_inspect_candidates(
             bare = domain.removeprefix("www.")
             if not domain or domain in known_domains or bare in known_domains:
                 continue
+            prev_inspection = (
+                inspections.get(domain) or inspections.get(bare) or inspections.get(f"www.{bare}")
+            )
+            if not force and prev_inspection is not None:
+                cooldown_until = _as_utc(prev_inspection.cooldown_until)
+                if cooldown_until is not None and cooldown_until > current_dt:
+                    continue
             if domain not in candidates_by_domain:
-                candidates_by_domain[domain] = (safe_url, item.site_id, item.site_name)
+                candidates_by_domain[domain] = (
+                    safe_url,
+                    item.site_id,
+                    item.site_name,
+                    crawl_ts,
+                    link_idx,
+                    prev_inspection,
+                )
+
+    ordered_candidates = sorted(
+        candidates_by_domain.items(),
+        key=lambda kv: (
+            0 if kv[1][5] is None else 1,
+            (
+                _as_utc(kv[1][5].last_inspected_at) or datetime.min.replace(tzinfo=UTC)
+                if kv[1][5] is not None
+                else datetime.min.replace(tzinfo=UTC)
+            ),
+            kv[1][3],
+            kv[1][4],
+            kv[0],
+        ),
+    )
+    selected_candidates = ordered_candidates[:effective_max]
+    if not selected_candidates:
+        return [], [], 0
 
     inspect_tool = next(
         (t for t in web_tools.extras if getattr(t, "name", "") == "inspect_candidate_site"),
@@ -438,7 +571,14 @@ async def collect_and_inspect_candidates(
     inspected_candidates: list[dict[str, Any]] = []
     rejected_candidates: list[dict[str, Any]] = []
 
-    for domain, (candidate_url, parent_site_id, discovered_from) in candidates_by_domain.items():
+    for domain, (
+        candidate_url,
+        parent_site_id,
+        discovered_from,
+        _crawl_ts,
+        _link_idx,
+        _prev,
+    ) in selected_candidates:
         parent_site = sites_by_id.get(parent_site_id)
         parent_trusts_links = bool(
             parent_site is not None and parent_site.status == "trusted" and parent_site.trust_linked_sites
@@ -453,6 +593,16 @@ async def collect_and_inspect_candidates(
                     "url": candidate_url,
                     "reason": str(report.get("error") or "Candidate inspection failed."),
                 }
+            )
+            await storage.record_candidate_inspection(
+                CandidateInspectionRecord(
+                    domain=domain,
+                    url=candidate_url,
+                    last_inspected_at=current_dt,
+                    outcome="unreachable",
+                    cooldown_until=current_dt + cooldown_delta,
+                ),
+                now=current_dt,
             )
             continue
 
@@ -473,6 +623,16 @@ async def collect_and_inspect_candidates(
                     ),
                 }
             )
+            await storage.record_candidate_inspection(
+                CandidateInspectionRecord(
+                    domain=domain,
+                    url=candidate_url,
+                    last_inspected_at=current_dt,
+                    outcome="rejected_ai_slop" if ai_slop_risk == "high" else "rejected_plagiarism",
+                    cooldown_until=current_dt + cooldown_delta,
+                ),
+                now=current_dt,
+            )
             continue
 
         cert_override = (cert_overrides or {}).get(domain) or (cert_overrides or {}).get(
@@ -488,6 +648,7 @@ async def collect_and_inspect_candidates(
             web_tools=web_tools,
             cert_info=cert_override,
             filing_evidence=filing_override,
+            existing_sites=effective_existing_sites,
         )
 
         if not trust_check.eligible and goal_score < 55:
@@ -504,12 +665,59 @@ async def collect_and_inspect_candidates(
                     ),
                 }
             )
+            await storage.record_candidate_inspection(
+                CandidateInspectionRecord(
+                    domain=domain,
+                    url=candidate_url,
+                    last_inspected_at=current_dt,
+                    outcome="rejected_low_relevance",
+                    cooldown_until=current_dt + cooldown_delta,
+                ),
+                now=current_dt,
+            )
             continue
 
+        candidate_id = site_id_for_domain(domain)
         effective_score = max(goal_score, 80) if trust_check.eligible else goal_score
+        effective_trust_depth = trust_check.trust_depth if trust_check.eligible else 0
+        if trust_check.eligible and trust_check.rule == "linked_from_trusted_parent":
+            effective_existing_sites.append(
+                SiteRecord(
+                    id=candidate_id,
+                    name=str(report.get("title") or domain)[:140],
+                    domain=domain,
+                    url=candidate_url,
+                    status="trusted",
+                    in_web_iq=True,
+                    trust_depth=effective_trust_depth,
+                    auto_approved=True,
+                    auto_approval_rule=trust_check.rule,
+                    trusted_via_parent_site_id=trust_check.trusted_via_parent_site_id,
+                    trusted_via_parent_name=trust_check.trusted_via_parent_name,
+                )
+            )
+
+        await storage.record_candidate_inspection(
+            CandidateInspectionRecord(
+                domain=domain,
+                url=candidate_url,
+                last_inspected_at=current_dt,
+                outcome="auto_approved" if trust_check.eligible else "suggested",
+                cooldown_until=current_dt + cooldown_delta,
+            ),
+            now=current_dt,
+        )
+
+        note_prefix = (
+            trust_check.reason
+            if (trust_check.eligible or "downgraded" in (trust_check.reason or "").lower())
+            else ""
+        )
+        notes = f"{note_prefix} {report.get('rationale', '')}".strip()[:500]
+
         inspected_candidates.append(
             {
-                "id": site_id_for_domain(domain),
+                "id": candidate_id,
                 "domain": domain,
                 "url": candidate_url,
                 "name": str(report.get("title") or domain)[:140],
@@ -523,6 +731,7 @@ async def collect_and_inspect_candidates(
                 "parent_site_id": parent_site_id,
                 "parent_site_name": parent_site.name if parent_site is not None else discovered_from,
                 "parent_trusts_links": parent_trusts_links,
+                "trust_depth": effective_trust_depth,
                 "auto_approved": trust_check.eligible,
                 "auto_approval_rule": trust_check.rule,
                 "auto_approval_reason": trust_check.reason if trust_check.eligible else None,
@@ -530,15 +739,11 @@ async def collect_and_inspect_candidates(
                 "gov_filing_reference": trust_check.gov_filing_reference,
                 "trusted_via_parent_site_id": trust_check.trusted_via_parent_site_id,
                 "trusted_via_parent_name": trust_check.trusted_via_parent_name,
-                "notes": (
-                    f"{trust_check.reason} {report.get('rationale', '')}".strip()[:500]
-                    if trust_check.eligible
-                    else str(report.get("rationale") or "")[:500]
-                ),
+                "notes": notes,
             }
         )
 
-    return inspected_candidates, rejected_candidates, len(candidates_by_domain)
+    return inspected_candidates, rejected_candidates, len(selected_candidates)
 
 
 def enforce_site_guardrails(
@@ -591,6 +796,7 @@ def enforce_site_guardrails(
             plagiarism_risk=plag_final,
             discovered_from=baseline["discovered_from"],
             discovered_from_site_id=baseline.get("discovered_from_site_id"),
+            trust_depth=int(baseline.get("trust_depth", 0)) if is_auto_approved else 0,
             auto_approved=is_auto_approved,
             auto_approval_rule=baseline.get("auto_approval_rule") if is_auto_approved else None,
             auto_approval_reason=baseline.get("auto_approval_reason") if is_auto_approved else None,

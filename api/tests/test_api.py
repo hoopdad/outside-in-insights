@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,13 @@ from app.hosted_client import HostedAgentClient, HostedAgentError
 from app.main import create_app
 from fastapi.testclient import TestClient
 from outside_in_agents.helpers.config import Settings
-from outside_in_agents.helpers.models import CrawlItem, SiteRecord
+from outside_in_agents.helpers.models import (
+    AddendumRule,
+    CrawlItem,
+    SiteRecord,
+    UserNotification,
+    WorkflowRun,
+)
 from outside_in_agents.helpers.storage import LocalFileStorageRepository
 
 _AGENTS_TESTS = Path(__file__).resolve().parents[2] / "agents" / "tests"
@@ -90,6 +97,13 @@ def test_health_version_and_status(client: TestClient) -> None:
     assert "gpt_deployment" in body["models"]
     assert "decision_deployment" in body["models"]
     assert "foundry_iq_health" in body
+    assert body["schedules"]["news_scout"]["cron"] == "* * * * *"
+    assert body["schedules"]["trusted_site_scout"]["cron"] == "* * * * *"
+    assert body["schedules"]["research_author"]["cron"] == "* * * * *"
+    assert body["schedules"]["podcast_producer"]["cron"] == "0 8 * * 0"
+    assert "system_health" in body
+    assert isinstance(body["system_health"]["eval_trends"], list)
+    assert body["unacknowledged_notifications"] == 0
     assert body["counts"]["articles"] >= 1
     assert body["counts"]["trusted_sites"] >= 1
 
@@ -343,7 +357,7 @@ def test_unreachable_notification_actions(client: TestClient) -> None:
     )
     target_site_id = alerts[0]["site_id"]
 
-    # 1. keep_paused keeps paused=True and acknowledges alert
+    # 1. keep_paused keeps paused=True, marks alert_acknowledged=True, and removes site from active alerts
     keep_res = client.post(
         f"/api/notifications/{target_site_id}/action",
         json={"action": "keep_paused"},
@@ -352,9 +366,20 @@ def test_unreachable_notification_actions(client: TestClient) -> None:
     keep_body = keep_res.json()
     assert keep_body["acknowledged"] is True
     assert keep_body["site"]["paused"] is True
-    assert any(a["site_id"] == target_site_id for a in keep_body["unreachable_alerts"])
+    assert keep_body["site"]["alert_acknowledged"] is True
+    assert keep_body["site"]["alert_acknowledged_at"] is not None
+    assert all(a["site_id"] != target_site_id for a in keep_body["unreachable_alerts"])
+    # Subsequent GET /api/sites and /api/articles also exclude the acknowledged paused site
+    assert all(
+        a["site_id"] != target_site_id
+        for a in client.get("/api/sites").json()["unreachable_alerts"]
+    )
+    assert all(
+        a["site_id"] != target_site_id
+        for a in client.get("/api/articles").json()["unreachable_alerts"]
+    )
 
-    # 2. retry_now resets consecutive_error_days and paused=False, clearing alert
+    # 2. retry_now resets consecutive_error_days, paused=False, and alert_acknowledged=False
     retry_res = client.post(
         f"/api/notifications/{target_site_id}/action",
         json={"action": "retry_now"},
@@ -363,6 +388,8 @@ def test_unreachable_notification_actions(client: TestClient) -> None:
     retry_body = retry_res.json()
     assert retry_body["site"]["consecutive_error_days"] == 0
     assert retry_body["site"]["paused"] is False
+    assert retry_body["site"]["alert_acknowledged"] is False
+    assert retry_body["site"]["alert_acknowledged_at"] is None
     assert retry_body["site"]["last_error"] is None
     assert all(a["site_id"] != target_site_id for a in retry_body["unreachable_alerts"])
 
@@ -454,13 +481,22 @@ def test_goals_and_addendums(client: TestClient) -> None:
 
 
 def test_workflows_run_and_history(client: TestClient) -> None:
+    evaluated_workflows: set[str] = set()
+    idle_workflows: set[str] = set()
     for wf in ("news_scout", "trusted_site_scout", "research_author"):
         res = client.post(f"/api/workflows/{wf}/run", json={})
         assert res.status_code == 200
         body = res.json()
         assert body["workflow"] == wf
         assert body["status"] in {"succeeded", "needs_review"}
-        assert body["evaluation"] is not None
+        if body["details"].get("idle") or body["details"].get("nothing_to_do"):
+            assert body["artifacts_created"] == 0
+            idle_workflows.add(wf)
+        else:
+            assert body["evaluation"] is not None
+            evaluated_workflows.add(wf)
+
+    assert "research_author" in evaluated_workflows
 
     # feedback_provider requires message
     assert (
@@ -473,24 +509,23 @@ def test_workflows_run_and_history(client: TestClient) -> None:
     )
     assert fb_run.status_code == 200
     assert fb_run.json()["workflow"] == "feedback_provider"
+    assert fb_run.json()["evaluation"] is not None
 
     # Unknown workflow returns 404
     assert (
         client.post("/api/workflows/unknown_workflow/run", json={}).status_code == 404
     )
 
-    # Workflow run history includes Decision-1.1 evaluator audit trails
+    # Workflow run history retains Decision-1.1 evaluated runs without idle-tick flooding
     runs_res = client.get("/api/workflows/runs", params={"limit": 30})
     assert runs_res.status_code == 200
     runs_body = runs_res.json()
-    assert runs_body["total"] >= 4
+    expected_workflows = evaluated_workflows | {"feedback_provider"}
+    assert runs_body["total"] >= len(expected_workflows)
     workflows_seen = {r["workflow"] for r in runs_body["items"]}
-    assert {
-        "news_scout",
-        "trusted_site_scout",
-        "research_author",
-        "feedback_provider",
-    }.issubset(workflows_seen)
+    assert expected_workflows.issubset(workflows_seen)
+    for wf in idle_workflows:
+        assert wf not in workflows_seen
 
 
 # ---------------------------------------------------------------------------
@@ -533,9 +568,10 @@ def test_hosted_agent_client_invocations_and_error_handling() -> None:
         )
         try:
             res = await hosted.invoke(
-                "outside-in-news-scout", {"workflow": "news_scout"}
+                "outside-in-news-scout", {"workflow": "news_scout"}, max_items=1
             )
             assert res["status"] == "succeeded"
+            assert captured["body"] == {"workflow": "news_scout", "max_items": 1}
             assert (
                 captured["url"]
                 == "https://example-foundry.services.ai.azure.com/api/projects/example-project"
@@ -641,7 +677,12 @@ def test_real_mode_startup_seeds_zero_demo_articles_and_healthy_web_iq_sites(
             status_body["integrations"]["hosted_agents"]["podcast_producer"]
             == "outside-in-podcast-producer"
         )
+        assert status_body["schedules"]["news_scout"]["cron"] == "* * * * *"
+        assert status_body["schedules"]["trusted_site_scout"]["cron"] == "* * * * *"
+        assert status_body["schedules"]["research_author"]["cron"] == "* * * * *"
         assert status_body["schedules"]["podcast_producer"]["cron"] == "0 8 * * 0"
+        assert status_body["system_health"]["active_trusted_sites"] == 10
+        assert status_body["unacknowledged_notifications"] == 0
 
 
 def test_articles_api_returns_rich_source_ref_attribution_fields(
@@ -878,6 +919,8 @@ def test_patch_site_trust_links_promotes_suggested_and_outbound_links_and_syncs_
         assert child["auto_approval_rule"] == "linked_from_trusted_parent"
         assert child["trusted_via_parent_site_id"] == "site-iii"
         assert child["trusted_via_parent_name"] == "Insurance Information Institute"
+        assert child["trust_depth"] == 1
+        assert child["trust_linked_sites"] is False
 
     # Turn OFF trust_linked_sites persists cleanly
     res_off = client.patch(
@@ -896,3 +939,426 @@ def test_patch_site_trust_links_promotes_suggested_and_outbound_links_and_syncs_
         ).status_code
         == 404
     )
+
+
+# ---------------------------------------------------------------------------
+# Systems Thinking endpoints: Notifications, Revert, Requeue, Trust Bounds & max_items
+# ---------------------------------------------------------------------------
+
+
+def test_notifications_list_acknowledge_and_revert_deactivates_addendum(
+    client: TestClient,
+) -> None:
+    container: AppContainer = client.app.state.container
+
+    trend_rule = AddendumRule(
+        id="addendum-trend-pod-001",
+        agent="podcast_producer",
+        rule_text="Include an explicit spoken segue sentence before each story.",
+        source_feedback_id="trend-pod-001",
+        source="eval_trend",
+        source_trend_id="trend-pod-001",
+        rationale="Story transitions were missing in 11 of the last 20 podcast runs.",
+        trigger_theme="story_transitions",
+        trigger_count=11,
+        trigger_window=20,
+        active=True,
+    )
+    instruction_notif = UserNotification(
+        id="notif-instr-001",
+        kind="instruction_updated",
+        severity="info",
+        agent_name="podcast_producer",
+        title="Podcast Producer instructions refined for 'story transitions'",
+        message="Auto-refined live podcast instructions after 11/20 eval runs flagged transitions.",
+        details={
+            "theme": "story_transitions",
+            "count": 11,
+            "window_size": 20,
+            "rule_text": trend_rule.rule_text,
+            "rationale": trend_rule.rationale,
+        },
+        addendum_id=trend_rule.id,
+    )
+    quarantine_notif = UserNotification(
+        id="notif-quar-001",
+        kind="quarantine_alert",
+        severity="warning",
+        agent_name="research_author",
+        title="Crawl item quarantined after repeated failures",
+        message="Item crawl-bad-1 exceeded maximum retry attempts.",
+        details={"item_id": "crawl-bad-1", "quarantine_reason": "Eval failed 3 times"},
+    )
+    asyncio.run(container.storage.append_addendum("podcast_producer", trend_rule))
+    asyncio.run(container.storage.save_notification(instruction_notif))
+    asyncio.run(container.storage.save_notification(quarantine_notif))
+
+    # 1. GET /api/notifications returns unacknowledged notifications and eval_trends
+    list_res = client.get("/api/notifications")
+    assert list_res.status_code == 200
+    list_body = list_res.json()
+    assert list_body["unacknowledged_count"] == 2
+    assert {n["id"] for n in list_body["notifications"]} == {
+        "notif-instr-001",
+        "notif-quar-001",
+    }
+    assert isinstance(list_body["eval_trends"], list)
+    assert len(list_body["eval_trends"]) >= 5
+
+    # /api/status also reflects unacknowledged_notifications == 2
+    status_body = client.get("/api/status").json()
+    assert status_body["unacknowledged_notifications"] == 2
+    assert status_body["system_health"]["unacknowledged_notifications"] == 2
+
+    # 2. Reverting a non-instruction_updated notification returns 400 and does NOT mutate it
+    bad_revert = client.post("/api/notifications/notif-quar-001/revert")
+    assert bad_revert.status_code == 400
+    assert client.post("/api/notifications/notif-missing/revert").status_code == 404
+    assert (
+        client.post("/api/notifications/notif-missing/acknowledge").status_code == 404
+    )
+
+    # 3. Acknowledge quarantine notification
+    ack_res = client.post("/api/notifications/notif-quar-001/acknowledge")
+    assert ack_res.status_code == 200
+    assert ack_res.json()["acknowledged"] is True
+    assert ack_res.json()["acknowledged_at"] is not None
+
+    after_ack = client.get("/api/notifications").json()
+    assert after_ack["unacknowledged_count"] == 1
+    assert [n["id"] for n in after_ack["notifications"]] == ["notif-instr-001"]
+
+    # include_acknowledged=true returns both while keeping accurate unacknowledged_count
+    all_res = client.get(
+        "/api/notifications", params={"include_acknowledged": True}
+    ).json()
+    assert len(all_res["notifications"]) == 2
+    assert all_res["unacknowledged_count"] == 1
+
+    # 4. Revert instruction_updated notification -> deactivates the linked addendum!
+    revert_res = client.post("/api/notifications/notif-instr-001/revert")
+    assert revert_res.status_code == 200
+    revert_body = revert_res.json()
+    assert revert_body["notification"]["reverted"] is True
+    assert revert_body["notification"]["acknowledged"] is True
+    assert revert_body["reverted_rule"] is not None
+    assert revert_body["reverted_rule"]["id"] == trend_rule.id
+    assert revert_body["reverted_rule"]["active"] is False
+    assert revert_body["reverted_rule"]["retired_reason"] == "reverted_by_owner"
+
+    # Confirm persisted addendum is inactive in storage and excluded by active_only=true
+    stored_rules = asyncio.run(container.storage.get_addendums("podcast_producer"))
+    matched = next(r for r in stored_rules if r.id == trend_rule.id)
+    assert matched.active is False
+    active_addendums = client.get(
+        "/api/addendums", params={"active_only": True}
+    ).json()["agents"]["podcast_producer"]
+    assert all(r["id"] != trend_rule.id for r in active_addendums)
+
+
+def test_requeue_quarantined_crawl_item(client: TestClient) -> None:
+    container: AppContainer = client.app.state.container
+    quarantined_item = CrawlItem(
+        id="crawl-quarantined-1",
+        site_id="site-iii",
+        site_name="Insurance Information Institute",
+        url="https://www.iii.org/article/quarantined-test",
+        title="Quarantined Underwriting Report",
+        published_at="2026-12-10T09:00:00Z",
+        crawled_at="2026-12-10T09:05:00Z",
+        summary="Test item quarantined after repeated failures.",
+        full_text="Full text content.",
+        processed_by_researcher=False,
+        processing_attempts=3,
+        next_retry_at=datetime.now(UTC) + timedelta(minutes=30),
+        last_error="Evaluator rejected 3 times",
+        quarantined=True,
+        quarantine_reason="Exceeded max research failures",
+    )
+    asyncio.run(container.storage.save_crawl_item(quarantined_item))
+
+    # /api/status system_health reports quarantined_crawl_items >= 1
+    before_health = client.get("/api/status").json()["system_health"]
+    assert before_health["quarantined_crawl_items"] >= 1
+
+    # Requeue clears quarantine state and retry counters
+    requeue_res = client.post("/api/crawls/crawl-quarantined-1/requeue")
+    assert requeue_res.status_code == 200
+    item_body = requeue_res.json()
+    assert item_body["id"] == "crawl-quarantined-1"
+    assert item_body["quarantined"] is False
+    assert item_body["quarantine_reason"] is None
+    assert item_body["processing_attempts"] == 0
+    assert item_body["next_retry_at"] is None
+    assert item_body["last_error"] is None
+
+    # Verify persisted in storage
+    reloaded = asyncio.run(
+        container.storage.get_crawl_item("site-iii", "crawl-quarantined-1")
+    )
+    assert reloaded is not None
+    assert reloaded.quarantined is False
+    assert reloaded.processing_attempts == 0
+
+    # Missing crawl item returns 404
+    assert client.post("/api/crawls/does-not-exist/requeue").status_code == 404
+
+
+def test_trust_links_enforces_depth_bound_and_per_parent_cap(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "bounded-trust"
+    settings = Settings(
+        storage_mode="local",
+        local_data_dir=str(data_dir),
+        workflow_backend="local",
+        auth_mode="local-cli",
+        foundry_openai_endpoint="https://example-foundry.openai.azure.com",
+        foundry_services_endpoint="https://example-foundry.services.ai.azure.com",
+        allow_direct_internet=False,
+        max_linked_sites_per_parent=2,
+        max_trust_propagation_depth=1,
+    )
+    storage = LocalFileStorageRepository(data_dir, settings=settings)
+    asyncio.run(seed_test_corpus(storage))
+    llm, _chat = make_test_llm(settings)
+    decision = make_decision_client(settings, always_pass=True)
+    tts = make_test_tts_client(settings)
+    container = AppContainer(
+        settings=settings,
+        storage=storage,
+        llm=llm,
+        decision_client=decision,
+        tts_client=tts,
+    )
+
+    # Seed one already-promoted child (depth=1) and 3 new outbound HTTPS domains on site-iii.
+    asyncio.run(
+        storage.save_site(
+            SiteRecord(
+                id="site-depth1-child",
+                name="Depth One Child",
+                domain="depth1-child.example.org",
+                url="https://depth1-child.example.org/",
+                status="trusted",
+                in_web_iq=True,
+                trust_depth=1,
+                auto_approved=True,
+                auto_approval_rule="linked_from_trusted_parent",
+                trusted_via_parent_site_id="site-iii",
+                trusted_via_parent_name="Insurance Information Institute",
+            )
+        )
+    )
+    asyncio.run(
+        storage.save_crawl_item(
+            CrawlItem(
+                id="crawl-cap-test",
+                site_id="site-iii",
+                site_name="Insurance Information Institute",
+                url="https://www.iii.org/cap-test",
+                title="Outbound Links Cap Test",
+                published_at="2026-12-10T10:00:00Z",
+                crawled_at="2026-12-10T10:05:00Z",
+                summary="Multiple outbound links.",
+                full_text="Multiple outbound links.",
+                outbound_links=[
+                    "https://cap-domain-one.example.org/news",
+                    "https://cap-domain-two.example.org/news",
+                    "https://cap-domain-three.example.org/news",
+                ],
+                processed_by_researcher=True,
+            )
+        )
+    )
+
+    app = create_app(settings=settings, container=container)
+    with TestClient(app) as bounded_client:
+        # 1. Enabling trust_linked_sites on depth-1 child is rejected with HTTP 400
+        depth_err = bounded_client.patch(
+            "/api/sites/site-depth1-child/trust-links",
+            json={"trust_linked_sites": True},
+        )
+        assert depth_err.status_code == 400
+        assert "depth 1" in depth_err.json()["detail"]
+
+        # 2. Enabling on depth-0 parent with cap=2 (1 existing child) promotes only 1 new child and caps remaining
+        cap_res = bounded_client.patch(
+            "/api/sites/site-iii/trust-links",
+            json={"trust_linked_sites": True},
+        )
+        assert cap_res.status_code == 200
+        cap_body = cap_res.json()
+        assert len(cap_body["auto_trusted_children"]) == 1
+        assert cap_body["auto_trusted_children"][0]["trust_depth"] == 1
+        assert cap_body["capped_count"] >= 2
+        assert cap_body["max_linked_sites_per_parent"] == 2
+        assert f"skipped {cap_body['capped_count']}" in cap_body["message"]
+
+        # Total trusted children linked via site-iii must never exceed the configured cap of 2
+        all_trusted = bounded_client.get("/api/sites").json()["trusted"]
+        linked_via_iii = [
+            s for s in all_trusted if s.get("trusted_via_parent_site_id") == "site-iii"
+        ]
+        assert len(linked_via_iii) == 2
+
+
+def test_workflow_run_accepts_optional_max_items(client: TestClient) -> None:
+    res = client.post(
+        "/api/workflows/research_author/run",
+        json={"max_items": 1},
+    )
+    assert res.status_code == 200
+    assert res.json()["workflow"] == "research_author"
+
+    # Invalid max_items (< 1) fails validation
+    bad = client.post(
+        "/api/workflows/research_author/run",
+        json={"max_items": 0},
+    )
+    assert bad.status_code == 422
+
+
+def test_hosted_workflow_skips_duplicate_and_idle_save_workflow_run(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "hosted-dedup"
+    settings = Settings(
+        storage_mode="local",
+        local_data_dir=str(data_dir),
+        workflow_backend="hosted",
+        auth_mode="local-cli",
+        foundry_openai_endpoint="https://example-foundry.openai.azure.com",
+        foundry_services_endpoint="https://example-foundry.services.ai.azure.com",
+        foundry_project_endpoint="https://example-foundry.services.ai.azure.com/api/projects/example-project",
+        allow_direct_internet=False,
+    )
+
+    class _CountingStorage(LocalFileStorageRepository):
+        def __init__(self, root: Path, *, settings: Settings) -> None:
+            super().__init__(root, settings=settings)
+            self.saved_run_ids: list[str] = []
+
+        async def save_workflow_run(
+            self,
+            run: WorkflowRun,
+            *,
+            max_retained: int | None = None,
+        ) -> WorkflowRun:
+            self.saved_run_ids.append(run.id)
+            return await super().save_workflow_run(run, max_retained=max_retained)
+
+    storage = _CountingStorage(data_dir, settings=settings)
+    asyncio.run(storage.ensure_seeded())
+
+    # Pre-persist one run simulating a hosted agent that already saved its own run record.
+    pre_persisted = WorkflowRun(
+        id="run-hosted-already-saved",
+        workflow="news_scout",
+        status="succeeded",
+        started_at="2026-12-10T10:00:00Z",
+        completed_at="2026-12-10T10:00:05Z",
+        revisions=0,
+        evaluation=None,
+        summary="Already persisted by hosted agent.",
+        artifacts_created=1,
+        details={"backend": "hosted"},
+    )
+    asyncio.run(storage.save_workflow_run(pre_persisted))
+    storage.saved_run_ids.clear()
+
+    responses = iter(
+        [
+            # 1. Idle no-op -> must NOT save
+            {
+                "id": "run-hosted-idle",
+                "workflow": "news_scout",
+                "status": "succeeded",
+                "started_at": "2026-12-10T10:01:00Z",
+                "completed_at": "2026-12-10T10:01:01Z",
+                "revisions": 0,
+                "evaluation": None,
+                "summary": "All sites in cooldown.",
+                "artifacts_created": 0,
+                "details": {"idle": True},
+            },
+            # 2. Lease-skipped no-op -> must NOT save
+            {
+                "id": "run-hosted-skipped",
+                "workflow": "news_scout",
+                "status": "succeeded",
+                "started_at": "2026-12-10T10:02:00Z",
+                "completed_at": "2026-12-10T10:02:01Z",
+                "revisions": 0,
+                "evaluation": None,
+                "summary": "Lease held.",
+                "artifacts_created": 0,
+                "details": {"skipped": True, "skip_reason": "lease_held"},
+            },
+            # 3. nothing_to_do no-op -> must NOT save
+            {
+                "id": "run-hosted-nothing",
+                "workflow": "research_author",
+                "status": "succeeded",
+                "started_at": "2026-12-10T10:03:00Z",
+                "completed_at": "2026-12-10T10:03:01Z",
+                "revisions": 0,
+                "evaluation": None,
+                "summary": "Nothing to do.",
+                "artifacts_created": 0,
+                "details": {"nothing_to_do": True},
+            },
+            # 4. Already persisted by hosted agent -> must NOT re-save
+            pre_persisted.model_dump(mode="json"),
+            # 5. Fresh non-noop run not yet persisted -> MUST save once
+            {
+                "id": "run-hosted-fresh-new",
+                "workflow": "news_scout",
+                "status": "succeeded",
+                "started_at": "2026-12-10T10:04:00Z",
+                "completed_at": "2026-12-10T10:04:05Z",
+                "revisions": 0,
+                "evaluation": None,
+                "summary": "Created 1 crawl item.",
+                "artifacts_created": 1,
+                "details": {"backend": "hosted"},
+            },
+        ]
+    )
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=next(responses))
+
+    async def _fake_token(_scope: str) -> str:
+        return "synthetic-test-token"
+
+    hosted_client = HostedAgentClient(
+        settings,
+        transport=httpx.MockTransport(_handler),
+        token_provider=_fake_token,
+    )
+    container = AppContainer(
+        settings=settings,
+        storage=storage,
+        hosted_client=hosted_client,
+    )
+    app = create_app(settings=settings, container=container)
+    with TestClient(app) as hosted_api:
+        assert (
+            hosted_api.post("/api/workflows/news_scout/run", json={}).status_code == 200
+        )
+        assert (
+            hosted_api.post("/api/workflows/news_scout/run", json={}).status_code == 200
+        )
+        assert (
+            hosted_api.post("/api/workflows/research_author/run", json={}).status_code
+            == 200
+        )
+        assert (
+            hosted_api.post("/api/workflows/news_scout/run", json={}).status_code == 200
+        )
+        assert (
+            hosted_api.post("/api/workflows/news_scout/run", json={}).status_code == 200
+        )
+
+    assert storage.saved_run_ids == ["run-hosted-fresh-new"]

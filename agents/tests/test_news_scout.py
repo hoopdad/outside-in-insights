@@ -114,7 +114,10 @@ async def test_news_scout_three_consecutive_days_pauses_and_alerts_then_retry_re
     assert day3.consecutive_error_days == 3
     assert day3.paused is True
     assert target.id in run3.details["newly_paused_site_ids"]
-    assert run3.evaluation is not None and run3.evaluation.passed is True
+    assert run3.status == "succeeded"
+    assert run3.evaluation is None
+    assert run3.details["idle"] is True
+    assert run3.details["nothing_to_do"] is True
 
     alerts = await seeded_storage.list_unreachable_alerts(threshold_days=3)
     assert any(a.site_id == target.id and a.paused and a.consecutive_error_days == 3 for a in alerts)
@@ -148,6 +151,7 @@ async def test_news_scout_three_consecutive_days_pauses_and_alerts_then_retry_re
     assert recovered.last_error is None
     assert recovered.first_failed_at is None
     assert retry_run.artifacts_created == 1
+    assert retry_run.evaluation is not None and retry_run.evaluation.passed is True
 
     assert await seeded_storage.read_artifact(retry_run.details["draft_path"]) is not None
     assert await seeded_storage.read_artifact(retry_run.details["eval_path"]) is not None
@@ -253,6 +257,7 @@ async def test_news_scout_web_iq_tool_capture_cleans_metadata_and_writes_to_disk
             test_settings,
             repo,
             site_ids=["site-iii", "site-swissre"],
+            max_items=5,
             foundry_iq=mock_web_iq,
             llm=llm,
             decision_client=decision,
@@ -283,5 +288,288 @@ async def test_news_scout_web_iq_tool_capture_cleans_metadata_and_writes_to_disk
         assert swissre_item.site_name == "Swiss Re Institute"
         assert swissre_item.title == "Sigma Catastrophe Outlook 2026"
         assert "169.254.169.254" not in by_url
+    finally:
+        await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_news_scout_default_max_one_item_fair_round_robin_cooldown_and_clean_idle(
+    test_settings: Settings,
+    work_dir: Path,
+) -> None:
+    repo = LocalFileStorageRepository(work_dir)
+    try:
+        await repo.ensure_seeded()
+        test_settings.allow_direct_internet = False
+        test_settings.news_scout_site_cooldown_minutes = 60
+
+        site_alpha = SiteRecord(
+            id="site-alpha",
+            name="Alpha Insurance Journal",
+            domain="alpha.example.org",
+            url="https://alpha.example.org/news",
+            status="trusted",
+            in_web_iq=True,
+        )
+        site_beta = SiteRecord(
+            id="site-beta",
+            name="Beta Reinsurance Review",
+            domain="beta.example.org",
+            url="https://beta.example.org/news",
+            status="trusted",
+            in_web_iq=True,
+        )
+        await repo.save_sites([site_alpha, site_beta])
+
+        responses: dict[str, dict[str, Any]] = {
+            "alpha.example.org": {
+                "references": [
+                    {
+                        "docKey": "a-1",
+                        "title": "Alpha Wildfire Deductible Update",
+                        "url": "https://alpha.example.org/articles/wildfire-1",
+                        "content": "Alpha study on residential wildfire deductibles and combined ratios.",
+                    },
+                    {
+                        "docKey": "a-2",
+                        "title": "Alpha Flood Reinsurance Update",
+                        "url": "https://alpha.example.org/articles/flood-2",
+                        "content": "Alpha second story should wait for a later tick due to max_items=1.",
+                    },
+                ]
+            },
+            "beta.example.org": {
+                "references": [
+                    {
+                        "docKey": "b-1",
+                        "title": "Beta Catastrophe Bond Pricing",
+                        "url": "https://beta.example.org/articles/cat-bond-1",
+                        "content": "Beta report on catastrophe bond spreads and attachment layers.",
+                    },
+                    {
+                        "docKey": "b-2",
+                        "title": "Beta Cyber Underwriting Shift",
+                        "url": "https://beta.example.org/articles/cyber-2",
+                        "content": "Beta second story should wait for a later tick due to max_items=1.",
+                    },
+                ]
+            },
+        }
+        mock_web_iq = _MockWebIQClient(test_settings, repo, responses_by_domain=responses)
+        decision_requests: list[dict[str, Any]] = []
+        llm, chat = make_test_llm(test_settings)
+        decision = make_decision_client(
+            test_settings,
+            always_pass=True,
+            recorded_requests=decision_requests,
+        )
+
+        t0 = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+        # Tick 1: default max_items=1 polls ONLY site-alpha (unpolled, sorted by id) and captures 1 item.
+        run1 = await run_news_scout(
+            test_settings,
+            repo,
+            foundry_iq=mock_web_iq,
+            llm=llm,
+            decision_client=decision,
+            now=t0,
+        )
+        assert run1.status == "succeeded"
+        assert run1.artifacts_created == 1
+        assert run1.details["idle"] is False
+        assert run1.details["polled_site_ids"] == ["site-alpha"]
+        assert len(mock_web_iq.web_iq_queries) == 1
+
+        refreshed_alpha = await repo.get_site("site-alpha")
+        refreshed_beta = await repo.get_site("site-beta")
+        assert refreshed_alpha is not None and refreshed_alpha.last_polled_at == t0
+        assert refreshed_beta is not None and refreshed_beta.last_polled_at is None
+
+        # Tick 2 (+1 min): site-alpha is in 60-minute cooldown, so scheduler rotates fairly to site-beta.
+        run2 = await run_news_scout(
+            test_settings,
+            repo,
+            foundry_iq=mock_web_iq,
+            llm=llm,
+            decision_client=decision,
+            now=t0 + timedelta(minutes=1),
+        )
+        assert run2.status == "succeeded"
+        assert run2.artifacts_created == 1
+        assert run2.details["polled_site_ids"] == ["site-beta"]
+        assert "site-alpha" in run2.details["skipped_cooldown"]
+        assert len(mock_web_iq.web_iq_queries) == 2
+
+        refreshed_beta_2 = await repo.get_site("site-beta")
+        assert refreshed_beta_2 is not None and refreshed_beta_2.last_polled_at == t0 + timedelta(minutes=1)
+
+        # Tick 3 (+2 min): both sites are in cooldown -> clean non-error idle, ZERO LLM/Eval/Web IQ calls!
+        prompts_before = len(chat.prompts_seen)
+        evals_before = len(decision_requests)
+        queries_before = len(mock_web_iq.web_iq_queries)
+
+        run3 = await run_news_scout(
+            test_settings,
+            repo,
+            foundry_iq=mock_web_iq,
+            llm=llm,
+            decision_client=decision,
+            now=t0 + timedelta(minutes=2),
+        )
+        assert run3.status == "succeeded"
+        assert run3.evaluation is None
+        assert run3.artifacts_created == 0
+        assert run3.details["idle"] is True
+        assert run3.details["nothing_to_do"] is True
+        assert run3.details["captured_count"] == 0
+        assert run3.summary == "No new items to process (idle)"
+        assert set(run3.details["skipped_cooldown"]) == {"site-alpha", "site-beta"}
+        assert len(chat.prompts_seen) == prompts_before
+        assert len(decision_requests) == evals_before
+        assert len(mock_web_iq.web_iq_queries) == queries_before
+
+        # Tick 4 (+61 min): cooldown elapsed, site-alpha returns 0 new hits -> updates last_polled_at & clean idle!
+        responses["alpha.example.org"] = {"references": []}
+        run4 = await run_news_scout(
+            test_settings,
+            repo,
+            foundry_iq=mock_web_iq,
+            llm=llm,
+            decision_client=decision,
+            now=t0 + timedelta(minutes=61),
+        )
+        assert run4.status == "succeeded"
+        assert run4.evaluation is None
+        assert run4.details["idle"] is True
+        assert run4.details["nothing_to_do"] is True
+        assert run4.details["captured_count"] == 0
+        assert run4.details["polled_site_ids"] == ["site-alpha"]
+        assert len(chat.prompts_seen) == prompts_before
+        assert len(decision_requests) == evals_before
+
+        refreshed_alpha_4 = await repo.get_site("site-alpha")
+        assert refreshed_alpha_4 is not None
+        assert refreshed_alpha_4.last_polled_at == t0 + timedelta(minutes=61)
+
+        # Tick 5 (+62 min): because site-alpha's last_polled_at advanced, site-beta is fairly selected next!
+        run5 = await run_news_scout(
+            test_settings,
+            repo,
+            foundry_iq=mock_web_iq,
+            llm=llm,
+            decision_client=decision,
+            now=t0 + timedelta(minutes=62),
+        )
+        assert run5.status == "succeeded"
+        assert run5.artifacts_created == 1
+        assert run5.details["polled_site_ids"] == ["site-beta"]
+    finally:
+        await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_news_scout_single_flight_lease_skips_and_releases(
+    test_settings: Settings,
+    work_dir: Path,
+) -> None:
+    repo = LocalFileStorageRepository(work_dir)
+    try:
+        await repo.ensure_seeded()
+        t0 = datetime(2026, 12, 10, 14, 0, tzinfo=UTC)
+        assert await repo.acquire_workflow_lease("news_scout", "run-other-active", 300, now=t0) is True
+
+        decision_requests: list[dict[str, Any]] = []
+        llm, chat = make_test_llm(test_settings)
+        decision = make_decision_client(
+            test_settings,
+            always_pass=True,
+            recorded_requests=decision_requests,
+        )
+        crawler = _RecoveringCrawler()
+
+        skipped = await run_news_scout(
+            test_settings,
+            repo,
+            llm=llm,
+            decision_client=decision,
+            crawler=crawler,
+            now=t0 + timedelta(seconds=30),
+        )
+        assert skipped.status == "succeeded"
+        assert skipped.evaluation is None
+        assert skipped.artifacts_created == 0
+        assert skipped.details["skipped"] is True
+        assert skipped.details["reason"] == "lease_held"
+        assert skipped.details["idle"] is True
+        assert skipped.summary == "Skipped: another news_scout run is active"
+        assert crawler.calls == []
+        assert chat.prompts_seen == []
+        assert decision_requests == []
+
+        # Original lease must remain untouched.
+        active = await repo.list_active_leases(now=t0 + timedelta(seconds=45))
+        assert len(active) == 1 and active[0].owner_run_id == "run-other-active"
+
+        # Once released, a new run executes and releases its own lease in finally.
+        await repo.release_workflow_lease("news_scout", "run-other-active", now=t0 + timedelta(seconds=50))
+        completed = await run_news_scout(
+            test_settings,
+            repo,
+            llm=llm,
+            decision_client=decision,
+            crawler=crawler,
+            now=t0 + timedelta(seconds=60),
+        )
+        assert completed.status == "succeeded"
+        assert completed.artifacts_created == 1
+        assert await repo.list_active_leases(now=t0 + timedelta(seconds=65)) == []
+    finally:
+        await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_news_scout_records_eval_trend_on_active_run_only(
+    test_settings: Settings,
+    work_dir: Path,
+) -> None:
+    repo = LocalFileStorageRepository(work_dir)
+    try:
+        await repo.ensure_seeded()
+        test_settings.allow_direct_internet = False
+        llm, _chat = make_test_llm(test_settings)
+        decision = make_decision_client(test_settings, always_pass=True)
+
+        # Idle run (no live Web IQ & no direct crawl) must NOT record an eval trend outcome.
+        idle_run = await run_news_scout(
+            test_settings,
+            repo,
+            llm=llm,
+            decision_client=decision,
+            now=datetime(2026, 12, 10, 15, 0, tzinfo=UTC),
+        )
+        assert idle_run.details["idle"] is True
+        trend_after_idle = await repo.get_eval_trend_state("news_scout")
+        assert trend_after_idle.total_runs_recorded == 0
+
+        # Active run captures 1 item, runs Decision 1.1, and records 1 eval trend outcome.
+        test_settings.allow_direct_internet = True
+        active_run = await run_news_scout(
+            test_settings,
+            repo,
+            force=True,
+            llm=llm,
+            decision_client=decision,
+            crawler=_RecoveringCrawler(),
+            now=datetime(2026, 12, 10, 15, 5, tzinfo=UTC),
+        )
+        assert active_run.status == "succeeded"
+        assert active_run.artifacts_created == 1
+        assert active_run.details["eval_trend"]["recorded"] is True
+
+        trend_after_active = await repo.get_eval_trend_state("news_scout")
+        assert trend_after_active.total_runs_recorded == 1
+        assert trend_after_active.recent_runs[0].workflow_name == "news_scout"
+        assert trend_after_active.recent_runs[0].passed is True
     finally:
         await repo.close()

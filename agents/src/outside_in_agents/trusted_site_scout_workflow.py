@@ -9,6 +9,7 @@ Lifecycle:
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from agent_framework import Workflow, WorkflowBuilder
@@ -21,6 +22,7 @@ from outside_in_agents.eval import (
 )
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.crawl_support import collect_and_inspect_candidates
+from outside_in_agents.helpers.eval_trends import record_eval_run_and_check_trends
 from outside_in_agents.helpers.foundry_iq import FoundryIQClient
 from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
 from outside_in_agents.helpers.models import SiteRecord, WorkflowRun, utc_now_iso
@@ -30,7 +32,10 @@ from outside_in_agents.helpers.storage_tools import build_trusted_site_scout_sto
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
 from outside_in_agents.helpers.web_crawler import WebCrawler
 from outside_in_agents.helpers.web_iq_tools import build_trusted_site_scout_web_tools
-from outside_in_agents.trusted_site_scout_agent import TrustedSiteScoutAgent
+from outside_in_agents.trusted_site_scout_agent import (
+    TRUSTED_SITE_SCOUT_INSTRUCTIONS,
+    TrustedSiteScoutAgent,
+)
 
 EVAL_INSTRUCTIONS = (
     "Evaluate the Trusted Site Scout suggestion manifest stored on disk. Verify that: "
@@ -88,41 +93,149 @@ async def run_trusted_site_scout(
     settings: Settings,
     storage: StorageRepository,
     *,
+    max_candidates: int = 1,
+    max_items: int | None = None,
+    force: bool = False,
     foundry_iq: FoundryIQClient | None = None,
     llm: FoundryLLMClient | None = None,
     decision_client: SystemOneDecisionClient | None = None,
     crawler: WebCrawler | None = None,
     cert_overrides: dict[str, TLSCertificateInfo] | None = None,
     filing_evidence_overrides: dict[str, list[dict[str, Any]]] | None = None,
+    now: datetime | None = None,
 ) -> WorkflowRun:
-    """Discover and vet new public candidate websites via MAF `TrustedSiteScoutAgent -> EvalAgent`."""
+    """Discover and vet candidate public websites (single-flight, max 1 candidate/run by default)."""
     started_at = utc_now_iso()
     run_id = f"run-scout-{uuid.uuid4().hex[:10]}"
+    current_dt = now or datetime.now(UTC)
+    effective_max_candidates = max(1, int(max_items if max_items is not None else max_candidates))
+
+    lease_acquired = await storage.acquire_workflow_lease(
+        "trusted_site_scout",
+        run_id,
+        settings.workflow_lease_ttl_seconds,
+        now=now,
+    )
+    if not lease_acquired:
+        skipped_run = WorkflowRun(
+            id=run_id,
+            workflow="trusted_site_scout",
+            status="succeeded",
+            started_at=started_at,
+            completed_at=utc_now_iso(),
+            revisions=0,
+            evaluation=None,
+            summary="Skipped: another trusted_site_scout run is active",
+            artifacts_created=0,
+            details={
+                "skipped": True,
+                "reason": "lease_held",
+                "idle": True,
+                "nothing_to_do": True,
+                "candidates_inspected": 0,
+                "candidates_evaluated": 0,
+            },
+        )
+        await storage.save_workflow_heartbeat(skipped_run)
+        return skipped_run
 
     owns_fiq = foundry_iq is None
-    owns_llm = llm is None
-    owns_decision = decision_client is None
+    owns_llm = False
+    owns_decision = False
     fiq = foundry_iq or FoundryIQClient(settings, storage=storage)
-    llm_client = llm or FoundryLLMClient(settings)
-    decision = decision_client or SystemOneDecisionClient(settings)
+    llm_client: FoundryLLMClient | None = llm
+    decision: SystemOneDecisionClient | None = decision_client
     web_crawler = crawler or (WebCrawler() if settings.allow_direct_internet else None)
 
     try:
-        # STAGE 1: Inspect candidate outbound domains via Web IQ / vetting + auto-approval checks.
-        workflow, agent, _evaluator = build_trusted_site_scout_workflow(
+        # STAGE 1: Inspect eligible outbound candidate domains (cooldown + max_candidates cap).
+        web_tools = build_trusted_site_scout_web_tools(fiq, web_crawler, storage, settings)
+        inspected, rejected, total_candidates = await collect_and_inspect_candidates(
+            storage=storage,
+            web_tools=web_tools,
+            settings=settings,
+            cert_overrides=cert_overrides,
+            filing_evidence_overrides=filing_evidence_overrides,
+            max_candidates=effective_max_candidates,
+            force=force,
+            now=current_dt,
+        )
+
+        # Clean non-error idle short-circuit before invoking MAF/LLM/Eval when 0 candidates are eligible.
+        if total_candidates == 0:
+            idle_run = WorkflowRun(
+                id=run_id,
+                workflow="trusted_site_scout",
+                status="succeeded",
+                started_at=started_at,
+                completed_at=utc_now_iso(),
+                revisions=0,
+                evaluation=None,
+                summary="No candidate sites to evaluate (idle)",
+                artifacts_created=0,
+                details={
+                    "idle": True,
+                    "nothing_to_do": True,
+                    "candidates_inspected": 0,
+                    "candidates_evaluated": 0,
+                    "suggestions_saved": 0,
+                    "auto_approved_count": 0,
+                    "auto_approved_domains": [],
+                    "auto_approved_rules": {},
+                    "web_iq_synced": False,
+                    "web_iq_sync_detail": None,
+                    "rejected_candidates": [],
+                },
+            )
+            await storage.save_workflow_heartbeat(idle_run)
+            return idle_run
+
+        # Also skip MAF/LLM/Eval when all inspected candidates failed deterministic vetting.
+        if not inspected:
+            rejected_only_run = WorkflowRun(
+                id=run_id,
+                workflow="trusted_site_scout",
+                status="succeeded",
+                started_at=started_at,
+                completed_at=utc_now_iso(),
+                revisions=0,
+                evaluation=None,
+                summary=(
+                    f"Trusted Source Scout inspected {total_candidates} candidate domain(s) and "
+                    f"rejected {len(rejected)} during deterministic quality screening."
+                ),
+                artifacts_created=0,
+                details={
+                    "idle": False,
+                    "nothing_to_do": True,
+                    "candidates_inspected": total_candidates,
+                    "candidates_evaluated": total_candidates,
+                    "suggestions_saved": 0,
+                    "auto_approved_count": 0,
+                    "auto_approved_domains": [],
+                    "auto_approved_rules": {},
+                    "web_iq_synced": False,
+                    "web_iq_sync_detail": None,
+                    "rejected_candidates": rejected,
+                },
+            )
+            await storage.save_workflow_heartbeat(rejected_only_run)
+            return rejected_only_run
+
+        if llm_client is None:
+            llm_client = FoundryLLMClient(settings)
+            owns_llm = True
+        if decision is None:
+            decision = SystemOneDecisionClient(settings)
+            owns_decision = True
+
+        workflow, _agent, eval_agent = build_trusted_site_scout_workflow(
             llm=llm_client,
             decision_client=decision,
             storage=storage,
             foundry_iq=fiq,
             settings=settings,
             crawler=web_crawler,
-        )
-        inspected, rejected, total_candidates = await collect_and_inspect_candidates(
-            storage=storage,
-            web_tools=agent.web_tools,
-            settings=settings,
-            cert_overrides=cert_overrides,
-            filing_evidence_overrides=filing_evidence_overrides,
         )
         input_path = await storage.write_artifact(
             f"contexts/trusted_site_scout/{run_id}/input.json",
@@ -173,7 +286,21 @@ async def run_trusted_site_scout(
                     web_iq_sync_detail.get("synced", True) if isinstance(web_iq_sync_detail, dict) else True
                 )
 
-        # STAGE 4: Persist durable WorkflowRun audit receipt.
+        # STAGE 4: Record evaluation outcome and check recurring eval trends.
+        eval_trend_summary: dict[str, Any] | None = None
+        if eval_agent.evaluations:
+            eval_trend_summary = await record_eval_run_and_check_trends(
+                storage,
+                llm_client,
+                settings,
+                workflow_name="trusted_site_scout",
+                agent_name="trusted_site_scout",
+                run_id=run_id,
+                evaluations=eval_agent.evaluations,
+                base_instructions=TRUSTED_SITE_SCOUT_INSTRUCTIONS,
+            )
+
+        # STAGE 5: Persist durable WorkflowRun audit receipt.
         run = WorkflowRun(
             id=run_id,
             workflow="trusted_site_scout",
@@ -191,6 +318,9 @@ async def run_trusted_site_scout(
             ),
             artifacts_created=saved_count,
             details={
+                "idle": False,
+                "nothing_to_do": False,
+                "candidates_inspected": total_candidates,
                 "candidates_evaluated": total_candidates,
                 "suggestions_saved": len(suggested_sites),
                 "auto_approved_count": len(auto_approved_sites),
@@ -203,14 +333,18 @@ async def run_trusted_site_scout(
                 "draft_path": outcome.draft_path,
                 "eval_path": outcome.eval_path,
                 "trace": outcome.trace,
+                "eval_trend": eval_trend_summary,
             },
         )
-        await storage.save_workflow_run(run)
+        await storage.save_workflow_run(run, max_retained=settings.max_workflow_runs_retained)
         return run
     finally:
-        if owns_fiq:
-            await fiq.close()
-        if owns_llm:
-            await llm_client.close()
-        if owns_decision:
-            await decision.close()
+        try:
+            if owns_fiq:
+                await fiq.close()
+            if owns_llm and llm_client is not None:
+                await llm_client.close()
+            if owns_decision and decision is not None:
+                await decision.close()
+        finally:
+            await storage.release_workflow_lease("trusted_site_scout", run_id, now=now)

@@ -10,6 +10,7 @@ interface HeaderProps {
   podcastsCount?: number;
   suggestedSitesCount: number;
   unreachableCount: number;
+  unacknowledgedNotificationsCount?: number;
   agentModeLabel?: string;
   preferences: A11yPreferences;
   onChangePreferences: (next: A11yPreferences) => void;
@@ -22,6 +23,7 @@ export function Header({
   podcastsCount = 0,
   suggestedSitesCount,
   unreachableCount,
+  unacknowledgedNotificationsCount = 0,
   agentModeLabel,
   preferences,
   onChangePreferences,
@@ -67,6 +69,15 @@ export function Header({
                 title={`${unreachableCount} unreachable site alert${unreachableCount === 1 ? "" : "s"}`}
               >
                 {unreachableCount}
+              </span>
+            )}
+            {unacknowledgedNotificationsCount > 0 && (
+              <span
+                className="nav-count-pill nav-count-pill-system"
+                aria-label={`${unacknowledgedNotificationsCount} unacknowledged system ${unacknowledgedNotificationsCount === 1 ? "notification" : "notifications"}`}
+                title={`${unacknowledgedNotificationsCount} unacknowledged system ${unacknowledgedNotificationsCount === 1 ? "notification" : "notifications"}`}
+              >
+                {unacknowledgedNotificationsCount}
               </span>
             )}
           </button>
