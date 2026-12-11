@@ -32,6 +32,7 @@ from outside_in_agents.helpers.models import (
     WorkflowRun,
     utc_now_iso,
 )
+from outside_in_agents.helpers.podcast_stock import record_top_story_inflow
 from outside_in_agents.helpers.research_support import (
     build_source_refs,
     extract_topics,
@@ -311,13 +312,16 @@ async def run_research_author(
                     }
                 )
 
-        # STAGE 4: Recompute daily Top Story / highlights and persist durable WorkflowRun receipt.
+        # STAGE 4: Recompute daily Top Story / highlights, flow Top Story into Podcast Stock, and save receipt.
         top_story_article: ResearchArticle | None = None
+        top_story_stock_count: int | None = None
         if created_articles:
             top_story_article = await recompute_daily_top_story_and_highlights(
                 storage,
                 new_article_ids=[a.id for a in created_articles],
             )
+            updated_stock = await record_top_story_inflow(storage, top_story_article)
+            top_story_stock_count = len(updated_stock.entries)
 
         remaining_unprocessed = await storage.list_crawl_items(unprocessed_only=True)
         artifacts_created = len(created_articles)
@@ -374,6 +378,7 @@ async def run_research_author(
                 "article_id": primary_article.id if primary_article else None,
                 "article_ids": [a.id for a in created_articles],
                 "top_story_article_id": top_story_article.id if top_story_article else None,
+                "top_story_stock_count": top_story_stock_count,
                 "breadth_of_impact_score": (
                     primary_article.breadth_of_impact_score
                     if primary_article

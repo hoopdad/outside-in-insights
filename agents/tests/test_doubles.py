@@ -18,6 +18,7 @@ from agent_framework import BaseChatClient, ChatResponse, Content, FunctionInvoc
 
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
+from outside_in_agents.helpers.foundry_tts import FoundryTTSClient, generate_silent_mp3_frames
 from outside_in_agents.helpers.models import (
     AddendumRule,
     CrawlItem,
@@ -219,12 +220,33 @@ class ToolDrivenFakeChatClient(FunctionInvocationLayer, BaseChatClient):
                     self.tool_calls_made.append((c.name, dict(c.arguments or {})))
                 return ChatResponse(messages=[Message("assistant", calls)])
 
+            # Step 2b (Podcast Producer): Read every stocked ResearchArticle from disk via tool!
+            is_podcast = "Weekly Podcast Producer Agent" in system_text
+            if is_podcast and not context.get("no_stories") and "read_research_article" not in called_names:
+                calls = [
+                    Content.from_function_call(
+                        call_id=f"c-article-{idx}",
+                        name="read_research_article",
+                        arguments={"article_id": ref["article_id"]},
+                    )
+                    for idx, ref in enumerate(context.get("story_refs") or [])
+                ]
+                if calls:
+                    for c in calls:
+                        self.tool_calls_made.append((c.name, dict(c.arguments or {})))
+                    return ChatResponse(messages=[Message("assistant", calls)])
+
             # Step 3: Build domain draft and write it to disk via `write_storage_artifact` tool!
             if "write_storage_artifact" not in called_names and draft_path:
                 crawl_docs = [
                     val
                     for key, val in sorted(tool_results.items())
                     if key.startswith("c-crawl-") and isinstance(val, dict)
+                ]
+                article_docs = [
+                    val
+                    for key, val in sorted(tool_results.items())
+                    if key.startswith("c-article-") and isinstance(val, dict)
                 ]
                 fiq_hits = tool_results.get("c-fiq") if isinstance(tool_results.get("c-fiq"), list) else []
                 goals = tool_results.get("c-goals") if isinstance(tool_results.get("c-goals"), dict) else {}
@@ -235,6 +257,7 @@ class ToolDrivenFakeChatClient(FunctionInvocationLayer, BaseChatClient):
                         {
                             "context": context,
                             "crawl_docs": crawl_docs,
+                            "article_docs": article_docs,
                             "fiq_hits": fiq_hits,
                             "goals": goals,
                             "prompt": user_prompt,
@@ -242,7 +265,9 @@ class ToolDrivenFakeChatClient(FunctionInvocationLayer, BaseChatClient):
                         attempt,
                     )
                 else:
-                    draft_obj = _build_default_draft(system_text, context, crawl_docs, fiq_hits, goals)
+                    draft_obj = _build_default_draft(
+                        system_text, context, crawl_docs, fiq_hits, goals, article_docs=article_docs
+                    )
 
                 call = Content.from_function_call(
                     call_id="c-write",
@@ -263,8 +288,65 @@ def _build_default_draft(
     crawl_docs: list[dict[str, Any]],
     fiq_hits: list[dict[str, Any]],
     goals: dict[str, Any],
+    *,
+    article_docs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     industry = str(goals.get("industry_focus") or "Insurance Industry")
+
+    if "Weekly Podcast Producer Agent" in system_text:
+        if context.get("no_stories"):
+            return {
+                "no_stories": True,
+                "summary": "No Top Stories are currently available in storage for this week's podcast.",
+                "used_internet": False,
+            }
+        listener = str(context.get("listener_name") or "friend")
+        voice = context.get("voice") if isinstance(context.get("voice"), dict) else {}
+        voice_name = str(voice.get("voice_name") or "Andrew")
+        recent = list(context.get("recent_greetings") or [])
+        templates = [
+            f"Hi {listener}, this is {voice_name}, bringing you the best {industry.lower()} stories of the week.",
+            f"Welcome back {listener}! I'm {voice_name}, ready to walk you through this week's top {industry.lower()} briefings.",
+            f"Good to have you here, {listener} — {voice_name} checking in with the standout {industry.lower()} developments from the past week.",
+            f"Hello {listener}, {voice_name} here with your curated Outside-in Insights weekly audio roundup.",
+            f"Hey {listener}, it's {voice_name} on the mic, unpacking the biggest {industry.lower()} moves of the week.",
+            f"Warm greetings, {listener} — I'm {voice_name}, guiding you through this week's essential research highlights.",
+        ]
+        greeting = next(
+            (t for t in templates if t not in recent),
+            f"{templates[len(recent) % len(templates)]} Edition {len(recent) + 1}.",
+        )
+        docs_by_id = {
+            str(d.get("id")): d for d in (article_docs or []) if isinstance(d, dict) and d.get("id")
+        }
+        segments = []
+        for idx, ref in enumerate(context.get("story_refs") or [], start=1):
+            art_id = str(ref["article_id"])
+            doc = docs_by_id.get(art_id) or {}
+            lead_summary = str(doc.get("two_sentences") or ref.get("title") or "")
+            segments.append(
+                {
+                    "article_id": art_id,
+                    "title": str(ref.get("title") or doc.get("title") or art_id),
+                    "script_text": (
+                        f"Story number {idx}: {ref['title']}. {lead_summary} "
+                        f"For {industry.lower()} leaders, this underscores why underwriting discipline and clear risk signals matter right now."
+                    ),
+                }
+            )
+        week_label = str(context.get("week_label") or "Weekly Edition")
+        return {
+            "no_stories": False,
+            "title": f"Outside-in Insights Weekly — {week_label}",
+            "summary": f"{voice_name} reviews {len(segments)} top {industry.lower()} stories for {listener}.",
+            "greeting_text": greeting,
+            "story_segments": segments,
+            "closing_text": (
+                f"Thanks for tuning in, {listener}. This has been {voice_name} with Outside-in Insights — "
+                "have a great week ahead, and see you next week!"
+            ),
+            "used_internet": False,
+        }
 
     if "News Scout Agent" in system_text:
         items = list(context.get("captured_items") or [])
@@ -406,6 +488,49 @@ def make_test_llm(
     """Build a real `FoundryLLMClient` backed by `ToolDrivenFakeChatClient`."""
     chat_client = ToolDrivenFakeChatClient(custom_draft_builder=custom_draft_builder)
     return FoundryLLMClient(settings, chat_client=chat_client), chat_client
+
+
+def make_test_tts_client(
+    settings: Settings,
+    *,
+    recorded_requests: list[dict[str, Any]] | None = None,
+    include_id3_tags: bool = True,
+) -> FoundryTTSClient:
+    """Create a real `FoundryTTSClient` wired to `httpx.MockTransport` returning spec-valid MP3 frames."""
+
+    async def _fake_token(_scope: str) -> str:
+        return "synthetic-test-speech-token"
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        ssml = request.content.decode("utf-8", errors="replace")
+        if recorded_requests is not None:
+            recorded_requests.append(
+                {
+                    "method": request.method,
+                    "url": str(request.url),
+                    "headers": dict(request.headers),
+                    "ssml": ssml,
+                }
+            )
+        # Produce valid 24kHz 160kbps mono MP3 frames proportional to text length,
+        # optionally wrapped in ID3v2 header + ID3v1 trailer to test stripping.
+        frames = generate_silent_mp3_frames(duration_ms=240)
+        if include_id3_tags:
+            id3v2_payload = b"TIT2\x00\x00\x00\x05\x00\x00\x03Test"
+            size = len(id3v2_payload)
+            syncsafe = bytes([(size >> 21) & 0x7F, (size >> 14) & 0x7F, (size >> 7) & 0x7F, size & 0x7F])
+            id3v2 = b"ID3\x04\x00\x00" + syncsafe + id3v2_payload
+            id3v1 = b"TAG" + (b"\x00" * 125)
+            body = id3v2 + frames + id3v1
+        else:
+            body = frames
+        return httpx.Response(200, content=body, headers={"content-type": "audio/mpeg"})
+
+    return FoundryTTSClient(
+        settings,
+        transport=httpx.MockTransport(_handler),
+        token_provider=_fake_token,
+    )
 
 
 async def seed_test_corpus(storage: LocalFileStorageRepository) -> None:

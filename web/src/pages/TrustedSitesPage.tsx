@@ -33,6 +33,7 @@ export function TrustedSitesPage({
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [busySiteId, setBusySiteId] = useState<string | null>(null);
+  const [busyTrustLinksSiteId, setBusyTrustLinksSiteId] = useState<string | null>(null);
   const [showExcluded, setShowExcluded] = useState(false);
 
   const [showAddForm, setShowAddForm] = useState(false);
@@ -80,6 +81,42 @@ export function TrustedSitesPage({
       );
     } finally {
       setBusySiteId(null);
+    }
+  };
+
+  const handleToggleTrustLinks = async (site: SiteRecord, trustLinkedSites: boolean) => {
+    setBusyTrustLinksSiteId(site.id);
+    setError(null);
+    try {
+      const result = await apiClient.setSiteTrustLinks(site.id, trustLinkedSites);
+      const autoCount = result.auto_trusted_children?.length ?? 0;
+      const baseMessage =
+        result.message?.trim() ||
+        (trustLinkedSites
+          ? `Enabled outbound link trust for ${site.name}.`
+          : `Disabled outbound link trust for ${site.name}.`);
+      const extraParts: string[] = [];
+      if (autoCount > 0 && !baseMessage.includes(String(autoCount))) {
+        extraParts.push(
+          `${autoCount} linked ${autoCount === 1 ? "site" : "sites"} auto-trusted`,
+        );
+      }
+      if (result.web_iq_synced && !/web iq/i.test(baseMessage)) {
+        extraParts.push("synced to Web IQ");
+      }
+      setStatusMessage(
+        extraParts.length > 0 ? `${baseMessage} (${extraParts.join(" · ")})` : baseMessage,
+      );
+      await loadSites();
+      onDataMutated?.();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : `Failed to update linked-site trust for ${site.name}.`,
+      );
+    } finally {
+      setBusyTrustLinksSiteId(null);
     }
   };
 
@@ -284,7 +321,11 @@ export function TrustedSitesPage({
                     key={site.id}
                     site={site}
                     busy={busySiteId === site.id}
+                    trustLinksBusy={busyTrustLinksSiteId === site.id}
                     onExclude={(target) => void handleDecision(target, "exclude")}
+                    onToggleTrustLinks={(target, enabled) =>
+                      void handleToggleTrustLinks(target, enabled)
+                    }
                   />
                 ))}
               </div>

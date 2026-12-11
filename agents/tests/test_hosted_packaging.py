@@ -6,7 +6,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-from test_doubles import make_decision_client, make_test_llm, seed_test_corpus
+from test_doubles import make_decision_client, make_test_llm, make_test_tts_client, seed_test_corpus
 
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.hosted_entrypoint import dispatch_invocation
@@ -35,6 +35,7 @@ def test_hosted_packager_builds_verifies_and_detects_tampering(work_dir: Path) -
         "trusted_site_scout",
         "research_author",
         "feedback_provider",
+        "podcast_producer",
     }
     for wf in manifests:
         assert (dist_dir / wf / "main.py").is_file()
@@ -80,6 +81,20 @@ async def test_hosted_dispatch_invocation_runs_workflows(test_settings: Settings
     assert res_fb["workflow"] == "feedback_provider"
     assert res_fb["feedback"]["included"] is True
     assert res_fb["run"]["status"] == "succeeded"
+
+    tts = make_test_tts_client(test_settings)
+    res_pod = await dispatch_invocation(
+        "podcast_producer",
+        {},
+        settings=test_settings,
+        llm=llm,
+        decision_client=decision,
+        tts_client=tts,
+    )
+    assert res_pod["workflow"] == "podcast_producer"
+    assert res_pod["run"]["status"] == "succeeded"
+    assert res_pod["run"]["artifacts_created"] == 1
+    assert res_pod["run"]["details"]["episode_id"] is not None
 
 
 def test_create_hosted_app_wires_invocations_server() -> None:

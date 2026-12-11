@@ -1,10 +1,13 @@
 import { useId, useState } from "react";
 import {
   AlertTriangle,
+  Award,
   CheckCircle2,
   Clock,
   ExternalLink,
   FileSearch,
+  Landmark,
+  Link2,
   PlusCircle,
   ShieldCheck,
   Sparkles,
@@ -17,9 +20,93 @@ import { FeedbackCard, FeedbackToggleButton } from "./FeedbackCard";
 interface SiteCardProps {
   site: SiteRecord;
   busy?: boolean;
+  trustLinksBusy?: boolean;
   onInclude?: (site: SiteRecord) => void;
   onExclude?: (site: SiteRecord) => void;
+  onToggleTrustLinks?: (site: SiteRecord, trustLinkedSites: boolean) => void;
   onFeedbackRecorded?: (record: FeedbackRecord) => void;
+}
+
+interface AutoApprovalProvenance {
+  kind: "gov" | "fortune500" | "parent" | "curated";
+  headline: string;
+  details: string[];
+}
+
+function getAutoApprovalProvenance(site: SiteRecord): AutoApprovalProvenance | null {
+  const rule = (site.auto_approval_rule ?? "").trim().toLowerCase();
+  const hasParent = Boolean(
+    site.trusted_via_parent_name?.trim() || site.trusted_via_parent_site_id?.trim(),
+  );
+  const hasFortuneEvidence = Boolean(
+    site.ssl_cert_org?.trim() || site.gov_filing_reference?.trim(),
+  );
+  const isGovDomain = /\.gov$/i.test(site.domain.trim());
+
+  const isParentRule =
+    hasParent ||
+    rule.includes("parent") ||
+    rule.includes("linked") ||
+    rule.includes("outbound");
+  const isFortuneRule =
+    rule.includes("fortune") ||
+    rule.includes("ssl") ||
+    rule.includes("filing") ||
+    (Boolean(site.auto_approved) && hasFortuneEvidence);
+  const isGovRule =
+    (!isFortuneRule && rule.includes("gov")) ||
+    (Boolean(site.auto_approved) && !isFortuneRule && !isParentRule && isGovDomain);
+
+  if (!site.auto_approved && !rule && !hasParent && !hasFortuneEvidence) {
+    return null;
+  }
+
+  const details: string[] = [];
+  const reason = site.auto_approval_reason?.trim();
+
+  if (isParentRule) {
+    const parentName = site.trusted_via_parent_name?.trim() || "trusted parent site";
+    const suffix = site.in_web_iq ? " · Synced to Web IQ" : "";
+    if (reason) details.push(reason);
+    return {
+      kind: "parent",
+      headline: `Auto-trusted via ${parentName}${suffix}`,
+      details,
+    };
+  }
+
+  if (isFortuneRule) {
+    if (site.ssl_cert_org?.trim()) {
+      details.push(`SSL Cert Org: ${site.ssl_cert_org.trim()}`);
+    }
+    if (site.gov_filing_reference?.trim()) {
+      details.push(`Filing: ${site.gov_filing_reference.trim()}`);
+    }
+    if (reason && !details.some((item) => item.includes(reason))) {
+      details.push(reason);
+    }
+    return {
+      kind: "fortune500",
+      headline: "Auto-approved · Fortune 500 SSL matches .gov filing",
+      details,
+    };
+  }
+
+  if (isGovRule) {
+    if (reason) details.push(reason);
+    return {
+      kind: "gov",
+      headline: "Auto-approved · Verified .gov domain",
+      details,
+    };
+  }
+
+  if (reason) details.push(reason);
+  return {
+    kind: "curated",
+    headline: "Auto-approved · Trusted authority",
+    details,
+  };
 }
 
 function getAiSlopBadge(risk: RiskLevel): { label: string; className: string } {
@@ -39,13 +126,18 @@ function getPlagiarismBadge(risk: RiskLevel): { label: string; className: string
 export function SiteCard({
   site,
   busy = false,
+  trustLinksBusy = false,
   onInclude,
   onExclude,
+  onToggleTrustLinks,
   onFeedbackRecorded,
 }: SiteCardProps) {
   const uid = useId();
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const feedbackPanelId = `${uid}-feedback`;
+  const trustSwitchId = `${uid}-trust-links`;
+  const trustSwitchLabelId = `${uid}-trust-links-label`;
+  const trustSwitchHelpId = `${uid}-trust-links-help`;
 
   const isSuggested = site.status === "suggested";
   const isTrusted = site.status === "trusted";
@@ -55,6 +147,8 @@ export function SiteCard({
   const aiSlop = getAiSlopBadge(site.ai_slop_risk);
   const plagiarism = getPlagiarismBadge(site.plagiarism_risk);
   const safeHref = isSafeHttpUrl(site.url) ? site.url : null;
+  const autoProvenance = getAutoApprovalProvenance(site);
+  const trustLinkedEnabled = Boolean(site.trust_linked_sites);
 
   return (
     <article
@@ -154,6 +248,54 @@ export function SiteCard({
               <Clock size={13} aria-hidden="true" />
               Last visited: {formatDateTime(site.last_visited_at)}
             </span>
+          </div>
+        )}
+
+        {autoProvenance && (
+          <div className={`site-auto-provenance site-auto-provenance--${autoProvenance.kind}`}>
+            <div className="site-auto-provenance-header">
+              {autoProvenance.kind === "gov" && <Landmark size={13} aria-hidden="true" />}
+              {autoProvenance.kind === "fortune500" && <Award size={13} aria-hidden="true" />}
+              {autoProvenance.kind === "parent" && <Link2 size={13} aria-hidden="true" />}
+              {autoProvenance.kind === "curated" && <ShieldCheck size={13} aria-hidden="true" />}
+              <span>{autoProvenance.headline}</span>
+            </div>
+            {autoProvenance.details.length > 0 && (
+              <div className="site-auto-provenance-details">
+                {autoProvenance.details.join(" · ")}
+              </div>
+            )}
+          </div>
+        )}
+
+        {isTrusted && (
+          <div className="site-trust-links-box">
+            <div className="site-trust-links-copy">
+              <label
+                id={trustSwitchLabelId}
+                htmlFor={trustSwitchId}
+                className="site-trust-links-label"
+              >
+                Trust sites to which this site links
+              </label>
+              <span id={trustSwitchHelpId} className="site-trust-links-help">
+                Automatically trusts outbound links from this site and syncs them into Web IQ
+                {trustLinksBusy ? " — Saving…" : ""}
+              </span>
+            </div>
+            <button
+              id={trustSwitchId}
+              type="button"
+              role="switch"
+              className="folio-switch"
+              aria-checked={trustLinkedEnabled}
+              aria-labelledby={trustSwitchLabelId}
+              aria-describedby={trustSwitchHelpId}
+              disabled={busy || trustLinksBusy}
+              onClick={() => onToggleTrustLinks?.(site, !trustLinkedEnabled)}
+            >
+              <span className="folio-switch-thumb" aria-hidden="true" />
+            </button>
           </div>
         )}
 

@@ -104,6 +104,14 @@ resource "azurerm_container_app" "api" {
         value = local.foundry_project_endpoint
       }
       env {
+        name  = "OUTSIDE_IN_FOUNDRY_SPEECH_ENDPOINT"
+        value = local.foundry_speech_endpoint
+      }
+      env {
+        name  = "OUTSIDE_IN_FOUNDRY_RESOURCE_ID"
+        value = data.azapi_resource.foundry_account.id
+      }
+      env {
         name  = "OUTSIDE_IN_GPT_DEPLOYMENT"
         value = var.gpt_deployment_name
       }
@@ -172,6 +180,14 @@ resource "azurerm_container_app" "api" {
         value = var.hosted_feedback_provider_name
       }
       env {
+        name  = "OUTSIDE_IN_HOSTED_PODCAST_PRODUCER"
+        value = var.hosted_podcast_producer_name
+      }
+      env {
+        name  = "OUTSIDE_IN_PODCAST_TTS_FORMAT"
+        value = var.podcast_tts_output_format
+      }
+      env {
         name  = "OUTSIDE_IN_ALLOW_DIRECT_INTERNET"
         value = tostring(var.allow_direct_internet)
       }
@@ -198,6 +214,7 @@ resource "azurerm_container_app" "api" {
     azurerm_role_assignment.storage_blob_workload,
     azurerm_role_assignment.foundry_openai_user_workload,
     azurerm_role_assignment.foundry_cognitive_user_workload,
+    azurerm_role_assignment.foundry_speech_user_workload,
     azurerm_role_assignment.foundry_decision_invoke_workload,
     azurerm_role_assignment.foundry_user_workload,
     azurerm_role_assignment.foundry_agent_consumer_workload,

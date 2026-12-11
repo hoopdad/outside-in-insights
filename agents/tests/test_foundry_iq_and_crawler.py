@@ -112,6 +112,9 @@ async def test_ensure_seeded_default_has_zero_demo_content_and_healthy_trusted_s
             "www.insurancejournal.com",
             "www.carriermanagement.com",
             "www.artemis.bm",
+            "www.fema.gov",
+            "www.sec.gov",
+            "www.reuters.com",
         }
         all_sites = await repo.list_sites()
         assert {s.domain for s in all_sites} == expected_domains
@@ -119,6 +122,12 @@ async def test_ensure_seeded_default_has_zero_demo_content_and_healthy_trusted_s
             assert site.status == "trusted"
             assert site.in_web_iq is True
             assert site.paused is False
+            assert site.health_status == "healthy"
+            assert site.auto_approved is True
+            if site.domain.endswith(".gov"):
+                assert site.auto_approval_rule == "gov_domain"
+            else:
+                assert site.auto_approval_rule == "curated_trusted"
             assert site.consecutive_error_days == 0
             assert site.last_error is None
 
@@ -145,6 +154,8 @@ def test_package_layout_and_zero_stub_runtime_code() -> None:
         "feedback_provider_agent.py",
         "news_scout_agent.py",
         "news_scout_workflow.py",
+        "podcast_producer.py",
+        "podcast_producer_agent.py",
         "research_author.py",
         "research_author_agent.py",
         "trusted_site_scout_agent.py",
@@ -181,6 +192,19 @@ def test_job_runner_cli_success_failures_and_secret_redaction() -> None:
                     "artifacts_created": 5,
                     "revisions": 0,
                     "summary": "Captured 5 fresh insurance updates.",
+                    "evaluation": {"passed": True},
+                },
+            )
+        if request.url.path == "/api/workflows/podcast_producer/run":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "run-podcast-789",
+                    "workflow": "podcast_producer",
+                    "status": "succeeded",
+                    "artifacts_created": 1,
+                    "revisions": 0,
+                    "summary": "Produced weekly podcast episode.",
                     "evaluation": {"passed": True},
                 },
             )
@@ -287,6 +311,29 @@ def test_job_runner_cli_success_failures_and_secret_redaction() -> None:
     assert (
         job_runner_main(
             ["--workflow", "news_scout", "--timeout", "900"],
+            environ={"OUTSIDE_IN_API_BASE_URL": "http://outside-in-api"},
+            transport=transport,
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+        == 2
+    )
+    assert (
+        job_runner_main(
+            ["--workflow", "podcast_producer"],
+            environ={
+                "OUTSIDE_IN_API_BASE_URL": "http://outside-in-api",
+                "OUTSIDE_IN_JOB_TIMEOUT_S": "840",
+            },
+            transport=transport,
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert (
+        job_runner_main(
+            ["--workflow", "podcast_producer", "--timeout", "901"],
             environ={"OUTSIDE_IN_API_BASE_URL": "http://outside-in-api"},
             transport=transport,
             stdout=io.StringIO(),

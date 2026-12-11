@@ -14,7 +14,7 @@ from outside_in_agents.helpers.models import (
 )
 
 VALID_AGENTS: frozenset[str] = frozenset(
-    {"news_scout", "trusted_site_scout", "research_author", "feedback_provider"}
+    {"news_scout", "trusted_site_scout", "research_author", "feedback_provider", "podcast_producer"}
 )
 
 _STOP_WORDS: frozenset[str] = frozenset(
@@ -184,8 +184,28 @@ def route_feedback_targets(feedback: FeedbackRequest) -> list[str]:
             for k in ("crawl", "poll", "visit", "scrape", "freshness", "retry", "unreachable", "timeout")
         ):
             routed.append("news_scout")
+        if any(
+            k in lower
+            for k in (
+                "podcast",
+                "audio",
+                "voice",
+                "episode",
+                "narrator",
+                "broadcast",
+                "greeting",
+                "host",
+                "mp3",
+            )
+        ):
+            routed.append("podcast_producer")
         if not routed:
             routed = ["research_author"]
+
+    if feedback.target_type == "article" and any(
+        k in lower for k in ("podcast", "audio", "voice", "episode")
+    ):
+        routed.append("podcast_producer")
 
     return list(dict.fromkeys(routed))
 

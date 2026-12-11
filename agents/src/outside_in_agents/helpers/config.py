@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import urlparse
 
 StorageMode = Literal["local", "azure_blob"]
 WorkflowBackend = Literal["local", "hosted"]
@@ -35,6 +36,26 @@ def _parse_int(value: str | None, default: int, *, minimum: int = 1) -> int:
     return parsed
 
 
+def _derive_speech_endpoint(*candidate_endpoints: str) -> str:
+    """Derive https://<account>.cognitiveservices.azure.com from a Foundry services/OpenAI endpoint."""
+    for raw in candidate_endpoints:
+        cleaned = (raw or "").strip().rstrip("/")
+        if not cleaned:
+            continue
+        parsed = urlparse(cleaned)
+        host = (parsed.hostname or "").strip().lower()
+        if not host:
+            continue
+        if host.endswith(".cognitiveservices.azure.com"):
+            return f"https://{host}"
+        for suffix in (".services.ai.azure.com", ".openai.azure.com"):
+            if host.endswith(suffix):
+                account = host[: -len(suffix)].strip(".")
+                if account and "." not in account:
+                    return f"https://{account}.cognitiveservices.azure.com"
+    return ""
+
+
 @dataclass(slots=True)
 class Settings:
     """Validated runtime settings loaded from OUTSIDE_IN_* environment variables."""
@@ -48,16 +69,20 @@ class Settings:
     foundry_openai_endpoint: str = ""
     foundry_services_endpoint: str = ""
     foundry_project_endpoint: str = ""
+    foundry_speech_endpoint: str = ""
+    foundry_resource_id: str = ""
     gpt_deployment: str = "gpt-6.2-sol"
     decision_deployment: str = "Decision-1.1"
     decision_model_name: str = "Microsoft-Decision-1.1"
     embedding_deployment: str = "text-embedding-3-large"
+    podcast_tts_output_format: str = "audio-24khz-160kbitrate-mono-mp3"
 
     # Foundry Hosted Agent names (used when workflow_backend == "hosted")
     hosted_news_scout: str = "outside-in-news-scout"
     hosted_trusted_site_scout: str = "outside-in-trusted-site-scout"
     hosted_research_author: str = "outside-in-research-author"
     hosted_feedback_provider: str = "outside-in-feedback-provider"
+    hosted_podcast_producer_name: str = "outside-in-podcast-producer"
 
     # Azure Storage (Entra ID RBAC)
     storage_account_url: str = ""
@@ -102,6 +127,14 @@ class Settings:
         self.foundry_openai_endpoint = self.foundry_openai_endpoint.rstrip("/")
         self.foundry_services_endpoint = self.foundry_services_endpoint.rstrip("/")
         self.foundry_project_endpoint = self.foundry_project_endpoint.rstrip("/")
+        self.foundry_speech_endpoint = self.foundry_speech_endpoint.rstrip("/")
+        self.foundry_resource_id = self.foundry_resource_id.strip()
+        if not self.foundry_speech_endpoint:
+            self.foundry_speech_endpoint = _derive_speech_endpoint(
+                self.foundry_services_endpoint,
+                self.foundry_openai_endpoint,
+                self.foundry_project_endpoint,
+            )
         self.storage_account_url = self.storage_account_url.rstrip("/")
         self.search_endpoint = self.search_endpoint.rstrip("/")
         if self.azure_client_id is not None and not self.azure_client_id.strip():
@@ -111,6 +144,21 @@ class Settings:
     def max_eval_attempts(self) -> int:
         """Total bounded agent -> eval cycles (1 initial + max_revisions; default 4)."""
         return self.max_revisions + 1
+
+    @property
+    def hosted_podcast_producer(self) -> str:
+        """Alias matching sibling hosted_* attributes."""
+        return self.hosted_podcast_producer_name
+
+    def resolve_foundry_speech_endpoint(self) -> str:
+        """Return configured or derived Azure AI Services Speech endpoint."""
+        if self.foundry_speech_endpoint:
+            return self.foundry_speech_endpoint.rstrip("/")
+        return _derive_speech_endpoint(
+            self.foundry_services_endpoint,
+            self.foundry_openai_endpoint,
+            self.foundry_project_endpoint,
+        )
 
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> Settings:
@@ -125,6 +173,8 @@ class Settings:
             foundry_openai_endpoint=env.get("OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT", "").strip(),
             foundry_services_endpoint=env.get("OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT", "").strip(),
             foundry_project_endpoint=env.get("OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT", "").strip(),
+            foundry_speech_endpoint=env.get("OUTSIDE_IN_FOUNDRY_SPEECH_ENDPOINT", "").strip(),
+            foundry_resource_id=env.get("OUTSIDE_IN_FOUNDRY_RESOURCE_ID", "").strip(),
             gpt_deployment=env.get("OUTSIDE_IN_GPT_DEPLOYMENT", "gpt-6.2-sol").strip() or "gpt-6.2-sol",
             decision_deployment=env.get("OUTSIDE_IN_DECISION_DEPLOYMENT", "Decision-1.1").strip()
             or "Decision-1.1",
@@ -132,6 +182,10 @@ class Settings:
             or "Microsoft-Decision-1.1",
             embedding_deployment=env.get("OUTSIDE_IN_EMBEDDING_DEPLOYMENT", "text-embedding-3-large").strip()
             or "text-embedding-3-large",
+            podcast_tts_output_format=env.get(
+                "OUTSIDE_IN_PODCAST_TTS_FORMAT", "audio-24khz-160kbitrate-mono-mp3"
+            ).strip()
+            or "audio-24khz-160kbitrate-mono-mp3",
             hosted_news_scout=env.get("OUTSIDE_IN_HOSTED_NEWS_SCOUT", "outside-in-news-scout").strip()
             or "outside-in-news-scout",
             hosted_trusted_site_scout=env.get(
@@ -146,6 +200,10 @@ class Settings:
                 "OUTSIDE_IN_HOSTED_FEEDBACK_PROVIDER", "outside-in-feedback-provider"
             ).strip()
             or "outside-in-feedback-provider",
+            hosted_podcast_producer_name=env.get(
+                "OUTSIDE_IN_HOSTED_PODCAST_PRODUCER", "outside-in-podcast-producer"
+            ).strip()
+            or "outside-in-podcast-producer",
             storage_account_url=env.get("OUTSIDE_IN_STORAGE_ACCOUNT_URL", "").strip(),
             storage_container=env.get("OUTSIDE_IN_STORAGE_CONTAINER", "outside-in-insights").strip()
             or "outside-in-insights",
@@ -195,6 +253,7 @@ class Settings:
             "trusted_site_scout": self.hosted_trusted_site_scout,
             "research_author": self.hosted_research_author,
             "feedback_provider": self.hosted_feedback_provider,
+            "podcast_producer": self.hosted_podcast_producer_name,
         }
         if workflow not in mapping:
             raise ValueError(f"Unknown workflow {workflow!r}; expected one of {sorted(mapping)}")

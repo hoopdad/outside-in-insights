@@ -6,9 +6,12 @@ import type {
   ArticlesResponse,
   FeedbackRecord,
   NotificationActionResponse,
+  PodcastEpisode,
+  PodcastsResponse,
   ResearchArticle,
   SiteMutationResponse,
   SitesResponse,
+  SiteTrustLinksResponse,
   SystemStatusResponse,
 } from "../types/api";
 
@@ -176,8 +179,119 @@ const BASE_STATUS: SystemStatusResponse = {
     unreachable_alerts: 1,
     feedback_items: 0,
     workflow_runs: 1,
+    podcasts: 2,
+    top_story_stock: 3,
   },
 };
+
+const PODCAST_EPISODE_OLDER: PodcastEpisode = {
+  id: "pod-2026-12-03",
+  title: "Weekly Intelligence Briefing — Dec 3, 2026",
+  published_at: "2026-12-03T08:00:00Z",
+  listener_name: "Mike",
+  voice_name: "Isla",
+  voice_id: "en-AU-IslaNeural",
+  voice_region: "AUS",
+  voice_locale: "en-AU",
+  voice_family: "DragonHDV3",
+  greeting_text: "Hi Mike, this is Isla, bringing you the best stories of the week.",
+  closing_text: "Thanks for listening, Mike. We will be back next Sunday.",
+  script_markdown:
+    "## Opening\n\nHi Mike, this is Isla.\n\n## Story 1\n\nCyber treaty wordings converged across London and Bermuda.",
+  audio_url: "/api/podcasts/pod-2026-12-03/audio",
+  audio_content_type: "audio/mpeg",
+  audio_size_bytes: 1_240_000,
+  duration_seconds: 198,
+  stories: [
+    {
+      article_id: "art-3",
+      title: "Cyber Insurance War-Exclusion Clauses Standardize",
+      published_at: "2026-12-02T12:00:00Z",
+      topics: ["Cyber", "Underwriting"],
+      importance_score: 0.78,
+    },
+  ],
+  evaluation: BASE_EVAL,
+};
+
+const PODCAST_EPISODE_LATEST: PodcastEpisode = {
+  id: "pod-2026-12-10",
+  title: "Weekly Intelligence Briefing — Dec 10, 2026",
+  published_at: "2026-12-10T08:00:00Z",
+  listener_name: "Mike",
+  voice_name: "Andrew",
+  voice_id: "en-US-Andrew:DragonHDLatestNeural",
+  voice_region: "US",
+  voice_locale: "en-US",
+  voice_family: "DragonHDV3",
+  greeting_text: "Hi Mike, this is Andrew, bringing you the best stories of the week.",
+  closing_text: "That wraps this week's briefing, Mike. Stay ahead of the market.",
+  script_markdown:
+    "## Opening\n\nHi Mike, this is Andrew, bringing you the best stories of the week.\n\n## Parametric Wildfire Capacity\n\nOrbital infrared triggers cut claims settlement cycles below 72 hours.",
+  audio_url: "/api/podcasts/pod-2026-12-10/audio",
+  audio_content_type: "audio/mpeg",
+  audio_size_bytes: 2_150_400,
+  duration_seconds: 252,
+  stories: [
+    {
+      article_id: "art-top-1",
+      title: "Parametric Wildfire Reinsurance Accelerates Payout Cycles",
+      published_at: "2026-12-10T10:00:00Z",
+      topics: ["Reinsurance", "Parametric"],
+      importance_score: 0.92,
+    },
+    {
+      article_id: "art-2",
+      title: "AI Claims Triage Cuts Auto Severity Leakage",
+      published_at: "2026-12-09T14:00:00Z",
+      topics: ["Claims", "AI Governance"],
+      importance_score: 0.81,
+    },
+  ],
+  evaluation: BASE_EVAL,
+};
+
+function makeInitialPodcasts(): PodcastsResponse {
+  return {
+    // Intentionally return older first to confirm UI sorts descending chronologically
+    episodes: [PODCAST_EPISODE_OLDER, PODCAST_EPISODE_LATEST],
+    stock: {
+      max_size: 7,
+      count: 3,
+      entries: [
+        {
+          article_id: "art-q-1",
+          title: "NAIC AI Governance Model Bulletin Adopted in 14 States",
+          recorded_at: "2026-12-08T06:30:00Z",
+          importance_score: 0.91,
+        },
+        {
+          article_id: "art-q-2",
+          title: "Secondary Perils Drive Repricing Across Commercial Property",
+          recorded_at: "2026-12-09T06:30:00Z",
+          importance_score: 0.86,
+        },
+        {
+          article_id: "art-q-3",
+          title: "Catastrophe Bond Issuance Sets Q4 Record",
+          recorded_at: "2026-12-10T06:30:00Z",
+          importance_score: 0.89,
+        },
+      ],
+      inflow_total: 10,
+      drained_total: 7,
+    },
+    next_voice: {
+      voice_name: "Sonia",
+      voice_id: "en-GB-SoniaNeural",
+      voice_region: "UK",
+      voice_locale: "en-GB",
+      voice_family: "DragonHDV3",
+    },
+    last_listener_name: "Mike",
+    retention_limit: 4,
+  };
+}
 
 function makeInitialSites(): SitesResponse {
   return {
@@ -275,6 +389,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 describe("Outside-in Insights Web App", () => {
   let sitesState: SitesResponse;
+  let podcastsState: PodcastsResponse;
   let unreachableState: typeof UNREACHABLE_ALERT[];
   let emptyArticlesMode: boolean;
   let fetchMock: ReturnType<typeof vi.fn>;
@@ -287,6 +402,7 @@ describe("Outside-in Insights Web App", () => {
     document.documentElement.dataset.headlineFont = "editorial";
 
     sitesState = makeInitialSites();
+    podcastsState = makeInitialPodcasts();
     unreachableState = [UNREACHABLE_ALERT];
     emptyArticlesMode = false;
 
@@ -347,6 +463,134 @@ describe("Outside-in Insights Web App", () => {
 
       if (url === "/api/sites" && method === "GET") {
         return jsonResponse({ ...sitesState, unreachable_alerts: unreachableState });
+      }
+
+      if (url.match(/^\/api\/sites\/[^/]+\/trust-links$/) && method === "PATCH") {
+        const siteId = decodeURIComponent(url.split("/")[3]);
+        const payload = JSON.parse(String(init?.body ?? "{}")) as {
+          trust_linked_sites: boolean;
+        };
+        const target = sitesState.trusted.find((s) => s.id === siteId);
+        if (!target) return jsonResponse({ detail: "Not found" }, 404);
+
+        const updatedParent = {
+          ...target,
+          trust_linked_sites: payload.trust_linked_sites,
+        };
+        sitesState.trusted = sitesState.trusted.map((s) =>
+          s.id === siteId ? updatedParent : s,
+        );
+
+        const autoTrustedChildren =
+          payload.trust_linked_sites &&
+          !sitesState.trusted.some((s) => s.id === "site-child-linked-1")
+            ? [
+                {
+                  id: "site-child-linked-1",
+                  name: "Reinsurance News Digest",
+                  domain: "www.reinsurancene.ws",
+                  url: "https://www.reinsurancene.ws",
+                  status: "trusted" as const,
+                  in_web_iq: true,
+                  description: "Auto-trusted outbound reference from Insurance Journal.",
+                  last_visited_at: "2026-12-10T10:30:00Z",
+                  pages_visited_count: 3,
+                  visited_urls: ["https://www.reinsurancene.ws/"],
+                  consecutive_error_days: 0,
+                  first_failed_at: null,
+                  last_attempted_at: "2026-12-10T10:30:00Z",
+                  last_error: null,
+                  paused: false,
+                  goal_relevance_score: 0.91,
+                  ai_slop_risk: "low" as const,
+                  plagiarism_risk: "low" as const,
+                  discovered_from: target.domain,
+                  notes: "",
+                  auto_approved: true,
+                  auto_approval_rule: "parent_trusted_links",
+                  trusted_via_parent_site_id: target.id,
+                  trusted_via_parent_name: target.name,
+                },
+              ]
+            : [];
+
+        if (autoTrustedChildren.length > 0) {
+          sitesState.trusted = [...sitesState.trusted, ...autoTrustedChildren];
+        }
+
+        const res: SiteTrustLinksResponse = {
+          site: updatedParent,
+          auto_trusted_children: autoTrustedChildren,
+          web_iq_synced: true,
+          message: payload.trust_linked_sites
+            ? `Enabled outbound link trust for ${target.name}. Auto-trusted ${autoTrustedChildren.length} linked site and synced to Web IQ.`
+            : `Disabled outbound link trust for ${target.name}.`,
+        };
+        return jsonResponse(res);
+      }
+
+      if (url === "/api/podcasts" && method === "GET") {
+        return jsonResponse(podcastsState);
+      }
+
+      if (url === "/api/workflows/podcast_producer/run" && method === "POST") {
+        const freshEpisode: PodcastEpisode = {
+          id: "pod-2026-12-11",
+          title: "Weekly Intelligence Briefing — Dec 11, 2026",
+          published_at: "2026-12-11T08:00:00Z",
+          listener_name: "Mike",
+          voice_name: "Sonia",
+          voice_id: "en-GB-SoniaNeural",
+          voice_region: "UK",
+          voice_locale: "en-GB",
+          voice_family: "DragonHDV3",
+          greeting_text: "Hi Mike, this is Sonia, bringing you the best stories of the week.",
+          closing_text: "Until next week, Mike.",
+          script_markdown: "## Opening\n\nHi Mike, this is Sonia with your freshly produced digest.",
+          audio_url: "/api/podcasts/pod-2026-12-11/audio",
+          audio_content_type: "audio/mpeg",
+          audio_size_bytes: 1_900_000,
+          duration_seconds: 215,
+          stories: [
+            {
+              article_id: "art-q-1",
+              title: "NAIC AI Governance Model Bulletin Adopted in 14 States",
+              published_at: "2026-12-08T06:30:00Z",
+              topics: ["Governance", "AI"],
+              importance_score: 0.91,
+            },
+          ],
+          evaluation: BASE_EVAL,
+        };
+        podcastsState = {
+          ...podcastsState,
+          episodes: [freshEpisode, ...podcastsState.episodes].slice(0, podcastsState.retention_limit),
+          stock: {
+            ...podcastsState.stock,
+            count: 0,
+            entries: [],
+            drained_total: podcastsState.stock.drained_total + podcastsState.stock.count,
+          },
+          next_voice: {
+            voice_name: "Isla",
+            voice_id: "en-AU-IslaNeural",
+            voice_region: "AUS",
+            voice_locale: "en-AU",
+            voice_family: "DragonHDV3",
+          },
+        };
+        return jsonResponse({
+          id: "run-podcast-1",
+          workflow: "podcast_producer",
+          status: "succeeded",
+          started_at: "2026-12-11T08:00:00Z",
+          completed_at: "2026-12-11T08:00:12Z",
+          revisions: 0,
+          evaluation: BASE_EVAL,
+          summary: "Produced Weekly Intelligence Briefing — Dec 11, 2026 with Sonia (UK).",
+          artifacts_created: 1,
+          details: {},
+        });
       }
 
       if (url.match(/^\/api\/sites\/[^/]+\/decision$/) && method === "POST") {
@@ -826,6 +1070,7 @@ describe("Outside-in Insights Web App", () => {
     expect(within(drawer).getByText("Scheduled • Daily 06:00 UTC")).toBeInTheDocument();
     expect(within(drawer).getByText("Scheduled • Daily 06:30 UTC")).toBeInTheDocument();
     expect(within(drawer).getByText("Scheduled • Weekly Mon 07:00 UTC")).toBeInTheDocument();
+    expect(within(drawer).getByText("Scheduled • Weekly Sun 08:00 UTC")).toBeInTheDocument();
     expect(within(drawer).getByText("Event-driven • On feedback submit")).toBeInTheDocument();
 
     const runButtons = within(drawer).getAllByRole("button", { name: "Run" });
@@ -833,5 +1078,245 @@ describe("Outside-in Insights Web App", () => {
     expect(
       await within(drawer).findByText(/News Scout completed \(succeeded\)/),
     ).toBeInTheDocument();
+  });
+
+  it("renders Weekly Podcast in descending chronological order with HTTP Range streaming audio, Stock-and-Flow status, transcript disclosure, and Produce Episode Now", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText("Parametric Wildfire Reinsurance Accelerates Payout Cycles");
+
+    const podcastTab = screen.getByRole("button", { name: /Weekly Podcast/ });
+    expect(within(podcastTab).getByText("2")).toBeInTheDocument();
+    await user.click(podcastTab);
+
+    // Top Stock-and-Flow Editorial Ribbon
+    const ribbon = await screen.findByRole("region", {
+      name: "Weekly Podcast Stock and Flow status",
+    });
+    expect(within(ribbon).getByText("3 / 7 stories queued for next broadcast")).toBeInTheDocument();
+    expect(within(ribbon).getByText(/Inflow 10 · Drained 7/)).toBeInTheDocument();
+    expect(
+      within(ribbon).getByText("NAIC AI Governance Model Bulletin Adopted in 14 States"),
+    ).toBeInTheDocument();
+    expect(within(ribbon).getByText("Sonia · UK")).toBeInTheDocument();
+    expect(within(ribbon).getByText("Mike")).toBeInTheDocument();
+    const stockMeter = within(ribbon).getByRole("progressbar", { name: "Top-Story Stock queue" });
+    expect(stockMeter).toHaveAttribute("aria-valuenow", "3");
+    expect(stockMeter).toHaveAttribute("aria-valuemax", "7");
+
+    // Episodes are sorted in descending chronological order (Dec 10 before Dec 3)
+    const episodeCards = Array.from(document.querySelectorAll("article.podcast-card"));
+    expect(episodeCards).toHaveLength(2);
+    expect(episodeCards[0]).toHaveAttribute("id", "podcast-pod-2026-12-10");
+    expect(episodeCards[1]).toHaveAttribute("id", "podcast-pod-2026-12-03");
+    expect(within(episodeCards[0] as HTMLElement).getByText("Latest Episode")).toBeInTheDocument();
+
+    // Native streaming <audio> element with exact API Range URL
+    const leadAudio = episodeCards[0].querySelector("audio");
+    expect(leadAudio).not.toBeNull();
+    expect(leadAudio).toHaveAttribute("src", "/api/podcasts/pod-2026-12-10/audio");
+    expect(leadAudio).toHaveAttribute("preload", "metadata");
+    expect(leadAudio).toHaveAttribute("controls");
+    expect(
+      within(episodeCards[0] as HTMLElement).getByText("Streamed via HTTP Range · MP3"),
+    ).toBeInTheDocument();
+    expect(
+      within(episodeCards[0] as HTMLElement).getByText(/Hi Mike, this is Andrew/),
+    ).toBeInTheDocument();
+
+    // Expand Full Script / Transcript disclosure
+    const transcriptBtn = within(episodeCards[0] as HTMLElement).getByRole("button", {
+      name: /Full Script \/ Transcript/,
+    });
+    expect(transcriptBtn).toHaveAttribute("aria-expanded", "false");
+    await user.click(transcriptBtn);
+    expect(transcriptBtn).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(episodeCards[0] as HTMLElement).getByText(
+        /Orbital infrared triggers cut claims settlement cycles below 72 hours/,
+      ),
+    ).toBeInTheDocument();
+
+    // Expand Decision-1.1 Verified checklist and per-episode single-turn feedback
+    await user.click(
+      within(episodeCards[0] as HTMLElement).getByRole("button", {
+        name: /Decision-1\.1 Verified/,
+      }),
+    );
+    expect(
+      within(episodeCards[0] as HTMLElement).getByText("Format matches instructions"),
+    ).toBeInTheDocument();
+
+    const episodeFeedbackToggle = within(episodeCards[0] as HTMLElement).getByRole("button", {
+      name: /Give feedback on Weekly Intelligence Briefing — Dec 10, 2026/,
+    });
+    expect(episodeFeedbackToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(episodeFeedbackToggle);
+    expect(episodeFeedbackToggle).toHaveAttribute("aria-expanded", "true");
+
+    // Bottom permanently expanded feedback panel is present on Weekly Podcast page
+    expect(screen.getByRole("region", { name: "Feedback for Outside-in" })).toBeInTheDocument();
+
+    // Produce Episode Now triggers POST /api/workflows/podcast_producer/run and refreshes feed
+    await user.click(screen.getByRole("button", { name: "Produce Episode Now" }));
+    expect(
+      await screen.findByText(/Podcast Producer completed \(succeeded\)/),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Weekly Intelligence Briefing — Dec 11, 2026"),
+    ).toBeInTheDocument();
+    expect(within(ribbon).getByText("0 / 7 stories queued for next broadcast")).toBeInTheDocument();
+    expect(within(ribbon).getByText("Isla · AUS")).toBeInTheDocument();
+  });
+
+  it("renders graceful Weekly Podcast empty state when zero episodes have been produced yet", async () => {
+    const user = userEvent.setup();
+    podcastsState = {
+      ...makeInitialPodcasts(),
+      episodes: [],
+    };
+
+    render(<App />);
+    await screen.findByText("Parametric Wildfire Reinsurance Accelerates Payout Cycles");
+    await user.click(screen.getByRole("button", { name: /Weekly Podcast/ }));
+
+    const emptyRegion = await screen.findByRole("region", {
+      name: "No weekly podcast episodes produced yet",
+    });
+    expect(within(emptyRegion).getByText(/Top-Story Stock/i)).toBeInTheDocument();
+    expect(
+      within(emptyRegion).getByRole("button", { name: "Produce Episode Now" }),
+    ).toBeInTheDocument();
+  });
+
+  it("toggles 'Trust sites to which this site links' via PATCH /api/sites/{id}/trust-links and displays .gov, Fortune 500 SSL, and parent auto-approval provenance", async () => {
+    const user = userEvent.setup();
+    sitesState.trusted = [
+      ...sitesState.trusted,
+      {
+        id: "site-gov-1",
+        name: "Federal Insurance Office (Treasury)",
+        domain: "home.treasury.gov",
+        url: "https://home.treasury.gov/policy-issues/financial-markets-financial-institutions-and-fiscal-service/federal-insurance-office",
+        status: "trusted",
+        in_web_iq: true,
+        description: "Official US Treasury insurance sector reports.",
+        last_visited_at: "2026-12-10T09:10:00Z",
+        pages_visited_count: 8,
+        visited_urls: [],
+        consecutive_error_days: 0,
+        first_failed_at: null,
+        last_attempted_at: "2026-12-10T09:10:00Z",
+        last_error: null,
+        paused: false,
+        goal_relevance_score: 0.94,
+        ai_slop_risk: "low",
+        plagiarism_risk: "low",
+        discovered_from: "www.insurancejournal.com",
+        notes: "",
+        auto_approved: true,
+        auto_approval_rule: "gov_domain",
+      },
+      {
+        id: "site-f500-1",
+        name: "Chubb Newsroom",
+        domain: "news.chubb.com",
+        url: "https://news.chubb.com",
+        status: "trusted",
+        in_web_iq: true,
+        description: "Global P&C insurer press releases and underwriting insights.",
+        last_visited_at: "2026-12-10T09:20:00Z",
+        pages_visited_count: 5,
+        visited_urls: [],
+        consecutive_error_days: 0,
+        first_failed_at: null,
+        last_attempted_at: "2026-12-10T09:20:00Z",
+        last_error: null,
+        paused: false,
+        goal_relevance_score: 0.92,
+        ai_slop_risk: "low",
+        plagiarism_risk: "low",
+        discovered_from: "www.insurancejournal.com",
+        notes: "",
+        auto_approved: true,
+        auto_approval_rule: "fortune_500_ssl_gov_filing",
+        ssl_cert_org: "Chubb Limited",
+        gov_filing_reference: "SEC CIK 0000896159",
+      },
+      {
+        id: "site-curated-1",
+        name: "NAIC Research Center",
+        domain: "content.naic.org",
+        url: "https://content.naic.org",
+        status: "trusted",
+        in_web_iq: true,
+        description: "National Association of Insurance Commissioners standards and data.",
+        last_visited_at: "2026-12-10T09:25:00Z",
+        pages_visited_count: 6,
+        visited_urls: [],
+        consecutive_error_days: 0,
+        first_failed_at: null,
+        last_attempted_at: "2026-12-10T09:25:00Z",
+        last_error: null,
+        paused: false,
+        goal_relevance_score: 0.96,
+        ai_slop_risk: "low",
+        plagiarism_risk: "low",
+        discovered_from: null,
+        notes: "",
+        auto_approved: true,
+        auto_approval_rule: "curated_authority",
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("Parametric Wildfire Reinsurance Accelerates Payout Cycles");
+    await user.click(screen.getByRole("button", { name: /Trusted Sites/ }));
+
+    // Verify .gov, Fortune 500 SSL ↔ .gov filing, and curated authority provenance metadata
+    expect(await screen.findByText("Auto-approved · Verified .gov domain")).toBeInTheDocument();
+    expect(
+      screen.getByText("Auto-approved · Fortune 500 SSL matches .gov filing"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/SSL Cert Org: Chubb Limited/)).toBeInTheDocument();
+    expect(screen.getByText(/Filing: SEC CIK 0000896159/)).toBeInTheDocument();
+    expect(screen.getByText("Auto-approved · Trusted authority")).toBeInTheDocument();
+
+    // Toggle "Trust sites to which this site links" on Insurance Journal
+    const ijHeading = screen.getByRole("heading", { name: "Insurance Journal" });
+    const ijCard = ijHeading.closest("article") as HTMLElement;
+    const trustSwitch = within(ijCard).getByRole("switch", {
+      name: "Trust sites to which this site links",
+    });
+    expect(trustSwitch).toHaveAttribute("aria-checked", "false");
+
+    await user.click(trustSwitch);
+
+    // Assert PATCH request payload
+    await waitFor(() => {
+      const patchCall = fetchMock.mock.calls.find(
+        ([callUrl, callInit]) =>
+          String(callUrl) === "/api/sites/site-1/trust-links" &&
+          String((callInit as RequestInit | undefined)?.method ?? "").toUpperCase() === "PATCH",
+      );
+      expect(patchCall).toBeTruthy();
+      expect(JSON.parse(String((patchCall?.[1] as RequestInit).body))).toEqual({
+        trust_linked_sites: true,
+      });
+    });
+
+    // Confirmation notice and newly auto-trusted child provenance
+    expect(
+      await screen.findByText(/Auto-trusted 1 linked site and synced to Web IQ/),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Auto-trusted via Insurance Journal · Synced to Web IQ"),
+    ).toBeInTheDocument();
+    expect(
+      within(ijHeading.closest("article") as HTMLElement).getByRole("switch", {
+        name: "Trust sites to which this site links",
+      }),
+    ).toHaveAttribute("aria-checked", "true");
   });
 });

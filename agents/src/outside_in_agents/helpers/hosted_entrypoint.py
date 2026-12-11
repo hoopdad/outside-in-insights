@@ -14,10 +14,12 @@ from typing import Any
 from outside_in_agents.feedback_provider import run_feedback_provider
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
+from outside_in_agents.helpers.foundry_tts import FoundryTTSClient
 from outside_in_agents.helpers.models import FeedbackRequest
 from outside_in_agents.helpers.storage import create_storage_repository
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
 from outside_in_agents.news_scout_workflow import run_news_scout
+from outside_in_agents.podcast_producer import run_podcast_producer
 from outside_in_agents.research_author import run_research_author
 from outside_in_agents.trusted_site_scout_workflow import run_trusted_site_scout
 
@@ -26,6 +28,7 @@ VALID_WORKFLOWS: tuple[str, ...] = (
     "trusted_site_scout",
     "research_author",
     "feedback_provider",
+    "podcast_producer",
 )
 
 
@@ -36,6 +39,7 @@ async def dispatch_invocation(
     settings: Settings | None = None,
     llm: FoundryLLMClient | None = None,
     decision_client: SystemOneDecisionClient | None = None,
+    tts_client: FoundryTTSClient | None = None,
 ) -> dict[str, Any]:
     """Execute one Outside-in Insights MAF workflow from an invocation JSON payload."""
     if workflow_name not in VALID_WORKFLOWS:
@@ -61,6 +65,16 @@ async def dispatch_invocation(
 
         if workflow_name == "research_author":
             run = await run_research_author(cfg, storage, llm=llm, decision_client=decision_client)
+            return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
+
+        if workflow_name == "podcast_producer":
+            run = await run_podcast_producer(
+                cfg,
+                storage,
+                llm=llm,
+                decision_client=decision_client,
+                tts_client=tts_client,
+            )
             return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
 
         fb_payload = body.get("feedback") if isinstance(body.get("feedback"), dict) else body

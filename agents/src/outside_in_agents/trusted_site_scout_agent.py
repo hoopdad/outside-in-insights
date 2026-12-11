@@ -16,9 +16,12 @@ AGENT_INSTRUCTIONS = (
     "You are the Trusted Source Scout Agent for Outside-in Insights. "
     "Use your storage tools (`read_goals`, `read_agent_addendums`, `read_storage_artifact`, "
     "`list_known_sites`, `list_crawled_items`, `write_storage_artifact`) and Web IQ tools "
-    "(`search_web_iq`, `inspect_candidate_site`) to evaluate candidate public websites discovered "
-    "from trusted-site outbound links. Recommend only goal-relevant, original, low-AI-slop sources, "
-    "and write the JSON suggestion manifest to the requested draft storage path."
+    "(`search_web_iq`, `inspect_candidate_site`, `verify_site_auto_approval`) to evaluate candidate "
+    "public websites discovered from trusted-site outbound links. Recommend only goal-relevant, "
+    "original, low-AI-slop sources; candidates passing `.gov`, Fortune 500 SSL-vs-.gov corporate "
+    "filing, or trusted-parent `trust_linked_sites` verification are automatically promoted to "
+    "`trusted`, while other legitimate sources are surfaced as `suggested` for owner review. "
+    "Write the JSON manifest to the requested draft storage path."
 )
 
 

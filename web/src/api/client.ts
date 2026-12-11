@@ -8,9 +8,11 @@ import type {
   GoalUpdateRequest,
   NotificationAction,
   NotificationActionResponse,
+  PodcastsResponse,
   ResearchArticle,
   SiteMutationResponse,
   SitesResponse,
+  SiteTrustLinksResponse,
   SystemStatusResponse,
   WorkflowRun,
   WorkflowRunsResponse,
@@ -105,6 +107,23 @@ export const apiClient = {
       method: "POST",
       body: JSON.stringify({ action, ...(reason ? { reason } : {}) }),
     });
+  },
+
+  setSiteTrustLinks(
+    siteId: string,
+    trustLinkedSites: boolean,
+  ): Promise<SiteTrustLinksResponse> {
+    return requestJson<SiteTrustLinksResponse>(
+      `/api/sites/${encodeURIComponent(siteId)}/trust-links`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ trust_linked_sites: trustLinkedSites }),
+      },
+    );
+  },
+
+  getPodcasts(): Promise<PodcastsResponse> {
+    return requestJson<PodcastsResponse>("/api/podcasts");
   },
 
   actOnUnreachableAlert(

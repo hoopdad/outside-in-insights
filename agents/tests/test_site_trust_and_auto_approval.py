@@ -1,0 +1,365 @@
+"""Tests for Trusted Site Scout auto-approval rules (.gov, Fortune 500 SSL<->.gov filing, trusted parent)."""
+
+from __future__ import annotations
+
+import pytest
+from test_doubles import make_decision_client, make_test_llm
+
+from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.foundry_iq import FoundryIQClient
+from outside_in_agents.helpers.models import CrawlItem, SiteRecord
+from outside_in_agents.helpers.site_trust import (
+    TLSCertificateInfo,
+    evaluate_site_auto_approval,
+    is_verified_gov_domain,
+    verify_fortune500_ssl_against_gov_filing,
+)
+from outside_in_agents.helpers.storage import LocalFileStorageRepository
+from outside_in_agents.helpers.web_crawler import FetchedPage, WebCrawler
+from outside_in_agents.trusted_site_scout_workflow import run_trusted_site_scout
+
+
+class _SpyWebIQSyncClient(FoundryIQClient):
+    """Records sync_web_iq_domains calls to verify immediate Web IQ synchronization."""
+
+    def __init__(self, settings: Settings, storage: LocalFileStorageRepository) -> None:
+        super().__init__(settings, storage=storage)
+        self.sync_calls: list[tuple[list[str], list[str]]] = []
+
+    async def sync_web_iq_domains(
+        self,
+        allowed_domains: list[str],
+        blocked_domains: list[str] | None = None,
+    ) -> dict:
+        self.sync_calls.append((list(allowed_domains), list(blocked_domains or [])))
+        return await super().sync_web_iq_domains(allowed_domains, blocked_domains)
+
+
+class _MockCrawler(WebCrawler):
+    def __init__(self, pages: dict[str, FetchedPage]) -> None:
+        super().__init__(resolve_dns=False)
+        self._pages = pages
+
+    async def fetch_page(self, url: str) -> FetchedPage:
+        if url not in self._pages:
+            raise KeyError(f"Unexpected URL {url}")
+        return self._pages[url]
+
+
+@pytest.mark.parametrize(
+    "valid_gov",
+    [
+        "sec.gov",
+        "www.fema.gov",
+        "ready.gov",
+        "treasury.gov",
+        "nist.gov",
+        "noaa.gov",
+        "https://www.fema.gov/press-releases",
+        "https://home.treasury.gov/policy-issues/financial-markets-financial-institutions-and-fiscal-service/federal-insurance-office",
+    ],
+)
+def test_is_verified_gov_domain_accepts_authentic_gov_hosts(valid_gov: str) -> None:
+    assert is_verified_gov_domain(valid_gov) is True
+
+
+@pytest.mark.parametrize(
+    "spoof_or_invalid",
+    [
+        "mygov.com",
+        "sec.gov.attacker.com",
+        "gov.example.org",
+        "sec.gov.co.uk",
+        "gov",
+        "",
+        "127.0.0.1",
+        "https://169.254.169.254/sec.gov",
+        "xn--fema-spoof.gov",
+        "https://user:pass@sec.gov/edgar",
+        "ftp://www.fema.gov/data",
+        "https://fema.gov.evil.net/",
+    ],
+)
+def test_is_verified_gov_domain_rejects_spoofs_and_invalid_hosts(spoof_or_invalid: str) -> None:
+    assert is_verified_gov_domain(spoof_or_invalid) is False
+
+
+@pytest.mark.asyncio
+async def test_fortune500_ssl_cert_matches_gov_filing_and_rejects_mismatches() -> None:
+    valid_cert = TLSCertificateInfo(
+        hostname="newsroom.travelers.com",
+        organization="The Travelers Companies, Inc.",
+        common_name="newsroom.travelers.com",
+        san_dns_names=("newsroom.travelers.com", "*.travelers.com"),
+        issuer_org="DigiCert Inc",
+        verified=True,
+    )
+    sec_filing = [
+        {
+            "url": "https://www.sec.gov/edgar/browse/?CIK=0000086312",
+            "title": "THE TRAVELERS COMPANIES, INC. — Form 10-K Annual Report",
+            "snippet": "SEC EDGAR corporate filing for The Travelers Companies, Inc.",
+        }
+    ]
+
+    # 1. Legitimate match passes
+    ok = await verify_fortune500_ssl_against_gov_filing(
+        "https://newsroom.travelers.com/press-releases",
+        cert_info=valid_cert,
+        filing_evidence=sec_filing,
+    )
+    assert ok.eligible is True
+    assert ok.rule == "fortune500_ssl_gov_filing"
+    assert ok.ssl_cert_org == "The Travelers Companies, Inc."
+    assert ok.gov_filing_reference == "https://www.sec.gov/edgar/browse/?CIK=0000086312"
+
+    # 2. Mismatched TLS certificate organization is rejected
+    wrong_org_cert = TLSCertificateInfo(
+        hostname="newsroom.travelers.com",
+        organization="Acme Impostor Holdings LLC",
+        common_name="newsroom.travelers.com",
+        san_dns_names=("newsroom.travelers.com",),
+        verified=True,
+    )
+    bad_org = await verify_fortune500_ssl_against_gov_filing(
+        "https://newsroom.travelers.com/press-releases",
+        cert_info=wrong_org_cert,
+        filing_evidence=sec_filing,
+    )
+    assert bad_org.eligible is False
+    assert bad_org.rule is None
+
+    # 3. DV certificate without Subject Organization is rejected
+    dv_cert = TLSCertificateInfo(
+        hostname="newsroom.travelers.com",
+        organization=None,
+        common_name="newsroom.travelers.com",
+        san_dns_names=("newsroom.travelers.com",),
+        verified=True,
+    )
+    bad_dv = await verify_fortune500_ssl_against_gov_filing(
+        "https://newsroom.travelers.com/press-releases",
+        cert_info=dv_cert,
+        filing_evidence=sec_filing,
+    )
+    assert bad_dv.eligible is False
+
+    # 4. Spoofed non-.gov filing URL is rejected
+    spoof_filing = [
+        {
+            "url": "https://sec.gov.attacker.com/edgar/travelers",
+            "title": "The Travelers Companies, Inc.",
+            "snippet": "Fake filing on attacker domain",
+        }
+    ]
+    bad_filing = await verify_fortune500_ssl_against_gov_filing(
+        "https://newsroom.travelers.com/press-releases",
+        cert_info=valid_cert,
+        filing_evidence=spoof_filing,
+    )
+    assert bad_filing.eligible is False
+
+    # 5. Non-Fortune-500 domain is rejected
+    non_f500 = await verify_fortune500_ssl_against_gov_filing(
+        "https://small-blog.example.org/post",
+        cert_info=valid_cert,
+        filing_evidence=sec_filing,
+    )
+    assert non_f500.eligible is False
+
+
+@pytest.mark.asyncio
+async def test_evaluate_site_auto_approval_blocks_ssrf_even_when_parent_trusts_links() -> None:
+    parent = SiteRecord(
+        id="site-swissre",
+        name="Swiss Re Institute",
+        domain="www.swissre.com",
+        url="https://www.swissre.com/",
+        status="trusted",
+        in_web_iq=True,
+        trust_linked_sites=True,
+    )
+    ssrf_res = await evaluate_site_auto_approval("http://169.254.169.254/latest", parent_site=parent)
+    assert ssrf_res.eligible is False
+
+
+@pytest.mark.asyncio
+async def test_trusted_site_scout_auto_approves_gov_fortune500_and_trusted_parent_links_and_syncs_web_iq(
+    test_settings: Settings,
+    seeded_storage: LocalFileStorageRepository,
+) -> None:
+    # Enable `trust_linked_sites=True` on Swiss Re Institute only.
+    swissre = await seeded_storage.get_site("site-swissre")
+    assert swissre is not None
+    await seeded_storage.save_site(swissre.model_copy(update={"trust_linked_sites": True}))
+
+    gov_url = "https://www.ready.gov/wildfires"
+    f500_url = "https://newsroom.travelers.com/catastrophe-report"
+    parent_linked_url = "https://ibhs-linked.example.org/hail-standard"
+    parent_slop_url = "https://slop-linked.example.net/spam"
+    regular_url = "https://actuarial-journal.example.org/paper"
+
+    # Crawl from III (trust_linked_sites=False) linking .gov, Fortune 500, and regular candidate.
+    await seeded_storage.save_crawl_item(
+        CrawlItem(
+            id="crawl-iii-auto-test",
+            site_id="site-iii",
+            site_name="Insurance Information Institute",
+            url="https://www.iii.org/news-and-events/auto-trust-test",
+            title="Industry Resilience Roundup",
+            published_at="2026-12-10T09:00:00Z",
+            crawled_at="2026-12-10T09:05:00Z",
+            summary="Roundup citing federal, Fortune 500, and actuarial sources.",
+            full_text="Catastrophe underwriting resilience and regulatory disclosures.",
+            outbound_links=[gov_url, f500_url, regular_url],
+            processed_by_researcher=True,
+        )
+    )
+    # Crawl from Swiss Re (trust_linked_sites=True) linking a clean site and an AI-slop farm.
+    await seeded_storage.save_crawl_item(
+        CrawlItem(
+            id="crawl-swissre-parent-trust",
+            site_id="site-swissre",
+            site_name="Swiss Re Institute",
+            url="https://www.swissre.com/institute/research/parent-trust-links",
+            title="Hail Mitigation Standards",
+            published_at="2026-12-10T10:00:00Z",
+            crawled_at="2026-12-10T10:05:00Z",
+            summary="Testing standards from partner laboratories.",
+            full_text="Hail impact testing reduces residential roof claims.",
+            outbound_links=[parent_linked_url, parent_slop_url],
+            processed_by_researcher=True,
+        )
+    )
+
+    clean_insurance_text = (
+        "Empirical 2026 insurance underwriting and actuarial catastrophe studies measure how Class A "
+        "impact-resistant roofing, wildfire perimeter buffers, and updated reinsurance retentions "
+        "cut property claims severity by 32% and improve policyholder combined ratios."
+    )
+    crawler = _MockCrawler(
+        {
+            gov_url: FetchedPage(
+                url=gov_url,
+                final_url=gov_url,
+                status_code=200,
+                title="Ready.gov Wildfire Preparedness",
+                summary="Official federal wildfire preparedness and home mitigation guidance.",
+                text=clean_insurance_text,
+            ),
+            f500_url: FetchedPage(
+                url=f500_url,
+                final_url=f500_url,
+                status_code=200,
+                title="Travelers Catastrophe & Risk Newsroom",
+                summary="Travelers research on severe convective storm and wildfire underwriting trends.",
+                text=clean_insurance_text,
+            ),
+            parent_linked_url: FetchedPage(
+                url=parent_linked_url,
+                final_url=parent_linked_url,
+                status_code=200,
+                title="IBHS Hail Standard Lab",
+                summary="Independent building-science hail impact testing for homeowners insurers.",
+                text=clean_insurance_text,
+            ),
+            parent_slop_url: FetchedPage(
+                url=parent_slop_url,
+                final_url=parent_slop_url,
+                status_code=200,
+                title="Synergy Insurance Tips",
+                summary="AI slop farm.",
+                text=(
+                    "In today's fast-paced world, we delve into the realm of insurance to unlock the full potential of "
+                    "modern risk. It is a game-changer for businesses everywhere to harness the power of synergy and "
+                    "revolutionize the landscape. In conclusion, it is clear that this is a testament to the transformative."
+                ),
+            ),
+            regular_url: FetchedPage(
+                url=regular_url,
+                final_url=regular_url,
+                status_code=200,
+                title="Independent Actuarial Journal",
+                summary="Peer-reviewed actuarial loss reserving research.",
+                text=clean_insurance_text,
+            ),
+        }
+    )
+
+    spy_fiq = _SpyWebIQSyncClient(test_settings, seeded_storage)
+    llm, _ = make_test_llm(test_settings)
+    decision = make_decision_client(test_settings, always_pass=True)
+
+    run = await run_trusted_site_scout(
+        test_settings,
+        seeded_storage,
+        foundry_iq=spy_fiq,
+        llm=llm,
+        decision_client=decision,
+        crawler=crawler,
+        cert_overrides={
+            "newsroom.travelers.com": TLSCertificateInfo(
+                hostname="newsroom.travelers.com",
+                organization="The Travelers Companies, Inc.",
+                common_name="newsroom.travelers.com",
+                san_dns_names=("newsroom.travelers.com", "*.travelers.com"),
+                verified=True,
+            )
+        },
+        filing_evidence_overrides={
+            "newsroom.travelers.com": [
+                {
+                    "url": "https://www.sec.gov/edgar/browse/?CIK=0000086312",
+                    "title": "The Travelers Companies, Inc. Form 10-K",
+                    "snippet": "Official SEC EDGAR filing for The Travelers Companies, Inc.",
+                }
+            ]
+        },
+    )
+
+    assert run.status == "succeeded"
+    assert run.details["auto_approved_count"] == 3
+    assert run.details["suggestions_saved"] == 1
+    assert run.details["web_iq_synced"] is True
+    assert len(spy_fiq.sync_calls) == 1
+
+    trusted_by_domain = {s.domain: s for s in await seeded_storage.list_sites(status="trusted")}
+    suggested_by_domain = {s.domain: s for s in await seeded_storage.list_sites(status="suggested")}
+
+    # 1. .gov auto-approved & synced to Web IQ
+    assert "www.ready.gov" in trusted_by_domain
+    assert trusted_by_domain["www.ready.gov"].auto_approved is True
+    assert trusted_by_domain["www.ready.gov"].auto_approval_rule == "gov_domain"
+    assert trusted_by_domain["www.ready.gov"].in_web_iq is True
+
+    # 2. Fortune 500 SSL <-> .gov filing auto-approved & synced to Web IQ
+    assert "newsroom.travelers.com" in trusted_by_domain
+    assert trusted_by_domain["newsroom.travelers.com"].auto_approved is True
+    assert trusted_by_domain["newsroom.travelers.com"].auto_approval_rule == "fortune500_ssl_gov_filing"
+    assert trusted_by_domain["newsroom.travelers.com"].ssl_cert_org == "The Travelers Companies, Inc."
+    assert trusted_by_domain["newsroom.travelers.com"].gov_filing_reference == (
+        "https://www.sec.gov/edgar/browse/?CIK=0000086312"
+    )
+
+    # 3. Parent trust_linked_sites=True auto-approved & synced to Web IQ
+    assert "ibhs-linked.example.org" in trusted_by_domain
+    parent_child = trusted_by_domain["ibhs-linked.example.org"]
+    assert parent_child.auto_approved is True
+    assert parent_child.auto_approval_rule == "linked_from_trusted_parent"
+    assert parent_child.trusted_via_parent_site_id == "site-swissre"
+    assert parent_child.trusted_via_parent_name == "Swiss Re Institute"
+
+    # 4. Regular non-auto-approved site stays suggested for owner review
+    assert "actuarial-journal.example.org" in suggested_by_domain
+    assert suggested_by_domain["actuarial-journal.example.org"].auto_approved is False
+    assert suggested_by_domain["actuarial-journal.example.org"].in_web_iq is False
+
+    # 5. AI-slop site STILL rejected even though parent has trust_linked_sites=True!
+    assert "slop-linked.example.net" not in trusted_by_domain
+    assert "slop-linked.example.net" not in suggested_by_domain
+
+    # 6. All three auto-approved domains were passed to Web IQ sync
+    synced_allowed, _synced_blocked = spy_fiq.sync_calls[0]
+    assert "www.ready.gov" in synced_allowed
+    assert "newsroom.travelers.com" in synced_allowed
+    assert "ibhs-linked.example.org" in synced_allowed

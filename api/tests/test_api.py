@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ from app.hosted_client import HostedAgentClient, HostedAgentError
 from app.main import create_app
 from fastapi.testclient import TestClient
 from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.models import CrawlItem, SiteRecord
 from outside_in_agents.helpers.storage import LocalFileStorageRepository
 
 _AGENTS_TESTS = Path(__file__).resolve().parents[2] / "agents" / "tests"
@@ -25,6 +27,7 @@ if str(_AGENTS_TESTS) not in sys.path:
 from test_doubles import (
     make_decision_client,
     make_test_llm,
+    make_test_tts_client,
     seed_test_corpus,
 )
 
@@ -46,11 +49,13 @@ def client(tmp_path: Path) -> TestClient:
     asyncio.run(seed_test_corpus(storage))
     llm, _chat = make_test_llm(settings)
     decision = make_decision_client(settings, always_pass=True)
+    tts = make_test_tts_client(settings)
     container = AppContainer(
         settings=settings,
         storage=storage,
         llm=llm,
         decision_client=decision,
+        tts_client=tts,
     )
     app = create_app(settings=settings, container=container)
     with TestClient(app) as test_client:
@@ -602,12 +607,17 @@ def test_real_mode_startup_seeds_zero_demo_articles_and_healthy_web_iq_sites(
             "www.insurancejournal.com",
             "www.carriermanagement.com",
             "www.artemis.bm",
+            "www.fema.gov",
+            "www.sec.gov",
+            "www.reuters.com",
         }
         assert {s["domain"] for s in sites_body["trusted"]} == expected_domains
         assert all(
             s["in_web_iq"] is True
             and s["paused"] is False
             and s["consecutive_error_days"] == 0
+            and s["auto_approved"] is True
+            and s["health_status"] == "healthy"
             for s in sites_body["trusted"]
         )
         assert sites_body["suggested"] == []
@@ -616,14 +626,22 @@ def test_real_mode_startup_seeds_zero_demo_articles_and_healthy_web_iq_sites(
 
         status_res = live_client.get("/api/status")
         assert status_res.status_code == 200
-        counts = status_res.json()["counts"]
+        status_body = status_res.json()
+        counts = status_body["counts"]
         assert counts["articles"] == 0
-        assert counts["trusted_sites"] == 7
+        assert counts["trusted_sites"] == 10
         assert counts["suggested_sites"] == 0
         assert counts["excluded_sites"] == 0
         assert counts["unreachable_alerts"] == 0
         assert counts["feedback_items"] == 0
         assert counts["workflow_runs"] == 0
+        assert counts["podcasts"] == 0
+        assert counts["top_story_stock"] == 0
+        assert (
+            status_body["integrations"]["hosted_agents"]["podcast_producer"]
+            == "outside-in-podcast-producer"
+        )
+        assert status_body["schedules"]["podcast_producer"]["cron"] == "0 8 * * 0"
 
 
 def test_articles_api_returns_rich_source_ref_attribution_fields(
@@ -646,3 +664,235 @@ def test_articles_api_returns_rich_source_ref_attribution_fields(
     assert first_source["crawled_at"]
     assert first_source["excerpt"]
     assert len(first_source["excerpt"]) <= 240
+
+
+# ---------------------------------------------------------------------------
+# Weekly Podcasts API, Entra ID Listener Capture & HTTP 206 Range Streaming
+# ---------------------------------------------------------------------------
+
+
+def test_entra_listener_capture_and_podcasts_range_streaming(
+    client: TestClient,
+) -> None:
+    # 1. Before any Entra ID headers, listener defaults to "friend" and next voice is Andrew (US).
+    initial = client.get("/api/podcasts")
+    assert initial.status_code == 200
+    body = initial.json()
+    assert body["episodes"] == []
+    assert body["last_listener_name"] == "friend"
+    assert body["retention_limit"] == 4
+    assert body["next_voice"]["voice_name"] == "Andrew"
+    assert body["next_voice"]["voice_region"] == "US"
+
+    # Machine / empty principal headers must be ignored and keep "friend".
+    client.get(
+        "/api/podcasts",
+        headers={"X-MS-CLIENT-PRINCIPAL-NAME": "svc-automation-bot@example.com"},
+    )
+    assert client.get("/api/podcasts").json()["last_listener_name"] == "friend"
+
+    # 2. Authenticated ACA Entra ID principal header captures clean first name "Mike".
+    principal_obj = {
+        "auth_typ": "aad",
+        "claims": [
+            {"typ": "given_name", "val": "Mike"},
+            {"typ": "name", "val": "Mike Olivieri"},
+            {"typ": "preferred_username", "val": "mike.olivieri@example.com"},
+        ],
+    }
+    encoded_principal = base64.b64encode(
+        json.dumps(principal_obj).encode("utf-8")
+    ).decode("ascii")
+    authed_res = client.get(
+        "/api/podcasts",
+        headers={"X-MS-CLIENT-PRINCIPAL": encoded_principal},
+    )
+    assert authed_res.status_code == 200
+    assert authed_res.json()["last_listener_name"] == "Mike"
+
+    # Verify stored state/last_user.json contains ONLY display_name/first_name/updated_at (zero raw claims).
+    container: AppContainer = client.app.state.container
+    raw_user = asyncio.run(container.storage.read_artifact("state/last_user.json"))
+    assert raw_user is not None
+    assert set(raw_user.keys()) == {"display_name", "first_name", "updated_at"}
+    assert raw_user["first_name"] == "Mike"
+    assert raw_user["display_name"] == "Mike Olivieri"
+
+    # 3. Trigger weekly podcast_producer workflow via /api/workflows/podcast_producer/run.
+    run_res = client.post("/api/workflows/podcast_producer/run", json={})
+    assert run_res.status_code == 200
+    run_body = run_res.json()
+    assert run_body["workflow"] == "podcast_producer"
+    assert run_body["status"] == "succeeded"
+    episode_id = run_body["details"]["episode_id"]
+    assert episode_id
+
+    # 4. GET /api/podcasts lists the new episode, empty drained stock, and next UK voice (Sonia).
+    after = client.get("/api/podcasts").json()
+    assert len(after["episodes"]) == 1
+    ep = after["episodes"][0]
+    assert ep["id"] == episode_id
+    assert ep["listener_name"] == "Mike"
+    assert ep["voice_name"] == "Andrew"
+    assert ep["audio_url"] == f"/api/podcasts/{episode_id}/audio"
+    assert "### Opening" in ep["script_markdown"]
+    assert "### Closing" in ep["script_markdown"]
+    assert after["next_voice"]["voice_name"] == "Sonia"
+    assert after["next_voice"]["voice_region"] == "UK"
+    assert after["stock"]["entries"] == []
+    assert after["stock"]["count"] == 0
+    assert after["stock"]["drained_total"] >= 2
+
+    # 5. Full audio download (200 OK)
+    full_audio = client.get(f"/api/podcasts/{episode_id}/audio")
+    assert full_audio.status_code == 200
+    assert full_audio.headers["content-type"] == "audio/mpeg"
+    assert full_audio.headers["accept-ranges"] == "bytes"
+    assert full_audio.headers["cache-control"] == "private, max-age=300"
+    mp3_bytes = full_audio.content
+    total_len = len(mp3_bytes)
+    assert total_len == int(full_audio.headers["content-length"])
+    assert total_len == ep["audio_size_bytes"]
+
+    # 6. HTTP Range 206 Partial Content streaming (closed range, open-ended range, suffix range)
+    r1 = client.get(
+        f"/api/podcasts/{episode_id}/audio",
+        headers={"Range": "bytes=0-479"},
+    )
+    assert r1.status_code == 206
+    assert r1.headers["content-type"] == "audio/mpeg"
+    assert r1.headers["accept-ranges"] == "bytes"
+    assert r1.headers["content-range"] == f"bytes 0-479/{total_len}"
+    assert int(r1.headers["content-length"]) == 480
+    assert r1.content == mp3_bytes[0:480]
+
+    r2 = client.get(
+        f"/api/podcasts/{episode_id}/audio",
+        headers={"Range": "bytes=480-"},
+    )
+    assert r2.status_code == 206
+    assert r2.headers["content-range"] == f"bytes 480-{total_len - 1}/{total_len}"
+    assert r2.content == mp3_bytes[480:]
+
+    r3 = client.get(
+        f"/api/podcasts/{episode_id}/audio",
+        headers={"Range": "bytes=-200"},
+    )
+    assert r3.status_code == 206
+    assert r3.content == mp3_bytes[-200:]
+
+    # 7. Unsatisfiable Range returns 416; missing episode returns 404.
+    r_bad = client.get(
+        f"/api/podcasts/{episode_id}/audio",
+        headers={"Range": f"bytes={total_len + 100}-"},
+    )
+    assert r_bad.status_code == 416
+    assert r_bad.headers["content-range"] == f"bytes */{total_len}"
+    assert client.get("/api/podcasts/ep-missing/audio").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# PATCH /api/sites/{site_id}/trust-links toggle & immediate Web IQ sync
+# ---------------------------------------------------------------------------
+
+
+def test_patch_site_trust_links_promotes_suggested_and_outbound_links_and_syncs_web_iq(
+    client: TestClient,
+) -> None:
+    container: AppContainer = client.app.state.container
+
+    # Seed one suggested child discovered from site-iii and one excluded site (must stay excluded).
+    asyncio.run(
+        container.storage.save_site(
+            SiteRecord(
+                id="site-child-suggested",
+                name="Child Actuarial Lab",
+                domain="child-actuarial.example.org",
+                url="https://child-actuarial.example.org/research",
+                status="suggested",
+                in_web_iq=False,
+                goal_relevance_score=84,
+                ai_slop_risk="low",
+                plagiarism_risk="low",
+                discovered_from="Insurance Information Institute",
+                discovered_from_site_id="site-iii",
+            )
+        )
+    )
+    asyncio.run(
+        container.storage.save_site(
+            SiteRecord(
+                id="site-child-excluded",
+                name="Excluded Partner",
+                domain="excluded-partner.example.net",
+                url="https://excluded-partner.example.net/",
+                status="excluded",
+                in_web_iq=False,
+                discovered_from="Insurance Information Institute",
+                discovered_from_site_id="site-iii",
+            )
+        )
+    )
+    asyncio.run(
+        container.storage.save_crawl_item(
+            CrawlItem(
+                id="crawl-iii-links-toggle",
+                site_id="site-iii",
+                site_name="Insurance Information Institute",
+                url="https://www.iii.org/news-and-events/linked-partners",
+                title="Partner Resources",
+                published_at="2026-12-10T09:00:00Z",
+                crawled_at="2026-12-10T09:05:00Z",
+                summary="Partner resources.",
+                full_text="Partner resources.",
+                outbound_links=[
+                    "https://www.ibhs.org/hail/",
+                    "https://excluded-partner.example.net/promo",
+                    "http://127.0.0.1/private",
+                ],
+                processed_by_researcher=True,
+            )
+        )
+    )
+
+    # Turn ON trust_linked_sites for site-iii -> promotes suggested child + valid HTTPS outbound link!
+    res_on = client.patch(
+        "/api/sites/site-iii/trust-links",
+        json={"trust_linked_sites": True},
+    )
+    assert res_on.status_code == 200
+    body = res_on.json()
+    assert body["site"]["id"] == "site-iii"
+    assert body["site"]["trust_linked_sites"] is True
+    assert body["web_iq_synced"] is True
+    assert body["message"]
+
+    promoted_domains = {c["domain"] for c in body["auto_trusted_children"]}
+    assert "child-actuarial.example.org" in promoted_domains
+    assert "ibhs.org" in promoted_domains
+    assert "excluded-partner.example.net" not in promoted_domains
+    for child in body["auto_trusted_children"]:
+        assert child["status"] == "trusted"
+        assert child["in_web_iq"] is True
+        assert child["auto_approved"] is True
+        assert child["auto_approval_rule"] == "linked_from_trusted_parent"
+        assert child["trusted_via_parent_site_id"] == "site-iii"
+        assert child["trusted_via_parent_name"] == "Insurance Information Institute"
+
+    # Turn OFF trust_linked_sites persists cleanly
+    res_off = client.patch(
+        "/api/sites/site-iii/trust-links",
+        json={"trust_linked_sites": False},
+    )
+    assert res_off.status_code == 200
+    assert res_off.json()["site"]["trust_linked_sites"] is False
+    assert res_off.json()["auto_trusted_children"] == []
+
+    # Missing site returns 404
+    assert (
+        client.patch(
+            "/api/sites/site-nonexistent/trust-links",
+            json={"trust_linked_sites": True},
+        ).status_code
+        == 404
+    )

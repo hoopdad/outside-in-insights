@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_iq import FoundryIQClient
 from outside_in_agents.helpers.models import CrawlItem, GoalConfig, SiteRecord
+from outside_in_agents.helpers.site_trust import TLSCertificateInfo, evaluate_site_auto_approval
 from outside_in_agents.helpers.storage import StorageRepository
 from outside_in_agents.helpers.web_crawler import UnsafeUrlError, WebCrawler, validate_public_url
 from outside_in_agents.helpers.web_iq_tools import WebIQToolSet
@@ -168,6 +169,7 @@ def record_site_failure(
             "last_attempted_at": now_iso,
             "last_error": error_message[:500],
             "paused": should_pause,
+            "health_status": "paused" if should_pause else "degraded",
             "notes": notes,
         }
     )
@@ -185,6 +187,7 @@ def record_site_success(site: SiteRecord, *, new_urls: list[str], now_iso: str) 
             "first_failed_at": None,
             "last_error": None,
             "paused": False,
+            "health_status": "healthy",
         }
     )
 
@@ -403,14 +406,18 @@ async def collect_and_inspect_candidates(
     *,
     storage: StorageRepository,
     web_tools: WebIQToolSet,
+    settings: Settings | None = None,
+    cert_overrides: dict[str, TLSCertificateInfo] | None = None,
+    filing_evidence_overrides: dict[str, list[dict[str, Any]]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
-    """Collect unknown outbound public domains from crawled storage and run anti-slop/plagiarism vetting."""
+    """Collect unknown outbound public domains from crawled storage, vet quality, and check auto-approval."""
     existing_sites = await storage.list_sites()
+    sites_by_id = {s.id: s for s in existing_sites}
     known_domains = {normalize_domain(s.domain) for s in existing_sites}
     known_domains |= {normalize_domain(s.domain).removeprefix("www.") for s in existing_sites}
     crawl_items = await storage.list_crawl_items()
 
-    candidates_by_domain: dict[str, tuple[str, str]] = {}
+    candidates_by_domain: dict[str, tuple[str, str, str]] = {}
     for item in crawl_items:
         for link in item.outbound_links:
             try:
@@ -422,13 +429,21 @@ async def collect_and_inspect_candidates(
             if not domain or domain in known_domains or bare in known_domains:
                 continue
             if domain not in candidates_by_domain:
-                candidates_by_domain[domain] = (safe_url, item.site_name)
+                candidates_by_domain[domain] = (safe_url, item.site_id, item.site_name)
 
-    inspect_tool = web_tools.extras[0]
+    inspect_tool = next(
+        (t for t in web_tools.extras if getattr(t, "name", "") == "inspect_candidate_site"),
+        web_tools.extras[0],
+    )
     inspected_candidates: list[dict[str, Any]] = []
     rejected_candidates: list[dict[str, Any]] = []
 
-    for domain, (candidate_url, discovered_from) in candidates_by_domain.items():
+    for domain, (candidate_url, parent_site_id, discovered_from) in candidates_by_domain.items():
+        parent_site = sites_by_id.get(parent_site_id)
+        parent_trusts_links = bool(
+            parent_site is not None and parent_site.status == "trusted" and parent_site.trust_linked_sites
+        )
+
         raw = await inspect_tool(url=candidate_url)
         report = json.loads(raw) if isinstance(raw, str) else raw
         if not report.get("ok"):
@@ -444,7 +459,7 @@ async def collect_and_inspect_candidates(
         ai_slop_risk = report["ai_slop_risk"]
         plagiarism_risk = report["plagiarism_risk"]
         goal_score = int(report["goal_relevance_score"])
-        if ai_slop_risk == "high" or plagiarism_risk == "high" or goal_score < 55:
+        if ai_slop_risk == "high" or plagiarism_risk == "high":
             rejected_candidates.append(
                 {
                     "domain": domain,
@@ -460,6 +475,38 @@ async def collect_and_inspect_candidates(
             )
             continue
 
+        cert_override = (cert_overrides or {}).get(domain) or (cert_overrides or {}).get(
+            domain.removeprefix("www.")
+        )
+        filing_override = (filing_evidence_overrides or {}).get(domain) or (
+            filing_evidence_overrides or {}
+        ).get(domain.removeprefix("www."))
+        trust_check = await evaluate_site_auto_approval(
+            candidate_url,
+            parent_site=parent_site,
+            settings=settings,
+            web_tools=web_tools,
+            cert_info=cert_override,
+            filing_evidence=filing_override,
+        )
+
+        if not trust_check.eligible and goal_score < 55:
+            rejected_candidates.append(
+                {
+                    "domain": domain,
+                    "url": candidate_url,
+                    "goal_relevance_score": goal_score,
+                    "ai_slop_risk": ai_slop_risk,
+                    "plagiarism_risk": plagiarism_risk,
+                    "reason": (
+                        f"Rejected candidate (relevance={goal_score}, ai_slop={ai_slop_risk}, "
+                        f"plagiarism={plagiarism_risk}): {report.get('rationale', '')}"
+                    ),
+                }
+            )
+            continue
+
+        effective_score = max(goal_score, 80) if trust_check.eligible else goal_score
         inspected_candidates.append(
             {
                 "id": site_id_for_domain(domain),
@@ -468,11 +515,26 @@ async def collect_and_inspect_candidates(
                 "name": str(report.get("title") or domain)[:140],
                 "description": str(report.get("summary") or report.get("rationale") or "")[:400],
                 "excerpt": str(report.get("excerpt") or "")[:2000],
-                "goal_relevance_score": goal_score,
+                "goal_relevance_score": effective_score,
                 "ai_slop_risk": ai_slop_risk,
                 "plagiarism_risk": plagiarism_risk,
                 "discovered_from": discovered_from,
-                "notes": str(report.get("rationale") or "")[:500],
+                "discovered_from_site_id": parent_site_id,
+                "parent_site_id": parent_site_id,
+                "parent_site_name": parent_site.name if parent_site is not None else discovered_from,
+                "parent_trusts_links": parent_trusts_links,
+                "auto_approved": trust_check.eligible,
+                "auto_approval_rule": trust_check.rule,
+                "auto_approval_reason": trust_check.reason if trust_check.eligible else None,
+                "ssl_cert_org": trust_check.ssl_cert_org,
+                "gov_filing_reference": trust_check.gov_filing_reference,
+                "trusted_via_parent_site_id": trust_check.trusted_via_parent_site_id,
+                "trusted_via_parent_name": trust_check.trusted_via_parent_name,
+                "notes": (
+                    f"{trust_check.reason} {report.get('rationale', '')}".strip()[:500]
+                    if trust_check.eligible
+                    else str(report.get("rationale") or "")[:500]
+                ),
             }
         )
 
@@ -485,7 +547,7 @@ def enforce_site_guardrails(
     inspected_candidates: list[dict[str, Any]],
     rejected_candidates: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Ensure LLM suggestions stay strictly grounded in vetted candidates and never downgrade high risks."""
+    """Ensure LLM suggestions stay strictly grounded in vetted candidates and honor auto-approval rules."""
     allowed_by_domain = {c["domain"]: c for c in inspected_candidates}
     raw_suggestions = draft.get("suggestions") if isinstance(draft.get("suggestions"), list) else []
     sanitized: list[dict[str, Any]] = []
@@ -507,11 +569,12 @@ def enforce_site_guardrails(
         if baseline["plagiarism_risk"] == "high" or plag_final == "high":
             continue
 
+        is_auto_approved = bool(baseline.get("auto_approved"))
         score = entry.get("goal_relevance_score")
         score_final = (
             max(0, min(100, int(score))) if isinstance(score, int) else baseline["goal_relevance_score"]
         )
-        if score_final < 55:
+        if not is_auto_approved and score_final < 55:
             continue
 
         site = SiteRecord(
@@ -519,24 +582,35 @@ def enforce_site_guardrails(
             name=str(entry.get("name") or baseline["name"])[:140],
             domain=domain,
             url=baseline["url"],
-            status="suggested",
-            in_web_iq=False,
+            status="trusted" if is_auto_approved else "suggested",
+            in_web_iq=is_auto_approved,
+            health_status="healthy",
             description=str(entry.get("description") or baseline["description"])[:400],
             goal_relevance_score=score_final,
             ai_slop_risk=ai_slop_final,
             plagiarism_risk=plag_final,
             discovered_from=baseline["discovered_from"],
+            discovered_from_site_id=baseline.get("discovered_from_site_id"),
+            auto_approved=is_auto_approved,
+            auto_approval_rule=baseline.get("auto_approval_rule") if is_auto_approved else None,
+            auto_approval_reason=baseline.get("auto_approval_reason") if is_auto_approved else None,
+            ssl_cert_org=baseline.get("ssl_cert_org"),
+            gov_filing_reference=baseline.get("gov_filing_reference"),
+            trusted_via_parent_site_id=baseline.get("trusted_via_parent_site_id"),
+            trusted_via_parent_name=baseline.get("trusted_via_parent_name"),
             notes=str(entry.get("notes") or baseline["notes"])[:500],
         )
         sanitized.append(site.model_dump(mode="json"))
         seen_domains.add(domain)
 
+    auto_count = sum(1 for item in sanitized if item.get("auto_approved"))
+    suggested_count = len(sanitized) - auto_count
     summary = str(draft.get("summary") or "").strip()
     if not summary:
         summary = (
             f"Trusted Source Scout evaluated {len(inspected_candidates) + len(rejected_candidates)} "
-            f"discovered public domain(s): surfaced {len(sanitized)} candidate(s) and rejected "
-            f"{len(rejected_candidates)} domain(s)."
+            f"discovered public domain(s): auto-approved {auto_count}, surfaced {suggested_count} "
+            f"for review, and rejected {len(rejected_candidates)} domain(s)."
         )
     return {
         "summary": summary,

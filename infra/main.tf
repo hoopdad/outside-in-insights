@@ -2,6 +2,7 @@ locals {
   foundry_openai_endpoint   = "https://${var.foundry_account_name}.openai.azure.com"
   foundry_services_endpoint = "https://${var.foundry_account_name}.services.ai.azure.com"
   foundry_project_endpoint  = "${local.foundry_services_endpoint}/api/projects/${var.foundry_project_name}"
+  foundry_speech_endpoint   = "https://${var.foundry_account_name}.cognitiveservices.azure.com"
   search_endpoint           = "https://${var.search_service_name}.search.windows.net"
   storage_blob_endpoint     = trimsuffix(data.azurerm_storage_account.shared.primary_blob_endpoint, "/")
 
@@ -142,7 +143,7 @@ resource "azurerm_role_assignment" "storage_blob_operator" {
 }
 
 # ---------------------------------------------------------------------------
-# Foundry Account RBAC (OpenAI User, Cognitive Services User, Decision-1.1)
+# Foundry Account RBAC (OpenAI User, Cognitive Services User, Speech User, Decision-1.1)
 # ---------------------------------------------------------------------------
 
 resource "azurerm_role_assignment" "foundry_openai_user_workload" {
@@ -156,6 +157,14 @@ resource "azurerm_role_assignment" "foundry_openai_user_workload" {
 resource "azurerm_role_assignment" "foundry_cognitive_user_workload" {
   scope                            = data.azapi_resource.foundry_account.id
   role_definition_name             = "Cognitive Services User"
+  principal_id                     = azurerm_user_assigned_identity.workload.principal_id
+  principal_type                   = "ServicePrincipal"
+  skip_service_principal_aad_check = true
+}
+
+resource "azurerm_role_assignment" "foundry_speech_user_workload" {
+  scope                            = data.azapi_resource.foundry_account.id
+  role_definition_name             = "Cognitive Services Speech User"
   principal_id                     = azurerm_user_assigned_identity.workload.principal_id
   principal_type                   = "ServicePrincipal"
   skip_service_principal_aad_check = true
@@ -185,6 +194,14 @@ resource "azurerm_role_assignment" "foundry_cognitive_user_project" {
   skip_service_principal_aad_check = true
 }
 
+resource "azurerm_role_assignment" "foundry_speech_user_project" {
+  scope                            = data.azapi_resource.foundry_account.id
+  role_definition_name             = "Cognitive Services Speech User"
+  principal_id                     = azapi_resource.foundry_project.identity[0].principal_id
+  principal_type                   = "ServicePrincipal"
+  skip_service_principal_aad_check = true
+}
+
 resource "azurerm_role_assignment" "foundry_decision_invoke_project" {
   scope                            = data.azapi_resource.foundry_account.id
   role_definition_id               = azurerm_role_definition.decision_model_invoke.role_definition_resource_id
@@ -208,6 +225,16 @@ resource "azurerm_role_assignment" "foundry_cognitive_user_hosted_agents" {
 
   scope                            = data.azapi_resource.foundry_account.id
   role_definition_name             = "Cognitive Services User"
+  principal_id                     = each.value
+  principal_type                   = "ServicePrincipal"
+  skip_service_principal_aad_check = true
+}
+
+resource "azurerm_role_assignment" "foundry_speech_user_hosted_agents" {
+  for_each = var.hosted_agent_identities
+
+  scope                            = data.azapi_resource.foundry_account.id
+  role_definition_name             = "Cognitive Services Speech User"
   principal_id                     = each.value
   principal_type                   = "ServicePrincipal"
   skip_service_principal_aad_check = true

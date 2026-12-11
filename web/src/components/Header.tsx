@@ -1,12 +1,13 @@
-import { Globe, Newspaper, Settings2 } from "lucide-react";
+import { Globe, Headphones, Newspaper, Settings2 } from "lucide-react";
 import type { A11yPreferences } from "../types/api";
 import { A11yControls } from "./A11yControls";
 
-export type PrimaryView = "news" | "sites";
+export type PrimaryView = "news" | "podcast" | "sites";
 
 interface HeaderProps {
   activeView: PrimaryView;
   onSelectView: (view: PrimaryView) => void;
+  podcastsCount?: number;
   suggestedSitesCount: number;
   unreachableCount: number;
   agentModeLabel?: string;
@@ -18,6 +19,7 @@ interface HeaderProps {
 export function Header({
   activeView,
   onSelectView,
+  podcastsCount = 0,
   suggestedSitesCount,
   unreachableCount,
   agentModeLabel,
@@ -65,6 +67,25 @@ export function Header({
                 title={`${unreachableCount} unreachable site alert${unreachableCount === 1 ? "" : "s"}`}
               >
                 {unreachableCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="nav-tab"
+            aria-current={activeView === "podcast" ? "page" : undefined}
+            onClick={() => onSelectView("podcast")}
+          >
+            <Headphones size={15} aria-hidden="true" />
+            <span>Weekly Podcast</span>
+            {podcastsCount > 0 && (
+              <span
+                className="nav-count-pill"
+                aria-label={`${podcastsCount} podcast ${podcastsCount === 1 ? "episode" : "episodes"}`}
+                title={`${podcastsCount} podcast ${podcastsCount === 1 ? "episode" : "episodes"}`}
+              >
+                {podcastsCount}
               </span>
             )}
           </button>

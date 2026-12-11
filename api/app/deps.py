@@ -12,6 +12,7 @@ from outside_in_agents.feedback_provider import run_feedback_provider
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_iq import FoundryIQClient
 from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
+from outside_in_agents.helpers.foundry_tts import FoundryTTSClient
 from outside_in_agents.helpers.models import (
     FeedbackRecord,
     FeedbackRequest,
@@ -25,6 +26,7 @@ from outside_in_agents.helpers.storage import (
 )
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
 from outside_in_agents.news_scout_workflow import run_news_scout
+from outside_in_agents.podcast_producer import run_podcast_producer
 from outside_in_agents.research_author import run_research_author
 from outside_in_agents.trusted_site_scout_workflow import run_trusted_site_scout
 
@@ -37,6 +39,7 @@ CANONICAL_WORKFLOWS: tuple[str, ...] = (
     "trusted_site_scout",
     "research_author",
     "feedback_provider",
+    "podcast_producer",
 )
 
 
@@ -95,6 +98,7 @@ class WorkflowDispatcher:
         *,
         llm: FoundryLLMClient | None = None,
         decision_client: SystemOneDecisionClient | None = None,
+        tts_client: FoundryTTSClient | None = None,
     ) -> None:
         self._settings = settings
         self._storage = storage
@@ -102,6 +106,7 @@ class WorkflowDispatcher:
         self._hosted_client = hosted_client
         self._llm = llm
         self._decision_client = decision_client
+        self._tts_client = tts_client
 
     def _resolve_hosted_agent_name(self, workflow_name: str) -> str:
         helper = getattr(self._settings, "hosted_agent_name", None)
@@ -112,6 +117,7 @@ class WorkflowDispatcher:
             "trusted_site_scout": self._settings.hosted_trusted_site_scout,
             "research_author": self._settings.hosted_research_author,
             "feedback_provider": self._settings.hosted_feedback_provider,
+            "podcast_producer": self._settings.hosted_podcast_producer_name,
         }
         return mapping[workflow_name]
 
@@ -187,6 +193,14 @@ class WorkflowDispatcher:
                 foundry_iq=self._foundry_iq,
                 llm=self._llm,
                 decision_client=self._decision_client,
+            )
+        if workflow_name == "podcast_producer":
+            return await run_podcast_producer(
+                self._settings,
+                self._storage,
+                llm=self._llm,
+                decision_client=self._decision_client,
+                tts_client=self._tts_client,
             )
         return await run_research_author(
             self._settings,
@@ -346,6 +360,7 @@ class AppContainer:
         hosted_client: HostedAgentClient | None = None,
         llm: FoundryLLMClient | None = None,
         decision_client: SystemOneDecisionClient | None = None,
+        tts_client: FoundryTTSClient | None = None,
     ) -> None:
         if settings is None:
             try:
@@ -368,8 +383,11 @@ class AppContainer:
         self.hosted_client = hosted_client or HostedAgentClient(self.settings)
         self._owns_llm = llm is None
         self._owns_decision = decision_client is None
+        self._owns_tts = tts_client is None
         self.llm = llm
         self.decision_client = decision_client
+        self.tts_client = tts_client
+        self._last_captured_user: tuple[str, str] | None = None
         self.dispatcher = WorkflowDispatcher(
             self.settings,
             self.storage,
@@ -377,6 +395,7 @@ class AppContainer:
             self.hosted_client,
             llm=self.llm,
             decision_client=self.decision_client,
+            tts_client=self.tts_client,
         )
         self.last_web_iq_sync: dict[str, Any] = {
             "synced": False,
@@ -413,6 +432,8 @@ class AppContainer:
             await self.llm.close()
         if not self._owns_decision and self.decision_client is not None:
             await self.decision_client.close()
+        if not self._owns_tts and self.tts_client is not None:
+            await self.tts_client.close()
         close_iq = getattr(self.foundry_iq, "close", None)
         if callable(close_iq):
             await close_iq()

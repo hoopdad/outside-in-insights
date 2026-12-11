@@ -216,3 +216,55 @@ def build_feedback_storage_tools(storage: StorageRepository) -> StorageToolSet:
         write_storage_artifact=write_artifact,
         extras=(read_all_agent_addendums,),
     )
+
+
+def build_podcast_producer_storage_tools(storage: StorageRepository) -> StorageToolSet:
+    """Build strictly offline storage tools for `PodcastProducerAgent`."""
+    read_goals, read_addendums, read_artifact, write_artifact = _make_base_tools(storage)
+
+    @tool(
+        name="read_top_story_stock",
+        description="Read the durable Top-Story Stock & Flow queue (bounded at 7 recent Top Stories).",
+    )
+    async def read_top_story_stock() -> str:
+        stock = await storage.get_top_story_stock()
+        return _to_json(stock.model_dump(mode="json"))
+
+    @tool(
+        name="read_research_article",
+        description="Read a full grounded ResearchArticle from durable storage by article_id.",
+    )
+    async def read_research_article(article_id: str) -> str:
+        article = await storage.get_article(article_id)
+        return _to_json(article.model_dump(mode="json") if article is not None else None)
+
+    @tool(
+        name="read_last_listener_profile",
+        description="Read the last authenticated listener's first name (or 'friend' when no user has logged in).",
+    )
+    async def read_last_listener_profile() -> str:
+        profile = await storage.get_last_user()
+        if profile is None or not profile.first_name.strip():
+            return _to_json({"display_name": "friend", "first_name": "friend"})
+        return _to_json(profile.model_dump(mode="json"))
+
+    @tool(
+        name="read_voice_rotation_state",
+        description="Read the durable US -> UK -> AUS voice host rotation index and recent greetings.",
+    )
+    async def read_voice_rotation_state() -> str:
+        state = await storage.get_voice_rotation()
+        return _to_json(state.model_dump(mode="json"))
+
+    return StorageToolSet(
+        read_goals=read_goals,
+        read_agent_addendums=read_addendums,
+        read_storage_artifact=read_artifact,
+        write_storage_artifact=write_artifact,
+        extras=(
+            read_top_story_stock,
+            read_research_article,
+            read_last_listener_profile,
+            read_voice_rotation_state,
+        ),
+    )

@@ -7,6 +7,7 @@ import {
 import { Header, type PrimaryView } from "./components/Header";
 import { TodaysNewsPage } from "./pages/TodaysNewsPage";
 import { TrustedSitesPage } from "./pages/TrustedSitesPage";
+import { WeeklyPodcastPage } from "./pages/WeeklyPodcastPage";
 import type {
   A11yPreferences,
   HeadlineFontMode,
@@ -66,6 +67,7 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerInitialTab, setDrawerInitialTab] = useState<DrawerTab>("goals");
   const [preferences, setPreferences] = useState<A11yPreferences>(readInitialPreferences);
+  const [podcastsCount, setPodcastsCount] = useState(0);
   const [suggestedSitesCount, setSuggestedSitesCount] = useState(0);
   const [unreachableCount, setUnreachableCount] = useState(0);
   const [agentModeLabel, setAgentModeLabel] = useState<string | undefined>(undefined);
@@ -87,6 +89,7 @@ export function App() {
   const loadSummaryCounts = useCallback(async () => {
     try {
       const status = await apiClient.getStatus();
+      setPodcastsCount(status.counts.podcasts ?? 0);
       setSuggestedSitesCount(status.counts.suggested_sites);
       setUnreachableCount(status.counts.unreachable_alerts);
       setAgentModeLabel(
@@ -123,6 +126,7 @@ export function App() {
       <Header
         activeView={activeView}
         onSelectView={setActiveView}
+        podcastsCount={podcastsCount}
         suggestedSitesCount={suggestedSitesCount}
         unreachableCount={unreachableCount}
         agentModeLabel={agentModeLabel}
@@ -136,7 +140,7 @@ export function App() {
 
       <main id="main-content" className="main-content" tabIndex={-1}>
         <div className="container">
-          {activeView === "news" ? (
+          {activeView === "news" && (
             <TodaysNewsPage
               refreshToken={refreshToken}
               onUnreachableCountChange={setUnreachableCount}
@@ -146,7 +150,15 @@ export function App() {
                 setDrawerOpen(true);
               }}
             />
-          ) : (
+          )}
+          {activeView === "podcast" && (
+            <WeeklyPodcastPage
+              refreshToken={refreshToken}
+              onEpisodesCountChange={setPodcastsCount}
+              onDataMutated={triggerRefresh}
+            />
+          )}
+          {activeView === "sites" && (
             <TrustedSitesPage
               refreshToken={refreshToken}
               onCountsChange={handleSiteCountsChange}

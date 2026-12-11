@@ -13,6 +13,7 @@ from agent_framework import FunctionTool, tool
 
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_iq import FoundryIQClient
+from outside_in_agents.helpers.site_trust import evaluate_site_auto_approval
 from outside_in_agents.helpers.storage import StorageRepository
 from outside_in_agents.helpers.web_crawler import (
     UnsafeUrlError,
@@ -156,4 +157,40 @@ def build_trusted_site_scout_web_tools(
             ensure_ascii=False,
         )
 
-    return WebIQToolSet(search_web_iq=search_web_iq, extras=(inspect_candidate_site,))
+    web_tool_holder: dict[str, WebIQToolSet] = {}
+
+    @tool(
+        name="verify_site_auto_approval",
+        description=(
+            "Check whether a candidate public site qualifies for automatic Trusted Site approval "
+            "via .gov domain verification, Fortune 500 TLS-cert vs .gov corporate filing match, "
+            "or a trusted parent site's trust_linked_sites setting."
+        ),
+    )
+    async def verify_site_auto_approval(url: str, parent_site_id: str = "") -> str:
+        parent = await storage.get_site(parent_site_id) if parent_site_id.strip() else None
+        check = await evaluate_site_auto_approval(
+            url,
+            parent_site=parent,
+            settings=settings,
+            web_tools=web_tool_holder.get("set"),
+        )
+        return json.dumps(
+            {
+                "eligible": check.eligible,
+                "rule": check.rule,
+                "reason": check.reason,
+                "ssl_cert_org": check.ssl_cert_org,
+                "gov_filing_reference": check.gov_filing_reference,
+                "trusted_via_parent_site_id": check.trusted_via_parent_site_id,
+                "trusted_via_parent_name": check.trusted_via_parent_name,
+            },
+            ensure_ascii=False,
+        )
+
+    tool_set = WebIQToolSet(
+        search_web_iq=search_web_iq,
+        extras=(inspect_candidate_site, verify_site_auto_approval),
+    )
+    web_tool_holder["set"] = tool_set
+    return tool_set

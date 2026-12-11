@@ -24,6 +24,7 @@ from outside_in_agents.helpers.crawl_support import collect_and_inspect_candidat
 from outside_in_agents.helpers.foundry_iq import FoundryIQClient
 from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
 from outside_in_agents.helpers.models import SiteRecord, WorkflowRun, utc_now_iso
+from outside_in_agents.helpers.site_trust import TLSCertificateInfo
 from outside_in_agents.helpers.storage import StorageRepository
 from outside_in_agents.helpers.storage_tools import build_trusted_site_scout_storage_tools
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
@@ -91,6 +92,8 @@ async def run_trusted_site_scout(
     llm: FoundryLLMClient | None = None,
     decision_client: SystemOneDecisionClient | None = None,
     crawler: WebCrawler | None = None,
+    cert_overrides: dict[str, TLSCertificateInfo] | None = None,
+    filing_evidence_overrides: dict[str, list[dict[str, Any]]] | None = None,
 ) -> WorkflowRun:
     """Discover and vet new public candidate websites via MAF `TrustedSiteScoutAgent -> EvalAgent`."""
     started_at = utc_now_iso()
@@ -105,7 +108,7 @@ async def run_trusted_site_scout(
     web_crawler = crawler or (WebCrawler() if settings.allow_direct_internet else None)
 
     try:
-        # STAGE 1: Inspect candidate outbound domains via Web IQ / vetting tools and stage dossier on disk.
+        # STAGE 1: Inspect candidate outbound domains via Web IQ / vetting + auto-approval checks.
         workflow, agent, _evaluator = build_trusted_site_scout_workflow(
             llm=llm_client,
             decision_client=decision,
@@ -117,6 +120,9 @@ async def run_trusted_site_scout(
         inspected, rejected, total_candidates = await collect_and_inspect_candidates(
             storage=storage,
             web_tools=agent.web_tools,
+            settings=settings,
+            cert_overrides=cert_overrides,
+            filing_evidence_overrides=filing_evidence_overrides,
         )
         input_path = await storage.write_artifact(
             f"contexts/trusted_site_scout/{run_id}/input.json",
@@ -139,14 +145,33 @@ async def run_trusted_site_scout(
             )
         outcome: EvalOutcomeRef = outputs[-1]
 
-        # STAGE 3: Read approved suggestions from durable storage and persist to sites registry.
+        # STAGE 3: Read approved sites from durable storage, persist, and immediately sync Web IQ
+        # whenever any site qualified for automatic trusted promotion.
         approved_draft: dict[str, Any] = await storage.read_artifact(outcome.draft_path) or {}
         saved_count = 0
+        auto_approved_sites: list[SiteRecord] = []
+        suggested_sites: list[SiteRecord] = []
+        web_iq_synced = False
+        web_iq_sync_detail: dict[str, Any] | None = None
+
         if outcome.passed:
             for raw_site in approved_draft.get("suggestions") or []:
                 site_obj = SiteRecord.model_validate(raw_site)
                 await storage.save_site(site_obj)
                 saved_count += 1
+                if site_obj.status == "trusted" and site_obj.auto_approved:
+                    auto_approved_sites.append(site_obj)
+                else:
+                    suggested_sites.append(site_obj)
+
+            if auto_approved_sites:
+                all_sites = await storage.list_sites()
+                allowed_domains = sorted({s.domain.lower() for s in all_sites if s.status == "trusted"})
+                blocked_domains = sorted({s.domain.lower() for s in all_sites if s.status == "excluded"})
+                web_iq_sync_detail = await fiq.sync_web_iq_domains(allowed_domains, blocked_domains)
+                web_iq_synced = bool(
+                    web_iq_sync_detail.get("synced", True) if isinstance(web_iq_sync_detail, dict) else True
+                )
 
         # STAGE 4: Persist durable WorkflowRun audit receipt.
         run = WorkflowRun(
@@ -158,12 +183,21 @@ async def run_trusted_site_scout(
             revisions=outcome.evaluation.revisions,
             evaluation=outcome.evaluation,
             summary=str(
-                approved_draft.get("summary") or f"Trusted Source Scout suggested {saved_count} new site(s)."
+                approved_draft.get("summary")
+                or (
+                    f"Trusted Source Scout auto-approved {len(auto_approved_sites)} site(s) and "
+                    f"suggested {len(suggested_sites)} new site(s)."
+                )
             ),
             artifacts_created=saved_count,
             details={
                 "candidates_evaluated": total_candidates,
-                "suggestions_saved": saved_count,
+                "suggestions_saved": len(suggested_sites),
+                "auto_approved_count": len(auto_approved_sites),
+                "auto_approved_domains": [s.domain for s in auto_approved_sites],
+                "auto_approved_rules": {s.domain: s.auto_approval_rule for s in auto_approved_sites},
+                "web_iq_synced": web_iq_synced,
+                "web_iq_sync_detail": web_iq_sync_detail,
                 "rejected_candidates": rejected,
                 "input_path": input_path,
                 "draft_path": outcome.draft_path,

@@ -28,6 +28,11 @@ output "foundry_project_endpoint" {
   value       = local.foundry_project_endpoint
 }
 
+output "foundry_speech_endpoint" {
+  description = "Data-plane endpoint of the shared Microsoft Foundry account used for Speech TTS over Private Link."
+  value       = local.foundry_speech_endpoint
+}
+
 output "foundry_project_principal_id" {
   description = "System-assigned managed identity principal ID of the Foundry project."
   value       = azapi_resource.foundry_project.identity[0].principal_id

@@ -133,3 +133,34 @@ services:
       OUTSIDE_IN_DECISION_DEPLOYMENT: ${OUTSIDE_IN_DECISION_DEPLOYMENT:-Decision-1.1}
       OUTSIDE_IN_STORAGE_ACCOUNT_URL: ${OUTSIDE_IN_STORAGE_ACCOUNT_URL}
       OUTSIDE_IN_STORAGE_CONTAINER: ${OUTSIDE_IN_STORAGE_CONTAINER:-outside-in-insights}
+
+  outside-in-podcast-producer:
+    host: azure.ai.agent
+    project: ./dist/podcast_producer
+    kind: hosted
+    name: outside-in-podcast-producer
+    uses: [existing-foundry]
+    codeConfiguration:
+      runtime: python_3_14
+      entryPoint: main.py
+      dependencyResolution: remote_build
+    protocols:
+      - protocol: invocations
+        version: 2.0.0
+    container:
+      resources: { cpu: "0.5", memory: "1Gi" }
+    env:
+      OUTSIDE_IN_WORKFLOW: podcast_producer
+      OUTSIDE_IN_STORAGE_MODE: azure_blob
+      OUTSIDE_IN_AUTH_MODE: managed-identity
+      OUTSIDE_IN_ALLOW_DIRECT_INTERNET: "false"
+      OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT: ${FOUNDRY_PROJECT_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_SPEECH_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_SPEECH_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_RESOURCE_ID: ${OUTSIDE_IN_FOUNDRY_RESOURCE_ID}
+      OUTSIDE_IN_PODCAST_TTS_FORMAT: ${OUTSIDE_IN_PODCAST_TTS_FORMAT:-audio-24khz-160kbitrate-mono-mp3}
+      OUTSIDE_IN_GPT_DEPLOYMENT: ${OUTSIDE_IN_GPT_DEPLOYMENT:-gpt-6.2-sol}
+      OUTSIDE_IN_DECISION_DEPLOYMENT: ${OUTSIDE_IN_DECISION_DEPLOYMENT:-Decision-1.1}
+      OUTSIDE_IN_STORAGE_ACCOUNT_URL: ${OUTSIDE_IN_STORAGE_ACCOUNT_URL}
+      OUTSIDE_IN_STORAGE_CONTAINER: ${OUTSIDE_IN_STORAGE_CONTAINER:-outside-in-insights}

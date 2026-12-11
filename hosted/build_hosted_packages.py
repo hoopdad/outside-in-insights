@@ -25,6 +25,7 @@ WORKFLOWS: tuple[str, ...] = (
     "trusted_site_scout",
     "research_author",
     "feedback_provider",
+    "podcast_producer",
 )
 
 HOSTED_REQUIREMENTS: tuple[str, ...] = (
@@ -163,6 +164,7 @@ def check_packages(
             "outside-in-trusted-site-scout",
             "outside-in-research-author",
             "outside-in-feedback-provider",
+            "outside-in-podcast-producer",
         ):
             if required_token not in template_text:
                 errors.append(
