@@ -33,7 +33,9 @@
 param(
     [string]$TfVarsFile = (Join-Path $PSScriptRoot '..\infra\terraform.tfvars'),
     [string]$AzureConfigDir = '',
-    [ValidateSet('LocalDocker', 'AcrBuild', 'Skip')][string]$ImageBuildMode = 'LocalDocker',
+    [string]$PrivateRegistryConfigFile = (Join-Path $PSScriptRoot '..\.local-data\deploy.private.json'),
+    [ValidateSet('LocalDocker', 'PrivateVm', 'AcrBuild', 'Skip')][string]$ImageBuildMode = 'LocalDocker',
+    [ValidateRange(1, 600)][int]$DockerStartupTimeoutSeconds = 180,
     [string]$PipIndexUrl = '',
     [string]$NpmRegistry = '',
     [string]$SocksProxy = '',
@@ -54,6 +56,15 @@ $WebDir = Join-Path $RepoRoot 'web'
 $ReleasesDir = Join-Path $RepoRoot '.local-data\releases'
 $DeployLabScript = Join-Path $PSScriptRoot 'Deploy-OutsideInLab.ps1'
 $LocalCIScript = Join-Path $PSScriptRoot 'Invoke-LocalCI.ps1'
+$PrivateTransportScript = Join-Path $PSScriptRoot 'Invoke-OutsideInPrivateTransport.ps1'
+$usePrivateTransport = Test-Path -LiteralPath $PrivateRegistryConfigFile -PathType Leaf
+if ($usePrivateTransport) {
+    $privateConfig = Get-Content -LiteralPath $PrivateRegistryConfigFile -Raw | ConvertFrom-Json
+    if (-not $AzureConfigDir) { $AzureConfigDir = $privateConfig.AzureConfigDir }
+    if (-not $PSBoundParameters.ContainsKey('ImageBuildMode') -and $privateConfig.PSObject.Properties['ImageBuildMode']) {
+        $ImageBuildMode = $privateConfig.ImageBuildMode
+    }
+}
 
 function Write-Step {
     param([Parameter(Mandatory)][string]$Message)
@@ -161,6 +172,84 @@ function Assert-ToolAvailable {
     return $cmd.Source
 }
 
+function Assert-DockerReady {
+    param(
+        [Parameter(Mandatory)][string]$DockerExe,
+        [Parameter(Mandatory)][int]$TimeoutSeconds,
+        [switch]$Preview
+    )
+    $osType = & $DockerExe info --format '{{.OSType}}' 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        $context = & $DockerExe context show 2>$null
+        if ($LASTEXITCODE -ne 0 -or $context -ne 'desktop-linux' -or $env:DOCKER_HOST) {
+            throw "Docker engine is unavailable (context='$context'). Start the selected engine and verify 'docker info'. No build mode or Docker context was changed."
+        }
+        if ($Preview) {
+            Write-Host "[DryRun] Docker Linux engine is stopped; deployment would run 'docker desktop start --timeout $TimeoutSeconds' and verify readiness."
+            return
+        }
+        Write-Host 'Docker Linux engine is stopped; starting Docker Desktop...' -ForegroundColor Yellow
+        & $DockerExe desktop start --timeout $TimeoutSeconds
+        if ($LASTEXITCODE -ne 0) {
+            throw "Docker Desktop did not start within ${TimeoutSeconds}s. Run 'docker desktop start' and 'docker info' to diagnose, then rerun this script. No images were built."
+        }
+        $osType = & $DockerExe info --format '{{.OSType}}' 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Docker Desktop started but its engine is unavailable. Verify 'docker info', then rerun this script."
+        }
+    }
+    if ($osType -ne 'linux') {
+        throw "Docker is using '$osType' containers; this deployment requires Linux containers. Select the Docker Desktop Linux engine and rerun."
+    }
+    Write-Host 'Docker Linux engine is ready (build target: linux/amd64).' -ForegroundColor Green
+}
+
+function Get-AzureDeploymentEvidence {
+    param(
+        [Parameter(Mandatory)][string]$AzExe,
+        [Parameter(Mandatory)][string]$SubscriptionId,
+        [Parameter(Mandatory)]$Outputs,
+        [Parameter(Mandatory)][string]$ApiImage,
+        [Parameter(Mandatory)][string]$WebImage
+    )
+    $base = "https://management.azure.com/subscriptions/$SubscriptionId/resourceGroups/$($Outputs.resource_group_name.value)/providers/Microsoft.App"
+    $evidence = [ordered]@{ apps = [ordered]@{}; jobs = [ordered]@{}; entra_auth_required = $false }
+    foreach ($kind in @('api', 'web')) {
+        $name = $Outputs."${kind}_app_name".value
+        $expectedImage = if ($kind -eq 'api') { $ApiImage } else { $WebImage }
+        $json = & $AzExe rest --method get --url "$base/containerApps/${name}?api-version=2024-03-01" `
+            --query '{state:properties.provisioningState,latest_revision:properties.latestRevisionName,ready_revision:properties.latestReadyRevisionName,image:properties.template.containers[0].image,target_port:properties.configuration.ingress.targetPort,external_ingress:properties.configuration.ingress.external,workflow_backend:properties.template.containers[0].env[?name==`OUTSIDE_IN_WORKFLOW_BACKEND`].value}' -o json
+        if ($LASTEXITCODE -ne 0) { throw "Cannot verify deployed $kind app." }
+        $app = $json | ConvertFrom-Json
+        if ($app.state -ne 'Succeeded' -or -not $app.ready_revision -or
+            $app.latest_revision -ne $app.ready_revision -or $app.image -ne $expectedImage) {
+            throw "Deployed $kind app is not ready on the expected immutable image."
+        }
+        $evidence.apps[$kind] = $app
+    }
+    foreach ($job in $Outputs.scheduled_job_names.value.PSObject.Properties) {
+        $json = & $AzExe rest --method get --url "$base/jobs/$($job.Value)?api-version=2024-03-01" `
+            --query '{state:properties.provisioningState,image:properties.template.containers[0].image,cron:properties.configuration.scheduleTriggerConfig.cronExpression,retry_limit:properties.configuration.replicaRetryLimit}' -o json
+        if ($LASTEXITCODE -ne 0) { throw "Cannot verify scheduled job $($job.Name)." }
+        $deployed = $json | ConvertFrom-Json
+        if ($deployed.state -ne 'Succeeded' -or $deployed.image -ne $ApiImage -or
+            $deployed.cron -ne $Outputs.scheduled_job_crons.value.($job.Name)) {
+            throw "Scheduled job $($job.Name) differs from the applied configuration."
+        }
+        $evidence.jobs[$job.Name] = $deployed
+    }
+    $webName = $Outputs.web_app_name.value
+    $authJson = & $AzExe rest --method get --url "$base/containerApps/$webName/authConfigs/current?api-version=2024-03-01" `
+        --query '{enabled:properties.platform.enabled,action:properties.globalValidation.unauthenticatedClientAction,aad_enabled:properties.identityProviders.azureActiveDirectory.enabled}' -o json
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot verify deployed Entra authentication.' }
+    $auth = $authJson | ConvertFrom-Json
+    if (-not $auth.enabled -or -not $auth.aad_enabled -or $auth.action -ne 'RedirectToLoginPage') {
+        throw 'Deployed web app does not enforce Entra authentication.'
+    }
+    $evidence.entra_auth_required = $true
+    return $evidence
+}
+
 if (-not (Test-Path -LiteralPath $TfVarsFile -PathType Leaf)) {
     throw "Missing gitignored tfvars file: $TfVarsFile. Copy infra/terraform.tfvars.example and populate locally."
 }
@@ -191,7 +280,8 @@ try {
         }
 
         & git fetch origin main --quiet
-        if ($LASTEXITCODE -eq 0 -and $branch -eq 'main') {
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot verify source against origin/main: git fetch failed.' }
+        if ($branch -eq 'main') {
             $originSha = (& git rev-parse origin/main).Trim()
             if ($headSha -ne $originSha) {
                 throw "Local main ($headSha) differs from origin/main ($originSha). Pull/reconcile before deploying."
@@ -249,6 +339,12 @@ try {
     if ($ImageBuildMode -ne 'Skip' -and [string]::IsNullOrWhiteSpace($resolvedPipIndex)) {
         throw 'No configured PyPI index found in PIP_INDEX_URL or pip config. Configure pip.ini or pass -PipIndexUrl (do not bypass package proxy).'
     }
+    if ($ImageBuildMode -eq 'PrivateVm' -and -not $usePrivateTransport) {
+        throw 'PrivateVm requires a populated -PrivateRegistryConfigFile (gitignored JSON).'
+    }
+    if ($ImageBuildMode -ne 'Skip' -and [string]::IsNullOrWhiteSpace($resolvedNpmRegistry)) {
+        throw 'No configured npm registry found. Configure .npmrc or pass -NpmRegistry.'
+    }
 
     $azAccountJson = & $azExe account show --output json 2>$null
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($azAccountJson)) {
@@ -264,6 +360,15 @@ try {
     }
     else {
         Write-Host 'Azure CLI subscription matches infra/terraform.tfvars.' -ForegroundColor Green
+    }
+
+    if ($ImageBuildMode -eq 'LocalDocker') {
+        Assert-DockerReady -DockerExe (Assert-ToolAvailable -Name 'docker') `
+            -TimeoutSeconds $DockerStartupTimeoutSeconds -Preview:$DryRun
+    }
+    if ($usePrivateTransport -and $ImageBuildMode -in @('LocalDocker', 'PrivateVm') -and -not $DryRun) {
+        & $PrivateTransportScript -ConfigFile $PrivateRegistryConfigFile -Action Check `
+            -Registry "$acrName.azurecr.io" -PipIndexUrl $resolvedPipIndex -NpmRegistry $resolvedNpmRegistry
     }
 
     # 4. Stage & verify Hosted Agent bundles
@@ -303,14 +408,14 @@ try {
                 $dockerExe = Assert-ToolAvailable -Name 'docker'
                 Push-Location $RepoRoot
                 try {
-                    & $dockerExe build -f api/Dockerfile `
+                    & $dockerExe build --platform linux/amd64 -f api/Dockerfile `
                         --build-arg "PIP_INDEX_URL=$resolvedPipIndex" `
                         --build-arg "APP_VERSION=$imageTag" `
                         -t $apiTagged .
                     if ($LASTEXITCODE -ne 0) { throw "docker build (api) failed ($LASTEXITCODE)" }
 
                     $webBuildArgs = @(
-                        'build', '-f', (Join-Path $WebDir 'Dockerfile'),
+                        'build', '--platform', 'linux/amd64', '-f', (Join-Path $WebDir 'Dockerfile'),
                         '--build-arg', "APP_VERSION=$imageTag",
                         '-t', $webTagged
                     )
@@ -321,30 +426,42 @@ try {
                     & $dockerExe @webBuildArgs
                     if ($LASTEXITCODE -ne 0) { throw "docker build (web) failed ($LASTEXITCODE)" }
 
-                    & $azExe acr login --name $acrName
-                    if ($LASTEXITCODE -ne 0) { throw "az acr login failed ($LASTEXITCODE)" }
+                    if ($usePrivateTransport) {
+                        $published = & $PrivateTransportScript -ConfigFile $PrivateRegistryConfigFile `
+                            -Action Publish -Registry $acrLoginServer -ImageTag $imageTag
+                    }
+                    else {
+                        & $azExe acr login --name $acrName
+                        if ($LASTEXITCODE -ne 0) { throw "az acr login failed ($LASTEXITCODE)" }
 
-                    & $dockerExe push $apiTagged
-                    if ($LASTEXITCODE -ne 0) { throw "docker push (api) failed ($LASTEXITCODE)" }
+                        & $dockerExe push $apiTagged
+                        if ($LASTEXITCODE -ne 0) { throw "docker push (api) failed ($LASTEXITCODE)" }
 
-                    & $dockerExe push $webTagged
-                    if ($LASTEXITCODE -ne 0) { throw "docker push (web) failed ($LASTEXITCODE)" }
+                        & $dockerExe push $webTagged
+                        if ($LASTEXITCODE -ne 0) { throw "docker push (web) failed ($LASTEXITCODE)" }
+                    }
                 }
                 finally {
                     Pop-Location
                 }
             }
+            elseif ($ImageBuildMode -eq 'PrivateVm') {
+                $published = & $PrivateTransportScript -ConfigFile $PrivateRegistryConfigFile `
+                    -Action BuildAndPublish -Registry $acrLoginServer -ImageTag $imageTag `
+                    -PipIndexUrl $resolvedPipIndex -NpmRegistry $resolvedNpmRegistry -SourceCommit $headSha
+            }
             elseif ($ImageBuildMode -eq 'AcrBuild') {
                 Push-Location $RepoRoot
                 try {
                     & $azExe acr build --registry $acrName --image "${apiRepo}:${imageTag}" `
+                        --platform linux/amd64 `
                         --file api/Dockerfile `
                         --build-arg "PIP_INDEX_URL=$resolvedPipIndex" `
                         --build-arg "APP_VERSION=$imageTag" .
                     if ($LASTEXITCODE -ne 0) { throw "az acr build (api) failed ($LASTEXITCODE)" }
 
                     $acrWebArgs = @(
-                        'acr', 'build', '--registry', $acrName,
+                        'acr', 'build', '--platform', 'linux/amd64', '--registry', $acrName,
                         '--image', "${webRepo}:${imageTag}",
                         '--file', (Join-Path $WebDir 'Dockerfile'),
                         '--build-arg', "APP_VERSION=$imageTag"
@@ -361,9 +478,17 @@ try {
                 }
             }
 
-            $apiDigest = (& $azExe acr repository show --name $acrName --image "${apiRepo}:${imageTag}" --query digest -o tsv).Trim()
-            $webDigest = (& $azExe acr repository show --name $acrName --image "${webRepo}:${imageTag}" --query digest -o tsv).Trim()
-            if (-not $apiDigest.StartsWith('sha256:') -or -not $webDigest.StartsWith('sha256:')) {
+            if ($ImageBuildMode -in @('LocalDocker', 'PrivateVm') -and $usePrivateTransport) {
+                $apiDigest = ($published.api_image -split '@')[1]
+                $webDigest = ($published.web_image -split '@')[1]
+            }
+            else {
+                $apiDigest = & $azExe acr repository show --name $acrName --image "${apiRepo}:${imageTag}" --query digest -o tsv
+                if ($LASTEXITCODE -ne 0) { throw 'Failed to resolve API image digest.' }
+                $webDigest = & $azExe acr repository show --name $acrName --image "${webRepo}:${imageTag}" --query digest -o tsv
+                if ($LASTEXITCODE -ne 0) { throw 'Failed to resolve web image digest.' }
+            }
+            if ($apiDigest -notmatch '^sha256:[a-f0-9]{64}$' -or $webDigest -notmatch '^sha256:[a-f0-9]{64}$') {
                 throw "Failed to resolve immutable sha256 image digests from ACR (api='$apiDigest', web='$webDigest')."
             }
 
@@ -415,6 +540,7 @@ try {
     # 7. Apply Terraform (ACA apps + 1-minute scheduled ACA Jobs)
     $terraformApplied = $false
     $webFqdn = ''
+    $azureEvidence = $null
     if (-not $SkipTerraform) {
         Write-Step '7. Terraform Plan & Apply (ACA Apps + 1-Minute ACA Jobs)'
         $deployParams = @{
@@ -434,8 +560,13 @@ try {
 
             Push-Location (Join-Path $RepoRoot 'infra')
             try {
-                $webFqdn = (& terraform output -raw web_fqdn 2>$null)
-                if ($null -ne $webFqdn) { $webFqdn = $webFqdn.Trim() }
+                $outputsJson = & terraform output -json
+                if ($LASTEXITCODE -ne 0) { throw 'Cannot read applied Terraform outputs.' }
+                $outputs = $outputsJson | ConvertFrom-Json
+                $webFqdn = $outputs.web_fqdn.value
+                $azureEvidence = Get-AzureDeploymentEvidence -AzExe $azExe -SubscriptionId $subscriptionId `
+                    -Outputs $outputs -ApiImage $newApiImage -WebImage $newWebImage
+                Write-Host 'Verified ready app revisions, exact image digests, scheduled job configuration, and Entra authentication.' -ForegroundColor Green
             }
             finally {
                 Pop-Location
@@ -453,7 +584,13 @@ try {
         health  = $null
         status  = $null
     }
-    if (-not $DryRun -and -not [string]::IsNullOrWhiteSpace($webFqdn) -and -not [string]::IsNullOrWhiteSpace($SocksProxy)) {
+    if (-not $DryRun -and $webFqdn -and $usePrivateTransport) {
+        Write-Step '8. Live Endpoint Verification (via Existing Bastion/SSH)'
+        $verification = & $PrivateTransportScript -ConfigFile $PrivateRegistryConfigFile -Action Verify -WebFqdn $webFqdn
+        Write-Host "  GET /health     -> HTTP $($verification.health)"
+        Write-Host "  GET /api/status -> HTTP $($verification.status)"
+    }
+    elseif (-not $DryRun -and -not [string]::IsNullOrWhiteSpace($webFqdn) -and -not [string]::IsNullOrWhiteSpace($SocksProxy)) {
         Write-Step '8. Live Endpoint Verification (via SOCKS5 Proxy)'
         $curlExe = Assert-ToolAvailable -Name 'curl.exe'
         $healthCode = (& $curlExe -sS -o NUL -w '%{http_code}' --proxy $SocksProxy --max-time 15 "https://$webFqdn/health").Trim()
@@ -483,6 +620,8 @@ try {
         git_branch             = $branch
         git_commit             = $headSha
         image_build_mode       = $ImageBuildMode
+        image_platform         = 'linux/amd64'
+        private_registry_transport = [bool]$usePrivateTransport
         image_tag              = $imageTag
         api_image_digest       = if ($newApiImage -match '@(sha256:[a-f0-9]+)$') { $Matches[1] } else { '<unpinned>' }
         web_image_digest       = if ($newWebImage -match '@(sha256:[a-f0-9]+)$') { $Matches[1] } else { '<unpinned>' }
@@ -490,17 +629,19 @@ try {
         hosted_agents_deployed = $hostedDeployed
         hosted_manifest_sha256 = $hostedManifestHashes
         terraform_applied      = $terraformApplied
+        configuration_sha256   = (Get-FileHash -LiteralPath $TfVarsFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        azure_deployment       = $azureEvidence
         verification           = $verification
     }
 
     if ($DryRun) {
         Write-Host '[DryRun] Preflight succeeded. Release record preview (nothing mutated):' -ForegroundColor Green
-        $releaseRecord | ConvertTo-Json -Depth 5
+        $releaseRecord | ConvertTo-Json -Depth 8
     }
     else {
         New-Item -ItemType Directory -Path $ReleasesDir -Force | Out-Null
         $recordPath = Join-Path $ReleasesDir ("release-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + "-$shortSha.json")
-        $releaseRecord | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $recordPath -Encoding utf8
+        $releaseRecord | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $recordPath -Encoding utf8
         Write-Host "Release record saved (gitignored): $recordPath" -ForegroundColor Green
     }
 }
