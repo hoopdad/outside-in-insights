@@ -2,6 +2,8 @@
 
 ![Outside-in Insights: Autonomous Loops, Stocks & Flows on Microsoft Azure and Microsoft Foundry](assets/outside-in-insights-systems-thinking-ignite.png)
 
+*Regeneration prompt: [`docs/assets/outside-in-insights-systems-thinking-ignite.prompt.md`](assets/outside-in-insights-systems-thinking-ignite.prompt.md).*
+
 ## Why Loops, Stocks, and Flows Are Core to Autonomy
 
 Most multi-agent demos fail when moved from a laptop script into long-running production. They fail not because the underlying foundation model is weak, but because they are engineered as **linear chains** rather than **living systems**. Without explicit stocks, bounded flows, and multi-timescale balancing loops, autonomous agents inevitably degrade: queues bloat or starve, repeated evaluation failures burn compute without learning, prompt addendums drift away from owner intent, and overlapping triggers corrupt shared state.
