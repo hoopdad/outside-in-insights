@@ -15,7 +15,9 @@ to durable storage.
 
 from __future__ import annotations
 
+import inspect
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,6 +35,11 @@ from outside_in_agents.helpers.storage_tools import StorageToolSet, build_eval_s
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
 
 DEFAULT_MAX_ATTEMPTS = 4  # 1 initial pass + up to 3 revisions = 4 total agent->eval cycles
+
+PreEvalValidator = Callable[
+    [dict[str, Any], "DraftArtifactRef"],
+    EvaluationResult | None | Awaitable[EvaluationResult | None],
+]
 
 BASE_EVALUATION_QUESTIONS: dict[str, dict[str, Any]] = {
     "format_match": {
@@ -153,6 +160,7 @@ class EvalAgent(Executor):
         storage: StorageRepository,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         executor_id: str = "eval_agent",
+        pre_eval_validator: PreEvalValidator | None = None,
     ) -> None:
         super().__init__(id=executor_id)
         if not eval_instructions.strip():
@@ -162,6 +170,7 @@ class EvalAgent(Executor):
         self.eval_instructions = eval_instructions.strip()
         self.decision_client = decision_client
         self.max_attempts = max_attempts
+        self.pre_eval_validator = pre_eval_validator
         self.storage_tools: StorageToolSet = build_eval_storage_tools(storage)
         self.tools = self.storage_tools.as_list()
         self._questions = build_eval_questions(self.eval_instructions)
@@ -203,6 +212,77 @@ class EvalAgent(Executor):
         raw_addendums = await self.storage_tools.read_agent_addendums(agent_name=ref.agent_name)
         addendum_items = json.loads(raw_addendums) if isinstance(raw_addendums, str) else raw_addendums
         addendums = [AddendumRule.model_validate(rule) for rule in addendum_items]
+
+        if ref.draft_path.startswith("drafts/"):
+            eval_path = ref.draft_path.replace("drafts/", "evaluations/", 1)
+        else:
+            eval_path = f"evaluations/{ref.workflow_name}/{ref.run_id}/attempt-{ref.attempt}.json"
+
+        # STAGE 1.5: Optional deterministic code-side pre-eval validator (runs BEFORE Decision 1.1
+        # and counts toward the bounded 4-cycle limit when failing).
+        if self.pre_eval_validator is not None:
+            maybe_pre = self.pre_eval_validator(candidate, ref)
+            pre_result = await maybe_pre if inspect.isawaitable(maybe_pre) else maybe_pre
+            if pre_result is not None and not pre_result.passed:
+                revisions_done = ref.attempt - 1
+                critique = (
+                    pre_result.revision_feedback.strip()
+                    or "; ".join(
+                        c.rationale for c in pre_result.checks.values() if not c.passed and c.rationale
+                    )
+                    or "Deterministic pre-evaluation validation failed."
+                )
+                evaluation = pre_result.model_copy(
+                    update={"revisions": revisions_done, "revision_feedback": critique}
+                )
+                await self.storage_tools.write_storage_artifact(
+                    path=eval_path,
+                    payload_json=json.dumps(
+                        {
+                            "run_id": ref.run_id,
+                            "workflow_name": ref.workflow_name,
+                            "agent_name": ref.agent_name,
+                            "attempt": ref.attempt,
+                            "draft_path": ref.draft_path,
+                            "passed": False,
+                            "deterministic_validator": True,
+                            "critique": critique,
+                            "evaluation": evaluation.model_dump(mode="json"),
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+                self._evaluations.append(evaluation)
+                self._trace.append(
+                    {
+                        "attempt": ref.attempt,
+                        "draft_path": ref.draft_path,
+                        "eval_path": eval_path,
+                        "passed": False,
+                        "deterministic_validator": True,
+                        "failed_checks": [k for k, v in evaluation.checks.items() if not v.passed],
+                        "revision_feedback": critique,
+                    }
+                )
+                outcome = EvalOutcomeRef(
+                    run_id=ref.run_id,
+                    workflow_name=ref.workflow_name,
+                    agent_name=ref.agent_name,
+                    attempt=ref.attempt,
+                    draft_path=ref.draft_path,
+                    eval_path=eval_path,
+                    input_path=ref.input_path,
+                    passed=False,
+                    status="needs_review",
+                    evaluation=evaluation,
+                    critique=critique,
+                    trace=list(self._trace),
+                    evaluations=list(self._evaluations),
+                )
+                if ref.attempt >= self.max_attempts:
+                    await ctx.yield_output(outcome)
+                await ctx.send_message(outcome)
+                return
 
         # STAGE 2: Call Microsoft Decision 1.1 SystemOne with the workflow rubric and durable state.
         state_payload = {
@@ -246,10 +326,6 @@ class EvalAgent(Executor):
         )
 
         # STAGE 3: Persist the evaluation receipt to durable storage via tool and emit lightweight ref.
-        if ref.draft_path.startswith("drafts/"):
-            eval_path = ref.draft_path.replace("drafts/", "evaluations/", 1)
-        else:
-            eval_path = f"evaluations/{ref.workflow_name}/{ref.run_id}/attempt-{ref.attempt}.json"
         await self.storage_tools.write_storage_artifact(
             path=eval_path,
             payload_json=json.dumps(

@@ -19,6 +19,7 @@ from outside_in_agents.helpers.foundry_tts import FoundryTTSClient
 from outside_in_agents.helpers.models import FeedbackRequest
 from outside_in_agents.helpers.storage import create_storage_repository
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
+from outside_in_agents.helpers.web_search_client import WebSearchClient
 from outside_in_agents.news_scout_workflow import run_news_scout
 from outside_in_agents.podcast_producer import run_podcast_producer
 from outside_in_agents.research_author import run_research_author
@@ -60,6 +61,14 @@ def _supports_kwarg(fn: Any, param_name: str) -> bool:
     )
 
 
+def _parse_optional_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
 async def dispatch_invocation(
     workflow_name: str,
     payload: dict[str, Any] | None = None,
@@ -68,6 +77,7 @@ async def dispatch_invocation(
     llm: FoundryLLMClient | None = None,
     decision_client: SystemOneDecisionClient | None = None,
     tts_client: FoundryTTSClient | None = None,
+    web_search_client: WebSearchClient | None = None,
 ) -> dict[str, Any]:
     """Execute one Outside-in Insights MAF workflow from an invocation JSON payload."""
     if workflow_name not in VALID_WORKFLOWS:
@@ -76,6 +86,7 @@ async def dispatch_invocation(
     cfg = settings or Settings.from_env()
     body = payload or {}
     max_items = _parse_optional_max_items(body)
+    force = _parse_optional_bool(body.get("force"))
     storage = create_storage_repository(cfg)
     try:
         await storage.ensure_seeded()
@@ -83,6 +94,12 @@ async def dispatch_invocation(
         if workflow_name == "news_scout":
             raw_site_ids = body.get("site_ids")
             site_ids = [str(s) for s in raw_site_ids] if isinstance(raw_site_ids, list) else None
+            raw_facets = body.get("facets")
+            facets = (
+                [str(f).strip() for f in raw_facets if str(f).strip()]
+                if isinstance(raw_facets, list)
+                else None
+            )
             news_kwargs: dict[str, Any] = {
                 "site_ids": site_ids,
                 "llm": llm,
@@ -90,6 +107,12 @@ async def dispatch_invocation(
             }
             if max_items is not None and _supports_kwarg(run_news_scout, "max_items"):
                 news_kwargs["max_items"] = max_items
+            if facets is not None and _supports_kwarg(run_news_scout, "facets"):
+                news_kwargs["facets"] = facets
+            if force and _supports_kwarg(run_news_scout, "force"):
+                news_kwargs["force"] = True
+            if web_search_client is not None and _supports_kwarg(run_news_scout, "web_search_client"):
+                news_kwargs["web_search_client"] = web_search_client
             run = await run_news_scout(cfg, storage, **news_kwargs)
             return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
 
@@ -100,6 +123,10 @@ async def dispatch_invocation(
             }
             if max_items is not None and _supports_kwarg(run_trusted_site_scout, "max_items"):
                 scout_kwargs["max_items"] = max_items
+            if force and _supports_kwarg(run_trusted_site_scout, "force"):
+                scout_kwargs["force"] = True
+            if web_search_client is not None and _supports_kwarg(run_trusted_site_scout, "web_search_client"):
+                scout_kwargs["web_search_client"] = web_search_client
             run = await run_trusted_site_scout(cfg, storage, **scout_kwargs)
             return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
 

@@ -1,4 +1,4 @@
-"""Sites & unreachable notifications router: Trusted Sites, Web IQ sync, and alert actions."""
+"""Sites & unreachable notifications router: Trusted Sites, Foundry web_search allowed_domains, and alert actions."""
 
 from __future__ import annotations
 
@@ -7,12 +7,14 @@ import uuid
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, HTTPException, status
+from outside_in_agents.helpers.citation_validator import normalize_domain_name
 from outside_in_agents.helpers.models import SiteRecord, UnreachableAlert
 from pydantic import BaseModel, Field, field_validator
 
 from ..deps import (
     AppContainer,
     ContainerDep,
+    build_allowed_domains_status,
     compute_domain_lists,
     compute_unreachable_alerts,
     utc_now,
@@ -24,13 +26,16 @@ router = APIRouter(tags=["sites"])
 
 
 class WebIQSyncStatus(BaseModel):
-    synced: bool
-    mode: str
-    knowledge_source: str
-    allowed_domains: list[str]
-    blocked_domains: list[str]
-    last_synced_at: str | None
-    detail: str
+    synced: bool = True
+    mode: str = "allowed_domains"
+    active_domains_count: int = 0
+    active_domains: list[str] = Field(default_factory=list)
+    allowed_domains: list[str] = Field(default_factory=list)
+    excluded_domains_count: int = 0
+    blocked_domains: list[str] = Field(default_factory=list)
+    last_synced_at: str | None = None
+    message: str = "Trusted sites updated for Foundry web_search allowed_domains."
+    detail: str = "Trusted sites updated for Foundry web_search allowed_domains."
 
 
 class SitesListResponse(BaseModel):
@@ -98,6 +103,7 @@ class SiteMutationResponse(BaseModel):
     site: SiteRecord
     web_iq_synced: bool
     web_iq_detail: dict[str, Any]
+    web_iq_sync_status: WebIQSyncStatus
 
 
 class SiteTrustLinksPayload(BaseModel):
@@ -108,6 +114,7 @@ class SiteTrustLinksResponse(BaseModel):
     site: SiteRecord
     auto_trusted_children: list[SiteRecord]
     web_iq_synced: bool
+    web_iq_sync_status: WebIQSyncStatus
     message: str
     capped_count: int = 0
     max_linked_sites_per_parent: int | None = None
@@ -124,12 +131,32 @@ class NotificationActionResponse(BaseModel):
     message: str
     web_iq_synced: bool
     web_iq_detail: dict[str, Any] | None = None
+    web_iq_sync_status: WebIQSyncStatus
     unreachable_alerts: list[UnreachableAlert]
 
 
 def _make_site_id(domain: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", domain.lower()).strip("-")[:40] or "site"
     return f"site-{slug}-{uuid.uuid4().hex[:6]}"
+
+
+def _current_sync_status(
+    container: AppContainer, sites: list[SiteRecord]
+) -> WebIQSyncStatus:
+    allowed, excluded = compute_domain_lists(sites)
+    last_state = dict(container.last_allowed_domains_sync)
+    message = str(
+        last_state.get("message")
+        or last_state.get("detail")
+        or "Trusted sites loaded for Foundry web_search allowed_domains."
+    )
+    payload = build_allowed_domains_status(
+        allowed,
+        excluded,
+        last_synced_at=last_state.get("last_synced_at"),
+        message=message,
+    )
+    return WebIQSyncStatus(**payload)
 
 
 @router.get("/api/sites", response_model=SitesListResponse)
@@ -143,18 +170,14 @@ async def list_sites(
     alerts = compute_unreachable_alerts(
         sites, container.settings.unreachable_pause_days
     )
-    allowed, blocked = compute_domain_lists(sites)
-
-    sync_state = dict(container.last_web_iq_sync)
-    sync_state["allowed_domains"] = allowed
-    sync_state["blocked_domains"] = blocked
+    sync_status = _current_sync_status(container, sites)
 
     return SitesListResponse(
         trusted=trusted,
         suggested=suggested,
         excluded=excluded,
         unreachable_alerts=alerts,
-        web_iq_sync_status=WebIQSyncStatus(**sync_state),
+        web_iq_sync_status=sync_status,
     )
 
 
@@ -168,9 +191,15 @@ async def create_site(
     container: ContainerDep,
 ) -> SiteMutationResponse:
     normalized_url, domain = validate_public_url(payload.url)
+    norm_domain = normalize_domain_name(domain)
     existing_sites = await container.storage.list_sites()
     matching = next(
-        (s for s in existing_sites if s.domain.lower() == domain.lower()), None
+        (
+            s
+            for s in existing_sites
+            if normalize_domain_name(s.domain or s.url) == norm_domain
+        ),
+        None,
     )
 
     if matching is not None:
@@ -192,7 +221,9 @@ async def create_site(
                 "consecutive_error_days": 0,
                 "first_failed_at": None,
                 "last_error": None,
-                "notes": f"Included by owner on {utc_now_iso()}.",
+                "notes": (
+                    f"Included in Foundry web_search allowed_domains by owner on {utc_now_iso()}."
+                ),
             }
         )
     else:
@@ -207,13 +238,20 @@ async def create_site(
             goal_relevance_score=80,
             ai_slop_risk="low",
             plagiarism_risk="low",
-            notes=f"Manually added by owner on {utc_now_iso()}.",
+            notes=(
+                f"Manually added to Foundry web_search allowed_domains by owner on {utc_now_iso()}."
+            ),
         )
 
     saved = await container.storage.save_site(site)
     all_sites = await container.storage.list_sites()
     synced, detail = await container.sync_web_iq_for_sites(all_sites)
-    return SiteMutationResponse(site=saved, web_iq_synced=synced, web_iq_detail=detail)
+    return SiteMutationResponse(
+        site=saved,
+        web_iq_synced=synced,
+        web_iq_detail=detail,
+        web_iq_sync_status=WebIQSyncStatus(**detail),
+    )
 
 
 async def _apply_site_decision(
@@ -240,7 +278,9 @@ async def _apply_site_decision(
                 "consecutive_error_days": 0,
                 "first_failed_at": None,
                 "last_error": None,
-                "notes": f"Included in Trusted Sites on {timestamp}.{note_suffix}",
+                "notes": (
+                    f"Included in Foundry web_search allowed_domains on {timestamp}.{note_suffix}"
+                ),
             }
         )
     else:
@@ -253,14 +293,21 @@ async def _apply_site_decision(
                 "alert_acknowledged_at": None,
                 "consecutive_error_days": 0,
                 "first_failed_at": None,
-                "notes": f"Excluded by owner on {timestamp}.{note_suffix}",
+                "notes": (
+                    f"Excluded from Foundry web_search allowed_domains by owner on {timestamp}.{note_suffix}"
+                ),
             }
         )
 
     saved = await container.storage.save_site(updated)
     all_sites = await container.storage.list_sites()
     synced, detail = await container.sync_web_iq_for_sites(all_sites)
-    return SiteMutationResponse(site=saved, web_iq_synced=synced, web_iq_detail=detail)
+    return SiteMutationResponse(
+        site=saved,
+        web_iq_synced=synced,
+        web_iq_detail=detail,
+        web_iq_sync_status=WebIQSyncStatus(**detail),
+    )
 
 
 @router.post("/api/sites/{site_id}/decision", response_model=SiteMutationResponse)
@@ -302,7 +349,7 @@ async def update_site_trust_links(
     payload: SiteTrustLinksPayload,
     container: ContainerDep,
 ) -> SiteTrustLinksResponse:
-    """Toggle `trust_linked_sites` and promote valid linked public HTTPS sites into Web IQ."""
+    """Toggle `trust_linked_sites` and promote valid linked public HTTPS sites into Foundry web_search allowed_domains."""
     site = await container.storage.get_site(site_id)
     if site is None:
         raise HTTPException(status_code=404, detail=f"Site '{site_id}' not found.")
@@ -486,23 +533,35 @@ async def update_site_trust_links(
             auto_trusted_children.append(saved_child)
             promoted_domains.add(out_domain)
 
+        sync_detail: dict[str, Any] | None = None
         if auto_trusted_children:
             refreshed_sites = await container.storage.list_sites()
-            web_iq_synced, _detail = await container.sync_web_iq_for_sites(
+            web_iq_synced, sync_detail = await container.sync_web_iq_for_sites(
                 refreshed_sites
             )
+    else:
+        sync_detail = None
+
+    if sync_detail is not None:
+        sync_status = WebIQSyncStatus(**sync_detail)
+    else:
+        sync_status = _current_sync_status(
+            container, await container.storage.list_sites()
+        )
 
     if payload.trust_linked_sites:
         if auto_trusted_children and capped_count > 0:
             message = (
                 f"Enabled 'Trust sites linked by this site' for '{saved_parent.name}', "
-                f"auto-trusted {len(auto_trusted_children)} linked site(s), synced Web IQ, "
-                f"and skipped {capped_count} additional domain(s) due to the per-parent cap of {cap}."
+                f"auto-trusted {len(auto_trusted_children)} linked site(s) into Foundry "
+                f"web_search allowed_domains, and skipped {capped_count} additional "
+                f"domain(s) due to the per-parent cap of {cap}."
             )
         elif auto_trusted_children:
             message = (
                 f"Enabled 'Trust sites linked by this site' for '{saved_parent.name}', "
-                f"auto-trusted {len(auto_trusted_children)} linked site(s), and synced Web IQ."
+                f"auto-trusted {len(auto_trusted_children)} linked site(s), and updated "
+                "Foundry web_search allowed_domains."
             )
         elif capped_count > 0:
             message = (
@@ -513,7 +572,8 @@ async def update_site_trust_links(
         else:
             message = (
                 f"Enabled 'Trust sites linked by this site' for '{saved_parent.name}'. "
-                "Future public HTTPS links discovered from this site will be auto-approved."
+                "Future public HTTPS links discovered from this site will be auto-approved "
+                "into Foundry web_search allowed_domains."
             )
     else:
         message = (
@@ -524,6 +584,7 @@ async def update_site_trust_links(
         site=saved_parent,
         auto_trusted_children=auto_trusted_children,
         web_iq_synced=web_iq_synced,
+        web_iq_sync_status=sync_status,
         message=message,
         capped_count=capped_count,
         max_linked_sites_per_parent=cap,
@@ -562,7 +623,7 @@ async def handle_notification_action(
             }
         )
         saved = await container.storage.save_site(updated)
-        message = f"Reset error counters and resumed crawling for '{saved.name}'."
+        message = f"Reset error counters and resumed Foundry web_search sweeps for '{saved.name}'."
     elif payload.action == "keep_paused":
         updated = site.model_copy(
             update={
@@ -585,14 +646,17 @@ async def handle_notification_action(
                 "alert_acknowledged_at": None,
                 "consecutive_error_days": 0,
                 "first_failed_at": None,
-                "notes": f"Excluded from Trusted Sites via unreachable alert on {now}.",
+                "notes": (
+                    f"Excluded from Foundry web_search allowed_domains via unreachable alert on {now}."
+                ),
             }
         )
         saved = await container.storage.save_site(updated)
         all_sites = await container.storage.list_sites()
         web_iq_synced, web_iq_detail = await container.sync_web_iq_for_sites(all_sites)
         message = (
-            f"Excluded '{saved.name}', removed it from Web IQ, and cleared the alert."
+            f"Excluded '{saved.name}', removed it from Foundry web_search "
+            "allowed_domains, and cleared the alert."
         )
         alerts = compute_unreachable_alerts(
             all_sites, container.settings.unreachable_pause_days
@@ -604,6 +668,7 @@ async def handle_notification_action(
             message=message,
             web_iq_synced=web_iq_synced,
             web_iq_detail=web_iq_detail,
+            web_iq_sync_status=WebIQSyncStatus(**web_iq_detail),
             unreachable_alerts=alerts,
         )
 
@@ -618,5 +683,6 @@ async def handle_notification_action(
         message=message,
         web_iq_synced=web_iq_synced,
         web_iq_detail=web_iq_detail,
+        web_iq_sync_status=_current_sync_status(container, all_sites),
         unreachable_alerts=alerts,
     )

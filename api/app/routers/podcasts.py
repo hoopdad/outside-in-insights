@@ -1,4 +1,4 @@
-"""Podcasts router: Weekly Podcast listing, Top-Story Stock state, and HTTP Range MP3 streaming."""
+"""Podcasts router: Weekly Podcast listing, weekly Top-7 Stock state, and HTTP Range MP3 streaming."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from outside_in_agents.helpers.models import (
     TopStoryStock,
     VoiceProfile,
 )
+from outside_in_agents.helpers.podcast_stock import select_weekly_top_developments
 from pydantic import BaseModel
 
 from ..deps import ContainerDep
@@ -25,8 +26,11 @@ _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 class PodcastsResponse(BaseModel):
     episodes: list[PodcastEpisode]
     stock: TopStoryStock
+    top_story_stock: TopStoryStock
     next_voice: VoiceProfile
     last_listener_name: str
+    current_listener: str
+    selection_mode: str = "weekly_rerank"
     retention_limit: int = PODCAST_RETENTION_LIMIT
 
 
@@ -73,11 +77,47 @@ async def list_podcasts(container: ContainerDep) -> PodcastsResponse:
     episodes = await container.storage.list_podcast_episodes(
         limit=PODCAST_RETENTION_LIMIT
     )
-    stock = await container.storage.get_top_story_stock()
+    persisted_stock = await container.storage.get_top_story_stock()
+    if persisted_stock.entries:
+        stock = persisted_stock
+    else:
+        developments = await container.storage.list_developments(status="drafted")
+        articles = await container.storage.list_articles()
+        weekly_preview = (
+            select_weekly_top_developments(
+                developments,
+                articles,
+                limit=persisted_stock.max_size,
+            )
+            if (developments or articles)
+            else []
+        )
+        latest_episode_article_ids = (
+            {seg.article_id for seg in episodes[0].stories if seg.article_id}
+            if episodes
+            else set()
+        )
+        latest_episode_dev_ids = (
+            {seg.development_id for seg in episodes[0].stories if seg.development_id}
+            if episodes
+            else set()
+        )
+        has_unbroadcast_candidates = any(
+            ref.article_id not in latest_episode_article_ids
+            and (
+                ref.development_id is None
+                or ref.development_id not in latest_episode_dev_ids
+            )
+            for ref in weekly_preview
+        )
+        if weekly_preview and has_unbroadcast_candidates:
+            stock = persisted_stock.model_copy(update={"entries": weekly_preview})
+        else:
+            stock = persisted_stock
     rotation = await container.storage.get_voice_rotation()
     next_voice = peek_next_voice(rotation)
     last_user = await container.storage.get_last_user()
-    last_listener_name = (
+    listener_name = (
         last_user.first_name.strip()
         if last_user is not None and last_user.first_name.strip()
         else "friend"
@@ -85,8 +125,11 @@ async def list_podcasts(container: ContainerDep) -> PodcastsResponse:
     return PodcastsResponse(
         episodes=episodes,
         stock=stock,
+        top_story_stock=stock,
         next_voice=next_voice,
-        last_listener_name=last_listener_name,
+        last_listener_name=listener_name,
+        current_listener=listener_name,
+        selection_mode="weekly_rerank",
         retention_limit=PODCAST_RETENTION_LIMIT,
     )
 

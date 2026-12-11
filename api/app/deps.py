@@ -10,6 +10,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends, Request
 from outside_in_agents.feedback_provider import run_feedback_provider
+from outside_in_agents.helpers.citation_validator import normalize_domain_name
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_iq import FoundryIQClient
 from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
@@ -26,6 +27,7 @@ from outside_in_agents.helpers.storage import (
     create_storage_repository,
 )
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
+from outside_in_agents.helpers.web_search_client import WebSearchClient
 from outside_in_agents.news_scout_workflow import run_news_scout
 from outside_in_agents.podcast_producer import run_podcast_producer
 from outside_in_agents.research_author import run_research_author
@@ -82,14 +84,49 @@ def compute_unreachable_alerts(
 
 
 def compute_domain_lists(sites: list[SiteRecord]) -> tuple[list[str], list[str]]:
-    """Compute sorted deduplicated (allowed_domains, blocked_domains) from site records."""
+    """Compute sorted deduplicated normalized (allowed_domains, excluded_domains) from site records."""
+    excluded = sorted(
+        {
+            norm
+            for s in sites
+            if s.status == "excluded"
+            and (norm := normalize_domain_name(s.domain or s.url))
+        }
+    )
+    excluded_set = set(excluded)
     allowed = sorted(
-        {s.domain.lower() for s in sites if s.status == "trusted" and s.domain}
+        {
+            norm
+            for s in sites
+            if s.status == "trusted"
+            and s.in_web_iq
+            and (norm := normalize_domain_name(s.domain or s.url))
+            and norm not in excluded_set
+        }
     )
-    blocked = sorted(
-        {s.domain.lower() for s in sites if s.status == "excluded" and s.domain}
-    )
-    return allowed, blocked
+    return allowed, excluded
+
+
+def build_allowed_domains_status(
+    trusted_domains: list[str],
+    excluded_domains: list[str],
+    *,
+    last_synced_at: str | None = None,
+    message: str = "Trusted sites updated for Foundry web_search allowed_domains.",
+) -> dict[str, Any]:
+    """Build the clean allowed_domains status payload for Foundry Responses API web_search."""
+    return {
+        "mode": "allowed_domains",
+        "synced": True,
+        "active_domains_count": len(trusted_domains),
+        "active_domains": list(trusted_domains),
+        "allowed_domains": list(trusted_domains),
+        "excluded_domains_count": len(excluded_domains),
+        "blocked_domains": list(excluded_domains),
+        "last_synced_at": last_synced_at,
+        "message": message,
+        "detail": message,
+    }
 
 
 class WorkflowDispatcher:
@@ -102,6 +139,7 @@ class WorkflowDispatcher:
         foundry_iq: FoundryIQClient,
         hosted_client: HostedAgentClient,
         *,
+        web_search_client: WebSearchClient | None = None,
         llm: FoundryLLMClient | None = None,
         decision_client: SystemOneDecisionClient | None = None,
         tts_client: FoundryTTSClient | None = None,
@@ -110,6 +148,7 @@ class WorkflowDispatcher:
         self._storage = storage
         self._foundry_iq = foundry_iq
         self._hosted_client = hosted_client
+        self._web_search_client = web_search_client
         self._llm = llm
         self._decision_client = decision_client
         self._tts_client = tts_client
@@ -187,11 +226,31 @@ class WorkflowDispatcher:
                 break
         return kwargs
 
+    @staticmethod
+    def _apply_optional_kwarg(
+        fn: Any,
+        kwargs: dict[str, Any],
+        name: str,
+        value: Any,
+    ) -> dict[str, Any]:
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            return kwargs
+        has_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        if name in params or has_var_kw:
+            kwargs[name] = value
+        return kwargs
+
     async def run_workflow(
         self,
         workflow_name: str,
         *,
         site_ids: list[str] | None = None,
+        facets: list[str] | None = None,
+        force: bool = False,
         feedback_request: FeedbackRequest | None = None,
         max_items: int | None = None,
     ) -> WorkflowRun:
@@ -210,6 +269,8 @@ class WorkflowDispatcher:
             return await self._run_hosted_workflow(
                 workflow_name,
                 site_ids=site_ids,
+                facets=facets,
+                force=force,
                 max_items=max_items,
             )
 
@@ -221,6 +282,11 @@ class WorkflowDispatcher:
                 "decision_client": self._decision_client,
             }
             self._apply_max_items_kwarg(run_news_scout, kwargs, max_items)
+            self._apply_optional_kwarg(
+                run_news_scout, kwargs, "web_search_client", self._web_search_client
+            )
+            self._apply_optional_kwarg(run_news_scout, kwargs, "facets", facets)
+            self._apply_optional_kwarg(run_news_scout, kwargs, "force", force)
             return await run_news_scout(self._settings, self._storage, **kwargs)
         if workflow_name == "trusted_site_scout":
             kwargs = {
@@ -229,6 +295,13 @@ class WorkflowDispatcher:
                 "decision_client": self._decision_client,
             }
             self._apply_max_items_kwarg(run_trusted_site_scout, kwargs, max_items)
+            self._apply_optional_kwarg(
+                run_trusted_site_scout,
+                kwargs,
+                "web_search_client",
+                self._web_search_client,
+            )
+            self._apply_optional_kwarg(run_trusted_site_scout, kwargs, "force", force)
             return await run_trusted_site_scout(self._settings, self._storage, **kwargs)
         if workflow_name == "podcast_producer":
             kwargs = {
@@ -237,7 +310,9 @@ class WorkflowDispatcher:
                 "tts_client": self._tts_client,
             }
             self._apply_max_items_kwarg(run_podcast_producer, kwargs, max_items)
+            self._apply_optional_kwarg(run_podcast_producer, kwargs, "force", force)
             return await run_podcast_producer(self._settings, self._storage, **kwargs)
+        # Research Author is strictly offline: never pass web_search_client.
         kwargs = {
             "foundry_iq": self._foundry_iq,
             "llm": self._llm,
@@ -251,6 +326,8 @@ class WorkflowDispatcher:
         workflow_name: str,
         *,
         site_ids: list[str] | None = None,
+        facets: list[str] | None = None,
+        force: bool = False,
         max_items: int | None = None,
     ) -> WorkflowRun:
         started_at = utc_now_iso()
@@ -258,6 +335,10 @@ class WorkflowDispatcher:
         payload: dict[str, Any] = {"workflow": workflow_name}
         if site_ids:
             payload["site_ids"] = site_ids
+        if facets:
+            payload["facets"] = facets
+        if force:
+            payload["force"] = True
         if max_items is not None:
             payload["max_items"] = max_items
         try:
@@ -423,6 +504,7 @@ class AppContainer:
         *,
         storage: StorageRepository | None = None,
         foundry_iq: FoundryIQClient | None = None,
+        web_search_client: WebSearchClient | None = None,
         hosted_client: HostedAgentClient | None = None,
         llm: FoundryLLMClient | None = None,
         decision_client: SystemOneDecisionClient | None = None,
@@ -446,6 +528,7 @@ class AppContainer:
         self.settings = settings or Settings.from_env()
         self.storage = storage or create_storage_repository(self.settings)
         self.foundry_iq = foundry_iq or FoundryIQClient(self.settings, self.storage)
+        self.web_search_client = web_search_client or WebSearchClient(self.settings)
         self.hosted_client = hosted_client or HostedAgentClient(self.settings)
         self._owns_llm = llm is None
         self._owns_decision = decision_client is None
@@ -459,41 +542,39 @@ class AppContainer:
             self.storage,
             self.foundry_iq,
             self.hosted_client,
+            web_search_client=self.web_search_client,
             llm=self.llm,
             decision_client=self.decision_client,
             tts_client=self.tts_client,
         )
-        self.last_web_iq_sync: dict[str, Any] = {
-            "synced": False,
-            "mode": "azure_web_iq"
-            if self.foundry_iq.is_live_azure
-            else "local_registry",
-            "knowledge_source": self.settings.foundry_iq_web_ks,
-            "allowed_domains": [],
-            "blocked_domains": [],
-            "last_synced_at": None,
-            "detail": "Not synced since service startup.",
-        }
+        initial_sync = build_allowed_domains_status(
+            [],
+            [],
+            last_synced_at=None,
+            message="Ready to apply active trusted domains for Foundry web_search allowed_domains.",
+        )
+        self.last_allowed_domains_sync: dict[str, Any] = dict(initial_sync)
+        self.last_web_iq_sync: dict[str, Any] = dict(initial_sync)
 
     async def startup(self) -> None:
         self.settings.validate_live_llm_config()
         await self.storage.ensure_seeded()
         sites = await self.storage.list_sites()
-        allowed, blocked = compute_domain_lists(sites)
-        self.last_web_iq_sync = {
-            "synced": False,
-            "mode": "azure_web_iq"
-            if self.foundry_iq.is_live_azure
-            else "local_registry",
-            "knowledge_source": self.settings.foundry_iq_web_ks,
-            "allowed_domains": allowed,
-            "blocked_domains": blocked,
-            "last_synced_at": None,
-            "detail": "Ready to synchronize allowed/blocked domains with Foundry Web IQ.",
-        }
+        trusted_domains, excluded_domains = compute_domain_lists(sites)
+        status = build_allowed_domains_status(
+            trusted_domains,
+            excluded_domains,
+            last_synced_at=utc_now_iso(),
+            message="Trusted sites loaded for Foundry web_search allowed_domains.",
+        )
+        self.last_allowed_domains_sync = dict(status)
+        self.last_web_iq_sync = dict(status)
 
     async def shutdown(self) -> None:
         await self.hosted_client.close()
+        close_web_search = getattr(self.web_search_client, "close", None)
+        if callable(close_web_search):
+            await close_web_search()
         if not self._owns_llm and self.llm is not None:
             await self.llm.close()
         if not self._owns_decision and self.decision_client is not None:
@@ -507,88 +588,138 @@ class AppContainer:
         if callable(close_storage):
             await close_storage()
 
+    async def run_workflow(
+        self,
+        workflow_name: str,
+        *,
+        site_ids: list[str] | None = None,
+        facets: list[str] | None = None,
+        force: bool = False,
+        feedback_request: FeedbackRequest | None = None,
+        max_items: int | None = None,
+    ) -> WorkflowRun:
+        """Dispatch a workflow run through the configured local or hosted backend."""
+        return await self.dispatcher.run_workflow(
+            workflow_name,
+            site_ids=site_ids,
+            facets=facets,
+            force=force,
+            feedback_request=feedback_request,
+            max_items=max_items,
+        )
+
     async def sync_web_iq_for_sites(
         self, sites: list[SiteRecord]
     ) -> tuple[bool, dict[str, Any]]:
-        allowed, blocked = compute_domain_lists(sites)
-        now = utc_now_iso()
-        default_mode = (
-            "azure_web_iq" if self.foundry_iq.is_live_azure else "local_registry"
+        """Recompute active Foundry web_search allowed_domains from trusted sites (no network call)."""
+        trusted_domains, excluded_domains = compute_domain_lists(sites)
+        status = build_allowed_domains_status(
+            trusted_domains,
+            excluded_domains,
+            last_synced_at=utc_now_iso(),
+            message="Trusted sites updated for Foundry web_search allowed_domains.",
         )
-        try:
-            detail = await self.foundry_iq.sync_web_iq_domains(allowed, blocked)
-            synced = (
-                bool(detail.get("synced", True)) if isinstance(detail, dict) else True
-            )
-            result_detail = detail if isinstance(detail, dict) else {"result": detail}
-            self.last_web_iq_sync = {
-                "synced": synced,
-                "mode": str(result_detail.get("mode") or default_mode),
-                "knowledge_source": self.settings.foundry_iq_web_ks,
-                "allowed_domains": allowed,
-                "blocked_domains": blocked,
-                "last_synced_at": now,
-                "detail": str(
-                    result_detail.get("detail")
-                    or result_detail.get("message")
-                    or f"Synchronized {len(allowed)} allowed and {len(blocked)} blocked domains."
-                ),
-            }
-            return synced, result_detail
-        except Exception as exc:  # noqa: BLE001 — preserve storage write if external Web IQ sync fails
-            logger.warning("Web IQ sync failed (%s)", type(exc).__name__)
-            error_detail = {
-                "synced": False,
-                "mode": default_mode,
-                "knowledge_source": self.settings.foundry_iq_web_ks,
-                "allowed_domains": allowed,
-                "blocked_domains": blocked,
-                "error": "Web IQ synchronization failed; changes were persisted to Storage.",
-            }
-            self.last_web_iq_sync = {
-                "synced": False,
-                "mode": default_mode,
-                "knowledge_source": self.settings.foundry_iq_web_ks,
-                "allowed_domains": allowed,
-                "blocked_domains": blocked,
-                "last_synced_at": now,
-                "detail": error_detail["error"],
-            }
-            return False, error_detail
+        self.last_allowed_domains_sync = dict(status)
+        self.last_web_iq_sync = dict(status)
+        return True, dict(status)
 
     async def check_foundry_iq_health(self) -> dict[str, Any]:
+        """Report offline Foundry IQ Research Author KB / Blob KS health only."""
+        configured = bool((self.settings.search_endpoint or "").strip())
         health_fn = getattr(self.foundry_iq, "health_check", None)
         if callable(health_fn):
             try:
                 res = await health_fn()
                 if isinstance(res, dict):
-                    merged = dict(res)
-                    merged.setdefault(
-                        "detail",
-                        f"Foundry IQ ({merged.get('mode', 'azure_foundry_iq')}) "
-                        f"status: {merged.get('status', 'ok')}.",
+                    status_val = str(res.get("status") or "ready")
+                    research_kb = str(
+                        res.get("research_kb") or self.settings.foundry_iq_research_kb
                     )
-                    return merged
+                    blob_ks = str(
+                        res.get("blob_ks") or self.settings.foundry_iq_blob_ks
+                    )
+                    mode = str(
+                        res.get("mode")
+                        or ("azure_foundry_iq" if configured else "local_registry")
+                    )
+                    healthy = status_val in {"healthy", "ready", "ok", "configured"}
+                    cleaned: dict[str, Any] = {
+                        "status": status_val,
+                        "healthy": healthy,
+                        "mode": mode,
+                        "configured": bool(res.get("configured", configured)),
+                        "research_kb": research_kb,
+                        "blob_ks": blob_ks,
+                        "scope": "offline_research_author",
+                        "detail": str(
+                            res.get("detail")
+                            or (
+                                f"Offline Research Author KB '{research_kb}' "
+                                f"(blob source '{blob_ks}') status: {status_val}."
+                            )
+                        ),
+                    }
+                    if "http_status" in res:
+                        cleaned["http_status"] = res["http_status"]
+                    if "error" in res:
+                        cleaned["error"] = res["error"]
+                    return cleaned
             except Exception as exc:  # noqa: BLE001 — degrade gracefully in /api/status
                 logger.warning(
                     "Foundry IQ health_check failed (%s)", type(exc).__name__
                 )
                 return {
                     "status": "degraded",
-                    "configured": bool(self.settings.search_endpoint),
-                    "detail": "Foundry IQ health check failed.",
+                    "healthy": False,
+                    "mode": "azure_foundry_iq" if configured else "local_registry",
+                    "configured": configured,
+                    "research_kb": self.settings.foundry_iq_research_kb,
+                    "blob_ks": self.settings.foundry_iq_blob_ks,
+                    "scope": "offline_research_author",
+                    "detail": "Offline Research Author Foundry IQ health check failed.",
                 }
-        configured = bool((self.settings.search_endpoint or "").strip())
         return {
-            "status": "configured" if configured else "unconfigured",
+            "status": "configured" if configured else "ready",
+            "healthy": True,
+            "mode": "azure_foundry_iq" if configured else "local_registry",
             "configured": configured,
+            "research_kb": self.settings.foundry_iq_research_kb,
+            "blob_ks": self.settings.foundry_iq_blob_ks,
+            "scope": "offline_research_author",
             "detail": (
-                f"Configured for knowledge source '{self.settings.foundry_iq_web_ks}' and "
-                f"knowledge base '{self.settings.foundry_iq_research_kb}'."
+                f"Configured for offline Research Author KB '{self.settings.foundry_iq_research_kb}' "
+                f"and blob knowledge source '{self.settings.foundry_iq_blob_ks}'."
                 if configured
-                else "OUTSIDE_IN_SEARCH_ENDPOINT is not configured."
+                else (
+                    "OUTSIDE_IN_SEARCH_ENDPOINT is unset; offline Research Author uses "
+                    "local storage corpus retrieval."
+                )
             ),
         }
+
+
+def create_container(
+    settings: Settings | None = None,
+    *,
+    storage: StorageRepository | None = None,
+    foundry_iq: FoundryIQClient | None = None,
+    web_search_client: WebSearchClient | None = None,
+    hosted_client: HostedAgentClient | None = None,
+    llm: FoundryLLMClient | None = None,
+    decision_client: SystemOneDecisionClient | None = None,
+    tts_client: FoundryTTSClient | None = None,
+) -> AppContainer:
+    """Create a configured AppContainer (with optional DI overrides for tests)."""
+    return AppContainer(
+        settings=settings,
+        storage=storage,
+        foundry_iq=foundry_iq,
+        web_search_client=web_search_client,
+        hosted_client=hosted_client,
+        llm=llm,
+        decision_client=decision_client,
+        tts_client=tts_client,
+    )
 
 
 def get_container(request: Request) -> AppContainer:

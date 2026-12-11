@@ -19,6 +19,7 @@ AuthMode = Literal["managed-identity", "local-cli"]
 VALID_STORAGE_MODES: frozenset[str] = frozenset({"local", "azure_blob"})
 VALID_WORKFLOW_BACKENDS: frozenset[str] = frozenset({"local", "hosted"})
 VALID_AUTH_MODES: frozenset[str] = frozenset({"managed-identity", "local-cli"})
+VALID_REASONING_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high"})
 
 
 def _parse_bool(value: str | None, default: bool) -> bool:
@@ -89,13 +90,23 @@ class Settings:
     storage_container: str = "outside-in-insights"
     storage_resource_id: str = ""
 
-    # Foundry IQ (Azure AI Search) & Web IQ
+    # Foundry IQ (Azure AI Search — offline Research Author blob KB)
     search_endpoint: str = ""
     foundry_iq_api_version: str = "2025-11-01-preview"
     foundry_iq_blob_ks: str = "outside-in-blob-ks"
-    foundry_iq_web_ks: str = "outside-in-web-iq"
     foundry_iq_research_kb: str = "outside-in-research-kb"
-    foundry_iq_web_kb: str = "outside-in-web-kb"
+    # Deprecated: Web IQ now runs via Foundry Responses API `web_search` tool (`filters.allowed_domains`).
+    # Kept optional for non-breaking compatibility with legacy `.env` files during migration.
+    foundry_iq_web_ks: str = ""
+    foundry_iq_web_kb: str = ""
+
+    # Foundry Responses API Web IQ (`web_search`) discovery & development clustering controls
+    web_search_reasoning_effort: str = "medium"
+    web_search_companion_reasoning_effort: str = "low"
+    web_search_max_allowed_domains: int = 100
+    facet_sweep_cooldown_hours: int = 24
+    facet_sweep_overlap_hours: int = 2
+    development_merge_window_hours: int = 48
 
     # Optional User-Assigned Managed Identity client ID
     azure_client_id: str | None = None
@@ -139,7 +150,26 @@ class Settings:
             raise ValueError(f"max_revisions must be >= 0, got {self.max_revisions}")
         if self.unreachable_pause_days < 1:
             raise ValueError(f"unreachable_pause_days must be >= 1, got {self.unreachable_pause_days}")
+        self.web_search_reasoning_effort = self.web_search_reasoning_effort.strip().lower()
+        if self.web_search_reasoning_effort not in VALID_REASONING_EFFORTS:
+            raise ValueError(
+                f"Invalid OUTSIDE_IN_WEB_SEARCH_REASONING_EFFORT={self.web_search_reasoning_effort!r}; "
+                f"expected one of {sorted(VALID_REASONING_EFFORTS)}"
+            )
+        self.web_search_companion_reasoning_effort = (
+            self.web_search_companion_reasoning_effort.strip().lower()
+        )
+        if self.web_search_companion_reasoning_effort not in VALID_REASONING_EFFORTS:
+            raise ValueError(
+                "Invalid OUTSIDE_IN_WEB_SEARCH_COMPANION_REASONING_EFFORT="
+                f"{self.web_search_companion_reasoning_effort!r}; "
+                f"expected one of {sorted(VALID_REASONING_EFFORTS)}"
+            )
+        self.web_search_max_allowed_domains = max(1, min(100, int(self.web_search_max_allowed_domains)))
         for attr, min_val in (
+            ("facet_sweep_cooldown_hours", 0),
+            ("facet_sweep_overlap_hours", 0),
+            ("development_merge_window_hours", 1),
             ("eval_trend_window_size", 1),
             ("eval_trend_threshold", 1),
             ("eval_trend_cooldown_runs", 0),
@@ -248,14 +278,34 @@ class Settings:
             or "2025-11-01-preview",
             foundry_iq_blob_ks=env.get("OUTSIDE_IN_FOUNDRY_IQ_BLOB_KS", "outside-in-blob-ks").strip()
             or "outside-in-blob-ks",
-            foundry_iq_web_ks=env.get("OUTSIDE_IN_FOUNDRY_IQ_WEB_KS", "outside-in-web-iq").strip()
-            or "outside-in-web-iq",
+            foundry_iq_web_ks=env.get("OUTSIDE_IN_FOUNDRY_IQ_WEB_KS", "").strip(),
             foundry_iq_research_kb=env.get(
                 "OUTSIDE_IN_FOUNDRY_IQ_RESEARCH_KB", "outside-in-research-kb"
             ).strip()
             or "outside-in-research-kb",
-            foundry_iq_web_kb=env.get("OUTSIDE_IN_FOUNDRY_IQ_WEB_KB", "outside-in-web-kb").strip()
-            or "outside-in-web-kb",
+            foundry_iq_web_kb=env.get("OUTSIDE_IN_FOUNDRY_IQ_WEB_KB", "").strip(),
+            web_search_reasoning_effort=env.get("OUTSIDE_IN_WEB_SEARCH_REASONING_EFFORT", "medium").strip()
+            or "medium",
+            web_search_companion_reasoning_effort=env.get(
+                "OUTSIDE_IN_WEB_SEARCH_COMPANION_REASONING_EFFORT", "low"
+            ).strip()
+            or "low",
+            web_search_max_allowed_domains=max(
+                1,
+                min(
+                    100,
+                    _parse_int(env.get("OUTSIDE_IN_WEB_SEARCH_MAX_ALLOWED_DOMAINS"), 100, minimum=1),
+                ),
+            ),
+            facet_sweep_cooldown_hours=_parse_int(
+                env.get("OUTSIDE_IN_FACET_SWEEP_COOLDOWN_HOURS"), 24, minimum=0
+            ),
+            facet_sweep_overlap_hours=_parse_int(
+                env.get("OUTSIDE_IN_FACET_SWEEP_OVERLAP_HOURS"), 2, minimum=0
+            ),
+            development_merge_window_hours=_parse_int(
+                env.get("OUTSIDE_IN_DEVELOPMENT_MERGE_WINDOW_HOURS"), 48, minimum=1
+            ),
             azure_client_id=client_id,
             max_revisions=_parse_int(env.get("OUTSIDE_IN_MAX_REVISIONS"), 3, minimum=0),
             unreachable_pause_days=_parse_int(env.get("OUTSIDE_IN_UNREACHABLE_PAUSE_DAYS"), 3, minimum=1),

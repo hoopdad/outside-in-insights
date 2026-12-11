@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { AlertTriangle, Check, RotateCcw, ShieldAlert, Sparkles } from "lucide-react";
+import { AlertTriangle, Check, RefreshCw, RotateCcw, ShieldAlert, Sparkles } from "lucide-react";
+import { requeueCrawlItem, requeueDevelopment } from "../api/client";
 import type { NotificationKind, UserNotification } from "../types/api";
 import { formatAgentName, formatDateTime } from "../utils/format";
 
@@ -7,6 +8,12 @@ interface SystemNotificationsBannerProps {
   notifications: UserNotification[];
   onAcknowledge: (notificationId: string) => Promise<void>;
   onRevert: (notificationId: string) => Promise<void>;
+  onRequeueDevelopment?: (developmentId: string, notificationId: string) => Promise<void>;
+  onRequeueCrawl?: (itemId: string, notificationId: string) => Promise<void>;
+}
+
+function isInstructionNotification(kind: NotificationKind): boolean {
+  return kind === "instruction_updated" || kind === "eval_trend_rule_applied";
 }
 
 function getNotificationBadge(kind: NotificationKind): {
@@ -15,11 +22,18 @@ function getNotificationBadge(kind: NotificationKind): {
 } {
   switch (kind) {
     case "instruction_updated":
+    case "eval_trend_rule_applied":
       return {
         label: "Instruction Auto-Refined",
         className: "badge badge-teal",
       };
+    case "development_quarantined":
+      return {
+        label: "Development Quarantined",
+        className: "badge badge-amber",
+      };
     case "quarantine_alert":
+    case "crawl_quarantined":
       return {
         label: "Item Quarantined",
         className: "badge badge-amber",
@@ -57,6 +71,8 @@ export function SystemNotificationsBanner({
   notifications,
   onAcknowledge,
   onRevert,
+  onRequeueDevelopment,
+  onRequeueCrawl,
 }: SystemNotificationsBannerProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -84,8 +100,38 @@ export function SystemNotificationsBanner({
     }
   };
 
-  const hasInstructionRefinements = notifications.some(
-    (item) => item.kind === "instruction_updated",
+  const handleRequeueDevelopment = async (developmentId: string, notificationId: string) => {
+    if (busyId) return;
+    setBusyId(notificationId);
+    try {
+      if (onRequeueDevelopment) {
+        await onRequeueDevelopment(developmentId, notificationId);
+      } else {
+        await requeueDevelopment(developmentId);
+        await onAcknowledge(notificationId);
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRequeueCrawl = async (itemId: string, notificationId: string) => {
+    if (busyId) return;
+    setBusyId(notificationId);
+    try {
+      if (onRequeueCrawl) {
+        await onRequeueCrawl(itemId, notificationId);
+      } else {
+        await requeueCrawlItem(itemId);
+        await onAcknowledge(notificationId);
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const hasInstructionRefinements = notifications.some((item) =>
+    isInstructionNotification(item.kind),
   );
 
   return (
@@ -108,7 +154,8 @@ export function SystemNotificationsBanner({
           </h2>
           <p className="system-notifications-desc">
             Automated evaluation trend refinements and pipeline safeguards are logged transparently
-            so you can inspect, acknowledge, or revert live instruction changes in one click.
+            so you can inspect, acknowledge, requeue, or revert live instruction changes in one
+            click.
           </p>
         </div>
       </div>
@@ -126,10 +173,18 @@ export function SystemNotificationsBanner({
           const quarantineReason =
             readStringDetail(details, "quarantine_reason") ??
             readStringDetail(details, "reason");
-          const canRevert =
-            notif.kind === "instruction_updated" &&
-            Boolean(notif.addendum_id) &&
-            !notif.reverted;
+          const developmentId =
+            notif.development_id?.trim() || readStringDetail(details, "development_id");
+          const crawlItemId =
+            readStringDetail(details, "item_id") ?? readStringDetail(details, "crawl_item_id");
+
+          const isInstruction = isInstructionNotification(notif.kind);
+          const canRevert = isInstruction && Boolean(notif.addendum_id) && !notif.reverted;
+          const canRequeueDevelopment =
+            notif.kind === "development_quarantined" && Boolean(developmentId);
+          const canRequeueCrawl =
+            (notif.kind === "quarantine_alert" || notif.kind === "crawl_quarantined") &&
+            Boolean(crawlItemId);
 
           return (
             <li
@@ -139,7 +194,7 @@ export function SystemNotificationsBanner({
               <div className="system-notification-top">
                 <div className="system-notification-badges">
                   <span className={badge.className}>
-                    {notif.kind === "instruction_updated" ? (
+                    {isInstruction ? (
                       <Sparkles size={11} aria-hidden="true" />
                     ) : (
                       <ShieldAlert size={11} aria-hidden="true" />
@@ -196,9 +251,35 @@ export function SystemNotificationsBanner({
               </div>
 
               <div className="system-notification-actions">
+                {canRequeueDevelopment && developmentId && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={isBusy}
+                    onClick={() => void handleRequeueDevelopment(developmentId, notif.id)}
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                    <span>Requeue Development</span>
+                  </button>
+                )}
+
+                {canRequeueCrawl && crawlItemId && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={isBusy}
+                    onClick={() => void handleRequeueCrawl(crawlItemId, notif.id)}
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                    <span>Requeue Crawl Item</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
+                  className={
+                    canRequeueDevelopment ? "btn btn-sm" : "btn btn-primary btn-sm"
+                  }
                   disabled={isBusy}
                   onClick={() => void handleAcknowledge(notif.id)}
                 >

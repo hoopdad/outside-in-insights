@@ -19,11 +19,14 @@ NotificationKind = Literal[
     "instruction_updated",
     "site_unreachable",
     "quarantine_alert",
+    "development_quarantined",
     "system_health",
 ]
 NotificationSeverity = Literal["info", "warning", "action_required"]
 SiteStatus = Literal["trusted", "suggested", "excluded"]
 HealthStatus = Literal["healthy", "degraded", "paused"]
+DevelopmentStatus = Literal["pending_draft", "drafted", "failed", "quarantined"]
+ClaimSection = Literal["two_sentences", "two_paragraphs", "two_pages", "trends_to_watch"]
 AutoApprovalRule = Literal[
     "gov_domain",
     "fortune500_ssl_gov_filing",
@@ -197,6 +200,133 @@ class RelatedArticleRef(BaseModel):
     connection: str
 
 
+class EvidenceRecord(BaseModel):
+    """Claim-level evidence captured by News Scout via Foundry web_search (Web IQ)."""
+
+    id: str
+    facet: str
+    claim: str
+    quote: str
+    quote_source_label: str = "quoted by agent from source"
+    url: str
+    title: str
+    domain: str
+    site_id: str | None = None
+    reported_published_at: str = "unknown"
+    first_seen_at: datetime
+    sweep_run_id: str
+    development_hint: str = ""
+    search_queries: list[str] = Field(default_factory=list)
+    dedupe_key: str = ""
+
+
+class Development(BaseModel):
+    """Clustered multi-source development synthesized offline from the Evidence Ledger."""
+
+    id: str
+    facets: list[str] = Field(default_factory=list)
+    title: str
+    summary_hint: str = ""
+    evidence_ids: list[str] = Field(default_factory=list)
+    status: DevelopmentStatus = "pending_draft"
+    story_parent_id: str | None = None
+    story_parent_title: str | None = None
+    story_parent_article_id: str | None = None
+    article_id: str | None = None
+    first_seen_at: datetime
+    last_updated_at: datetime
+    importance_score: float = 0.0
+    breadth_score: float = 0.0
+    novelty_score: float = 0.0
+    attempt_count: int = 0
+    last_error: str | None = None
+    next_retry_after: datetime | None = None
+    quarantined_at: datetime | None = None
+    quarantine_reason: str | None = None
+
+
+class ClaimCitation(BaseModel):
+    """Explicit sentence-to-evidence provenance mapping verified before publication."""
+
+    sentence: str
+    evidence_ids: list[str] = Field(default_factory=list)
+    section: ClaimSection = "two_paragraphs"
+
+
+class EvidenceSummaryRef(BaseModel):
+    """Compact citation snapshot embedded on published briefs and podcast trend segments."""
+
+    id: str
+    claim: str
+    quote: str
+    quote_source_label: str = "quoted by agent from source"
+    url: str
+    title: str
+    domain: str
+    reported_published_at: str = "unknown"
+    facet: str = ""
+
+
+class FacetSweepRecord(BaseModel):
+    """Audit and telemetry record for one News Scout daily facet sweep."""
+
+    id: str
+    facet: str
+    facet_key: str
+    started_at: datetime
+    completed_at: datetime
+    window_start: datetime
+    allowed_domains: list[str] = Field(default_factory=list)
+    domain_chunks: int = 1
+    web_search_requests: int = 0
+    companion_web_search_requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int = 0
+    evidence_ids: list[str] = Field(default_factory=list)
+    dropped_uncited_count: int = 0
+    dropped_untrusted_count: int = 0
+    deduped_count: int = 0
+    consulted_sources_count: int = 0
+    companion_candidate_domains: list[str] = Field(default_factory=list)
+    clustered: bool = False
+    clustered_at: datetime | None = None
+
+
+class FacetCooldownRecord(BaseModel):
+    """Per-facet 24h sweep cooldown and last-run telemetry state."""
+
+    facet: str
+    facet_key: str
+    last_swept_at: datetime | None = None
+    last_sweep_run_id: str | None = None
+    last_evidence_count: int = 0
+    last_web_search_requests: int = 0
+
+
+class CompanionCandidateRecord(BaseModel):
+    """Non-trusted domain surfaced by News Scout's open companion search for Site Scout vetting."""
+
+    domain: str
+    url: str
+    title: str = ""
+    facet: str = ""
+    sweep_run_id: str = ""
+    discovered_at: datetime
+    consumed_at: datetime | None = None
+
+
+class PodcastTrendsSegment(BaseModel):
+    """Closing 'Trends to Watch' segment authored offline with claim-level provenance."""
+
+    title: str = "Trends to Watch"
+    spoken_script: str = ""
+    transition_in: str = ""
+    claims: list[ClaimCitation] = Field(default_factory=list)
+    evidence_refs: list[EvidenceSummaryRef] = Field(default_factory=list)
+    development_ids: list[str] = Field(default_factory=list)
+
+
 class ResearchArticle(BaseModel):
     """Research synthesis authored strictly offline from Azure Storage + Foundry IQ."""
 
@@ -216,6 +346,12 @@ class ResearchArticle(BaseModel):
     source_urls: list[SourceRef] = Field(default_factory=list)
     related_articles: list[RelatedArticleRef] = Field(default_factory=list)
     evaluation: EvaluationResult
+    development_id: str | None = None
+    claims: list[ClaimCitation] = Field(default_factory=list)
+    evidence_refs: list[EvidenceSummaryRef] = Field(default_factory=list)
+    story_parent_id: str | None = None
+    story_parent_title: str | None = None
+    story_parent_article_id: str | None = None
 
 
 class FeedbackRequest(BaseModel):
@@ -269,6 +405,7 @@ class TopStoryRef(BaseModel):
     recorded_at: str = Field(default_factory=utc_now_iso)
     topics: list[str] = Field(default_factory=list)
     importance_score: float = Field(default=0.0, ge=0.0, le=100.0)
+    development_id: str | None = None
 
 
 class TopStoryStock(BaseModel):
@@ -326,6 +463,7 @@ class PodcastStorySegment(BaseModel):
     transition_in: str = ""
     segment_blob_path: str | None = None
     duration_seconds: float = Field(default=0.0, ge=0.0)
+    development_id: str | None = None
 
 
 class PodcastEpisode(BaseModel):
@@ -354,6 +492,8 @@ class PodcastEpisode(BaseModel):
     duration_seconds: float = Field(default=0.0, ge=0.0)
     language: str = "en"
     evaluation: EvaluationResult | None = None
+    trends_to_watch: PodcastTrendsSegment | None = None
+    selection_mode: str = "weekly_rerank"
 
 
 class WorkflowLease(BaseModel):
@@ -373,6 +513,8 @@ class CandidateInspectionRecord(BaseModel):
     last_inspected_at: datetime
     outcome: str
     cooldown_until: datetime
+    source_kind: str = "outbound_link"
+    discovered_from_facet: str | None = None
 
 
 class EvalRunOutcome(BaseModel):
@@ -422,6 +564,7 @@ class UserNotification(BaseModel):
     message: str
     details: dict[str, Any] = Field(default_factory=dict)
     addendum_id: str | None = None
+    development_id: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     acknowledged: bool = False
     acknowledged_at: datetime | None = None
@@ -457,3 +600,14 @@ class SystemHealthMetrics(BaseModel):
     unacknowledged_notifications: int
     active_leases: list[str]
     eval_trends: list[AgentEvalTrendSummary]
+    evidence_count: int = 0
+    developments_pending: int = 0
+    developments_drafted: int = 0
+    developments_quarantined: int = 0
+    unclustered_sweeps: int = 0
+    last_sweep_web_search_requests: int = 0
+    total_web_search_requests_7d: int = 0
+
+
+# Backwards- and cross-module alias matching domain terminology.
+SystemHealthSummary = SystemHealthMetrics

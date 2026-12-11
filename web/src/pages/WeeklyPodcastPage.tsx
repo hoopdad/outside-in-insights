@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import {
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ExternalLink,
   FileText,
   Headphones,
   Mic,
   Play,
+  Quote,
   Radio,
   ShieldCheck,
+  TrendingUp,
   User,
   Volume2,
   X,
@@ -16,16 +20,41 @@ import {
 } from "lucide-react";
 import { apiClient, ApiError } from "../api/client";
 import { FeedbackCard, FeedbackToggleButton } from "../components/FeedbackCard";
-import type { PodcastEpisode, PodcastsResponse } from "../types/api";
+import type {
+  EvidenceSummaryRef,
+  PodcastEpisode,
+  PodcastsResponse,
+  PodcastTrendsSegment,
+} from "../types/api";
 import {
+  extractHostname,
   formatAudioFormat,
   formatDateShort,
   formatDuration,
   formatFileSize,
+  isSafeHttpUrl,
   isSafeMediaUrl,
   normalizeScorePercent,
   parseRichBlocks,
 } from "../utils/format";
+
+function formatReportedPublishedAt(raw?: string | null): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed || trimmed.toLowerCase() === "unknown") {
+    return "Date unknown";
+  }
+  return formatDateShort(trimmed);
+}
+
+function hasTrendsContent(trends: PodcastTrendsSegment | null | undefined): trends is PodcastTrendsSegment {
+  if (!trends) return false;
+  return Boolean(
+    trends.spoken_script?.trim() ||
+      trends.transition_in?.trim() ||
+      (trends.claims && trends.claims.length > 0) ||
+      (trends.evidence_refs && trends.evidence_refs.length > 0),
+  );
+}
 
 interface WeeklyPodcastPageProps {
   refreshToken: number;
@@ -394,6 +423,229 @@ function PodcastEpisodeCard({ episode, isLead }: PodcastEpisodeCardProps) {
         </section>
       )}
 
+      {hasTrendsContent(episode.trends_to_watch) && (() => {
+        const trends = episode.trends_to_watch;
+        const trendsTitle = trends.title?.trim() || "Trends to Watch";
+        const trendsClaims = trends.claims ?? [];
+        const trendsEvidence = trends.evidence_refs ?? [];
+        const trendsEvidenceById = new Map<string, EvidenceSummaryRef>();
+        for (const ev of trendsEvidence) {
+          if (ev.id) {
+            trendsEvidenceById.set(ev.id, ev);
+          }
+        }
+        const scriptBlocks = trends.spoken_script?.trim()
+          ? parseRichBlocks(trends.spoken_script.trim())
+          : [];
+        const citationCount = trendsClaims.length > 0 ? trendsClaims.length : trendsEvidence.length;
+
+        return (
+          <section
+            className="podcast-trends-section"
+            aria-labelledby={`${uid}-trends-heading`}
+          >
+            <div className="podcast-trends-header">
+              <h4 id={`${uid}-trends-heading`} className="podcast-trends-title">
+                <TrendingUp size={15} aria-hidden="true" />
+                <span>{trendsTitle}</span>
+              </h4>
+              {citationCount > 0 && (
+                <span className="badge badge-teal mono">
+                  {citationCount} {citationCount === 1 ? "citation" : "citations"}
+                </span>
+              )}
+            </div>
+
+            {trends.transition_in?.trim() && (
+              <p className="podcast-story-segue" aria-label="Trends to Watch transition">
+                <span className="podcast-story-segue-label">Closing Segue</span>
+                <span>&ldquo;{trends.transition_in.trim()}&rdquo;</span>
+              </p>
+            )}
+
+            {scriptBlocks.length > 0 && (
+              <div className="podcast-trends-script">
+                {scriptBlocks.map((block, blockIdx) => {
+                  if (block.type === "heading") {
+                    return <h5 key={blockIdx}>{block.text}</h5>;
+                  }
+                  if (block.type === "list") {
+                    return (
+                      <ul key={blockIdx}>
+                        {block.items.map((item, itemIdx) => (
+                          <li key={itemIdx}>{item}</li>
+                        ))}
+                      </ul>
+                    );
+                  }
+                  return <p key={blockIdx}>{block.text}</p>;
+                })}
+              </div>
+            )}
+
+            {(trendsClaims.length > 0 || trendsEvidence.length > 0) && (
+              <div
+                className="podcast-trends-citations"
+                aria-label="Trends to Watch claim-level citations"
+              >
+                <h5 className="references-section-heading">
+                  <Quote size={13} aria-hidden="true" />
+                  <span>Claim-Level Citations ({citationCount})</span>
+                </h5>
+
+                <ol className="claim-citation-list">
+                  {trendsClaims.length > 0
+                    ? trendsClaims.map((claim, claimIdx) => {
+                        const seenIds = new Set<string>();
+                        const linkedRefs: EvidenceSummaryRef[] = [];
+                        for (const evId of claim.evidence_ids ?? []) {
+                          if (seenIds.has(evId)) continue;
+                          seenIds.add(evId);
+                          const found = trendsEvidenceById.get(evId);
+                          if (found) linkedRefs.push(found);
+                        }
+
+                        return (
+                          <li key={`trend-claim-${claimIdx}`} className="claim-citation-card">
+                            <div className="claim-citation-header">
+                              <span className="citation-index mono" aria-hidden="true">
+                                T{claimIdx + 1}
+                              </span>
+                              <p className="claim-citation-sentence">{claim.sentence}</p>
+                            </div>
+
+                            {linkedRefs.length > 0 && (
+                              <ul className="claim-evidence-list">
+                                {linkedRefs.map((ev) => {
+                                  const evDomain = ev.domain?.trim() || extractHostname(ev.url);
+                                  const safeEvUrl = isSafeHttpUrl(ev.url) ? ev.url : null;
+                                  const reportedDate = formatReportedPublishedAt(
+                                    ev.reported_published_at,
+                                  );
+                                  const provenanceLabel =
+                                    ev.quote_source_label?.trim() ||
+                                    "quoted by agent from source";
+
+                                  return (
+                                    <li key={ev.id} className="claim-evidence-entry">
+                                      {ev.quote?.trim() && (
+                                        <blockquote className="claim-quote-block">
+                                          <p className="claim-quote-text">
+                                            &ldquo;{ev.quote.trim()}&rdquo;
+                                          </p>
+                                          <footer className="claim-quote-footer">
+                                            <span className="quote-provenance-label">
+                                              {provenanceLabel}
+                                            </span>
+                                          </footer>
+                                        </blockquote>
+                                      )}
+
+                                      <div className="claim-source-meta">
+                                        {safeEvUrl ? (
+                                          <a
+                                            href={safeEvUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="citation-link"
+                                          >
+                                            <span>{ev.title?.trim() || evDomain || ev.url}</span>
+                                            <ExternalLink size={13} aria-hidden="true" />
+                                          </a>
+                                        ) : (
+                                          <span className="citation-link">
+                                            {ev.title?.trim() || evDomain || ev.url}
+                                          </span>
+                                        )}
+
+                                        <div className="citation-meta-row">
+                                          {evDomain && (
+                                            <span className="badge badge-neutral mono">
+                                              {evDomain}
+                                            </span>
+                                          )}
+                                          <span className="citation-date">
+                                            <Calendar size={12} aria-hidden="true" />
+                                            <span>{reportedDate}</span>
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                          </li>
+                        );
+                      })
+                    : trendsEvidence.map((ev, evIdx) => {
+                        const evDomain = ev.domain?.trim() || extractHostname(ev.url);
+                        const safeEvUrl = isSafeHttpUrl(ev.url) ? ev.url : null;
+                        const reportedDate = formatReportedPublishedAt(ev.reported_published_at);
+                        const provenanceLabel =
+                          ev.quote_source_label?.trim() || "quoted by agent from source";
+
+                        return (
+                          <li key={ev.id || `trend-ev-${evIdx}`} className="claim-citation-card">
+                            <div className="claim-citation-header">
+                              <span className="citation-index mono" aria-hidden="true">
+                                T{evIdx + 1}
+                              </span>
+                              <p className="claim-citation-sentence">{ev.claim}</p>
+                            </div>
+
+                            <div className="claim-evidence-entry">
+                              {ev.quote?.trim() && (
+                                <blockquote className="claim-quote-block">
+                                  <p className="claim-quote-text">
+                                    &ldquo;{ev.quote.trim()}&rdquo;
+                                  </p>
+                                  <footer className="claim-quote-footer">
+                                    <span className="quote-provenance-label">
+                                      {provenanceLabel}
+                                    </span>
+                                  </footer>
+                                </blockquote>
+                              )}
+
+                              <div className="claim-source-meta">
+                                {safeEvUrl ? (
+                                  <a
+                                    href={safeEvUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="citation-link"
+                                  >
+                                    <span>{ev.title?.trim() || evDomain || ev.url}</span>
+                                    <ExternalLink size={13} aria-hidden="true" />
+                                  </a>
+                                ) : (
+                                  <span className="citation-link">
+                                    {ev.title?.trim() || evDomain || ev.url}
+                                  </span>
+                                )}
+
+                                <div className="citation-meta-row">
+                                  {evDomain && (
+                                    <span className="badge badge-neutral mono">{evDomain}</span>
+                                  )}
+                                  <span className="citation-date">
+                                    <Calendar size={12} aria-hidden="true" />
+                                    <span>{reportedDate}</span>
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          </li>
+                        );
+                      })}
+                </ol>
+              </div>
+            )}
+          </section>
+        );
+      })()}
+
       <div className="podcast-transcript-section">
         <button
           type="button"
@@ -491,8 +743,9 @@ export function WeeklyPodcastPage({
     }
   };
 
-  const stockMax = Math.max(1, data?.stock.max_size ?? 7);
-  const stockCount = Math.max(0, data?.stock.count ?? 0);
+  const stock = data?.top_story_stock ?? data?.stock;
+  const stockMax = Math.max(1, stock?.max_size ?? 7);
+  const stockCount = Math.max(0, stock?.count ?? stock?.entries.length ?? 0);
   const retentionLimit = Math.max(1, data?.retention_limit ?? 4);
   const sortedEpisodes = [...(data?.episodes ?? [])]
     .sort(
@@ -501,7 +754,8 @@ export function WeeklyPodcastPage({
     .slice(0, retentionLimit);
 
   const activeRegion = (data?.next_voice.voice_region ?? "US").toUpperCase();
-  const listenerName = data?.last_listener_name?.trim() || "friend";
+  const listenerName =
+    data?.current_listener?.trim() || data?.last_listener_name?.trim() || "friend";
 
   return (
     <div className="page-stack">
@@ -509,9 +763,9 @@ export function WeeklyPodcastPage({
         <div>
           <h2 className="section-title">Weekly Podcast</h2>
           <p className="section-lead">
-            Sunday audio digest draining the 7-day Top-Story Stock into a narrated broadcast with
-            rotating US, UK, and AUS hosts, streamed directly via HTTP Range from Azure Blob
-            Storage.
+            Sunday audio digest re-ranking the week&apos;s developments by novelty × breadth into a
+            Top-7 broadcast with a closing Trends to Watch segment and rotating US, UK, and AUS
+            hosts, streamed directly via HTTP Range from Azure Blob Storage.
           </p>
         </div>
 
@@ -553,22 +807,24 @@ export function WeeklyPodcastPage({
 
       {loading && !data ? (
         <div className="state-card" role="status">
-          Loading Weekly Podcast broadcasts and 7-day Top-Story Stock…
+          Loading Weekly Podcast broadcasts and End-of-Week Top-7 Re-Ranking stock…
         </div>
       ) : (
         <>
-          {data && (
+          {data && stock && (
             <section
               className="podcast-ribbon"
               aria-label="Weekly Podcast Stock and Flow status"
             >
               <div className="podcast-ribbon-main">
-                <div className="podcast-ribbon-eyebrow">7-Day Top-Story Stock &amp; Flow</div>
+                <div className="podcast-ribbon-eyebrow">
+                  End-of-Week Top-7 Re-Ranking (novelty × breadth)
+                </div>
 
                 <div
                   className="podcast-stock-meter"
                   role="progressbar"
-                  aria-label="Top-Story Stock queue"
+                  aria-label="Top-7 Re-Ranked Developments Stock"
                   aria-valuenow={Math.min(stockCount, stockMax)}
                   aria-valuemin={0}
                   aria-valuemax={stockMax}
@@ -577,7 +833,7 @@ export function WeeklyPodcastPage({
                     {Array.from({ length: stockMax }, (_, idx) => {
                       const isFilled = idx < stockCount;
                       const isTip = stockCount > 0 && idx === Math.min(stockCount, stockMax) - 1;
-                      const entry = data.stock.entries[idx];
+                      const entry = stock.entries[idx];
                       return (
                         <span
                           key={idx}
@@ -593,16 +849,16 @@ export function WeeklyPodcastPage({
                   </div>
                   <div className="podcast-stock-summary">
                     <strong className="tabular-num">
-                      {stockCount} / {stockMax} stories queued for next broadcast
+                      {stockCount} / {stockMax} top developments ranked for next broadcast
                     </strong>
                     <span className="podcast-stock-flow-meta mono">
-                      Inflow {data.stock.inflow_total} · Drained {data.stock.drained_total} ·
-                      Retention {retentionLimit} episodes
+                      Weekly re-rank (novelty × breadth) · Inflow {stock.inflow_total} · Drained{" "}
+                      {stock.drained_total} · Retention {retentionLimit} episodes
                     </span>
                   </div>
                 </div>
 
-                {data.stock.entries.length > 0 ? (
+                {stock.entries.length > 0 ? (
                   <div className="podcast-stock-queue">
                     <button
                       type="button"
@@ -612,8 +868,10 @@ export function WeeklyPodcastPage({
                       onClick={() => setQueueExpanded((prev) => !prev)}
                     >
                       <span>
-                        {queueExpanded ? "Hide queued stories" : "Show queued stories"} (
-                        {data.stock.entries.length})
+                        {queueExpanded
+                          ? "Hide top-7 ranked developments"
+                          : "Show top-7 ranked developments"}{" "}
+                        ({stock.entries.length})
                       </span>
                       {queueExpanded ? (
                         <ChevronUp size={14} aria-hidden="true" />
@@ -626,9 +884,9 @@ export function WeeklyPodcastPage({
                       <ol
                         id="podcast-queued-stories"
                         className="podcast-stock-list"
-                        aria-label="Queued top stories for next broadcast"
+                        aria-label="Top-7 ranked developments for next broadcast"
                       >
-                        {data.stock.entries.map((entry, idx) => (
+                        {stock.entries.map((entry, idx) => (
                           <li key={entry.article_id} className="podcast-stock-list-item">
                             <span className="podcast-stock-item-num mono" aria-hidden="true">
                               {String(idx + 1).padStart(2, "0")}
@@ -647,8 +905,9 @@ export function WeeklyPodcastPage({
                   </div>
                 ) : (
                   <p className="podcast-stock-empty-note">
-                    Stock is currently empty — each day&apos;s Top Story from Research Author flows
-                    into this 7-story queue automatically.
+                    No developments ranked for this week yet — News Scout and Research Author build
+                    the week&apos;s developments for End-of-Week Top-7 Re-Ranking (novelty ×
+                    breadth).
                   </p>
                 )}
               </div>
@@ -708,14 +967,16 @@ export function WeeklyPodcastPage({
               </div>
               <h3 className="empty-news-title">No weekly podcast episodes produced yet</h3>
               <p className="empty-news-copy">
-                Each day&apos;s Top Story flows into the 7-day <strong>Top-Story Stock</strong>.
-                Every Sunday at <strong>08:00 UTC</strong>, <strong>Podcast Producer</strong> drains
-                the queue into a narrated broadcast with rotating <strong>US → UK → AUS</strong>{" "}
-                hosts, retaining the latest {retentionLimit} episodes in Azure Blob Storage.
+                Every Sunday at <strong>08:00 UTC</strong>, <strong>Podcast Producer</strong>{" "}
+                performs an <strong>End-of-Week Top-7 Re-Ranking</strong> (
+                <code>novelty × breadth</code>) of the week&apos;s developments, writes a
+                citation-validated <strong>Trends to Watch</strong> closing segment, and narrates
+                the broadcast with rotating <strong>US → UK → AUS</strong> hosts, retaining the
+                latest {retentionLimit} episodes in Azure Blob Storage.
               </p>
               <p className="empty-news-schedule tabular-num">
-                Currently <strong>{stockCount}</strong> of <strong>{stockMax}</strong> top stories
-                in stock for the next broadcast.
+                Currently <strong>{stockCount}</strong> of <strong>{stockMax}</strong> top
+                developments ranked for the next broadcast.
               </p>
               <div className="empty-news-actions">
                 <button

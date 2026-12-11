@@ -15,6 +15,8 @@ router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 
 class WorkflowRunPayload(BaseModel):
     site_ids: list[str] | None = None
+    facets: list[str] | None = None
+    force: bool = False
     max_items: int | None = Field(default=None, ge=1, le=50)
     message: str | None = Field(default=None, max_length=2000)
     target_type: Literal["article", "site", "adhoc"] = "adhoc"
@@ -44,6 +46,12 @@ async def run_workflow(
 
     feedback_req: FeedbackRequest | None = None
     site_ids: list[str] | None = payload.site_ids if payload else None
+    facets: list[str] | None = (
+        [f.strip() for f in payload.facets if isinstance(f, str) and f.strip()]
+        if payload and payload.facets is not None
+        else None
+    )
+    force: bool = bool(payload.force) if payload else False
     max_items: int | None = payload.max_items if payload else None
 
     if workflow_name == "feedback_provider":
@@ -60,9 +68,11 @@ async def run_workflow(
             target_label=payload.target_label if payload else None,
         )
 
-    return await container.dispatcher.run_workflow(
+    return await container.run_workflow(
         workflow_name,
         site_ids=site_ids,
+        facets=facets,
+        force=force,
         feedback_request=feedback_req,
         max_items=max_items,
     )

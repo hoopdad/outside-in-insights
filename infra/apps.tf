@@ -153,16 +153,20 @@ resource "azurerm_container_app" "api" {
         value = var.foundry_iq_blob_ks_name
       }
       env {
-        name  = "OUTSIDE_IN_FOUNDRY_IQ_WEB_KS"
-        value = var.foundry_iq_web_ks_name
-      }
-      env {
         name  = "OUTSIDE_IN_FOUNDRY_IQ_RESEARCH_KB"
         value = var.foundry_iq_research_kb_name
       }
       env {
-        name  = "OUTSIDE_IN_FOUNDRY_IQ_WEB_KB"
-        value = var.foundry_iq_web_kb_name
+        name  = "OUTSIDE_IN_WEB_SEARCH_REASONING_EFFORT"
+        value = var.web_search_reasoning_effort
+      }
+      env {
+        name  = "OUTSIDE_IN_FACET_SWEEP_COOLDOWN_HOURS"
+        value = tostring(var.facet_sweep_cooldown_hours)
+      }
+      env {
+        name  = "OUTSIDE_IN_WEB_SEARCH_MAX_ALLOWED_DOMAINS"
+        value = tostring(var.web_search_max_allowed_domains)
       }
       env {
         name  = "OUTSIDE_IN_HOSTED_NEWS_SCOUT"

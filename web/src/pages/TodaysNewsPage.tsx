@@ -125,6 +125,52 @@ export function TodaysNewsPage({
     }
   };
 
+  const handleRequeueDevelopment = async (developmentId: string, notificationId: string) => {
+    setError(null);
+    try {
+      const res = await apiClient.requeueDevelopment(developmentId);
+      setSystemNotifications((prev) => {
+        const next = prev.filter(
+          (item) =>
+            item.id !== notificationId &&
+            item.development_id !== developmentId &&
+            item.details?.development_id !== developmentId,
+        );
+        onSystemNotificationsCountChange?.(next.length);
+        return next;
+      });
+      setBannerMessage(res.message || `Development '${developmentId}' requeued for drafting.`);
+      onDataMutated?.();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Could not requeue quarantined development.",
+      );
+    }
+  };
+
+  const handleRequeueCrawlItem = async (itemId: string, notificationId: string) => {
+    setError(null);
+    try {
+      await apiClient.requeueCrawlItem(itemId);
+      await apiClient.acknowledgeNotification(notificationId).catch(() => undefined);
+      setSystemNotifications((prev) => {
+        const next = prev.filter((item) => item.id !== notificationId);
+        onSystemNotificationsCountChange?.(next.length);
+        return next;
+      });
+      setBannerMessage(`Crawl item '${itemId}' requeued for processing.`);
+      onDataMutated?.();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Could not requeue quarantined crawl item.",
+      );
+    }
+  };
+
   const handleSearchSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setPage(1);
@@ -177,6 +223,40 @@ export function TodaysNewsPage({
     }
   };
 
+  const handleSelectStoryParent = async (
+    parentArticleId?: string | null,
+    parentDevelopmentId?: string | null,
+  ) => {
+    if (parentArticleId) {
+      await handleSelectRelatedArticle(parentArticleId);
+      return;
+    }
+    if (!parentDevelopmentId) return;
+
+    const loadedArticles = [
+      ...(data?.top_story ? [data.top_story] : []),
+      ...(data?.items ?? []),
+    ];
+    const matchingLoaded = loadedArticles.find(
+      (item) => item.development_id === parentDevelopmentId || item.id === parentDevelopmentId,
+    );
+    if (matchingLoaded) {
+      await handleSelectRelatedArticle(matchingLoaded.id);
+      return;
+    }
+
+    try {
+      const dev = await apiClient.getDevelopment(parentDevelopmentId);
+      if (dev.article_id) {
+        await handleSelectRelatedArticle(dev.article_id);
+        return;
+      }
+      setBannerMessage(`Earlier development "${dev.title}" has not been drafted as an article yet.`);
+    } catch {
+      await handleSelectRelatedArticle(parentDevelopmentId);
+    }
+  };
+
   const articles = data?.items ?? [];
   const topStory =
     !appliedSearch && page === 1 && data?.top_story ? data.top_story : null;
@@ -213,6 +293,8 @@ export function TodaysNewsPage({
           notifications={systemNotifications}
           onAcknowledge={handleAcknowledgeNotification}
           onRevert={handleRevertNotification}
+          onRequeueDevelopment={handleRequeueDevelopment}
+          onRequeueCrawl={handleRequeueCrawlItem}
         />
       )}
 
@@ -258,6 +340,7 @@ export function TodaysNewsPage({
                 variant="top-story"
                 highlighted={highlightedId === topStory.id}
                 onSelectRelatedArticle={handleSelectRelatedArticle}
+                onSelectStoryParent={handleSelectStoryParent}
               />
             </section>
           )}
@@ -282,6 +365,7 @@ export function TodaysNewsPage({
                 variant="feed"
                 highlighted
                 onSelectRelatedArticle={handleSelectRelatedArticle}
+                onSelectStoryParent={handleSelectStoryParent}
               />
             </section>
           )}
@@ -340,13 +424,14 @@ export function TodaysNewsPage({
                 <h3 className="empty-news-title">No research briefings published yet</h3>
                 <p className="empty-news-copy">
                   No mock or demo articles are seeded in this deployment. Every brief is discovered
-                  live from your trusted Web IQ sources by <strong>News Scout</strong> and authored
-                  offline from Foundry IQ by <strong>Research Author</strong>.
+                  live across your trusted Web IQ <code>allowed_domains</code> by{" "}
+                  <strong>News Scout</strong> and synthesized offline from the Evidence Ledger &amp;
+                  Foundry IQ Research KB by <strong>Research Author</strong>.
                 </p>
                 <p className="empty-news-schedule">
                   Open <strong>Goals &amp; Loops</strong> to trigger News Scout and Research Author
-                  immediately, or wait for the next 1-minute scheduled cycle (Every 1 min • max 1
-                  item per run).
+                  immediately, or wait for the next 1-minute scheduled tick (1 due goal facet/run
+                  with 24h cooldown; offline clustering or 1 development/run).
                 </p>
                 {onOpenGoalsAndLoops && (
                   <div className="empty-news-actions">
@@ -376,6 +461,7 @@ export function TodaysNewsPage({
                     variant="feed"
                     highlighted={highlightedId === article.id}
                     onSelectRelatedArticle={handleSelectRelatedArticle}
+                    onSelectStoryParent={handleSelectStoryParent}
                   />
                 ))}
               </div>

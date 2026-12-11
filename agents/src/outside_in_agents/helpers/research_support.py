@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 
-from outside_in_agents.helpers.models import CrawlItem, ResearchArticle, SourceRef
+from outside_in_agents.helpers.models import (
+    CrawlItem,
+    Development,
+    EvidenceRecord,
+    EvidenceSummaryRef,
+    ResearchArticle,
+    SourceRef,
+)
 from outside_in_agents.helpers.storage import StorageRepository
 
 _GENERIC_TOPICS: frozenset[str] = frozenset({"Insurance Industry"})
@@ -40,6 +48,110 @@ def is_crawl_item_eligible(item: CrawlItem, *, now: datetime | None = None) -> b
     current_dt = _parse_utc(now) or datetime.now(UTC)
     retry_at = _parse_utc(item.next_retry_at)
     return retry_at is None or retry_at <= current_dt
+
+
+def is_development_eligible(development: Development, *, now: datetime | None = None) -> bool:
+    """Return True when a development is eligible for offline drafting (FIFO/retry-ready)."""
+    if development.status not in {"pending_draft", "failed"}:
+        return False
+    current_dt = _parse_utc(now) or datetime.now(UTC)
+    retry_after = _parse_utc(development.next_retry_after)
+    return retry_after is None or retry_after <= current_dt
+
+
+def select_next_development(
+    developments: Sequence[Development],
+    *,
+    now: datetime | None = None,
+) -> Development | None:
+    """Select the single oldest eligible development (FIFO by ``first_seen_at``, then ``id``).
+
+    Skips drafted, quarantined, and retry-backoff developments so poison items
+    never starve downstream drafting.
+    """
+    current_dt = _parse_utc(now) or datetime.now(UTC)
+    eligible = [dev for dev in developments if is_development_eligible(dev, now=current_dt)]
+    if not eligible:
+        return None
+    eligible.sort(key=lambda d: (_parse_utc(d.first_seen_at) or datetime.min.replace(tzinfo=UTC), d.id))
+    return eligible[0]
+
+
+def compute_development_retry_backoff(
+    attempt_count: int,
+    *,
+    base_minutes: int = 15,
+    now: datetime | None = None,
+    max_minutes: int | None = None,
+) -> datetime:
+    """Compute exponential retry backoff timestamp for a failed development draft."""
+    current_dt = _parse_utc(now) or datetime.now(UTC)
+    attempts = max(1, int(attempt_count))
+    minutes = max(0, int(base_minutes)) * (2 ** (attempts - 1))
+    if max_minutes is not None:
+        minutes = min(minutes, max(0, int(max_minutes)))
+    return current_dt + timedelta(minutes=minutes)
+
+
+def build_evidence_summary_refs(
+    evidence_records: Sequence[EvidenceRecord],
+) -> list[EvidenceSummaryRef]:
+    """Convert persisted EvidenceRecords into compact EvidenceSummaryRef snapshots."""
+    refs: list[EvidenceSummaryRef] = []
+    seen_ids: set[str] = set()
+    for ev in evidence_records:
+        if ev.id in seen_ids:
+            continue
+        seen_ids.add(ev.id)
+        refs.append(
+            EvidenceSummaryRef(
+                id=ev.id,
+                claim=ev.claim,
+                quote=ev.quote,
+                quote_source_label=ev.quote_source_label or "quoted by agent from source",
+                url=ev.url,
+                title=ev.title,
+                domain=ev.domain,
+                reported_published_at=ev.reported_published_at or "unknown",
+                facet=ev.facet,
+            )
+        )
+    return refs
+
+
+def build_source_refs_from_evidence(
+    evidence_records: Sequence[EvidenceRecord],
+) -> list[SourceRef]:
+    """Build deduplicated legacy-compatible SourceRef entries from EvidenceRecords."""
+    refs: list[SourceRef] = []
+    seen_urls: set[str] = set()
+    for ev in evidence_records:
+        url = (ev.url or "").strip()
+        if not url or url in seen_urls:
+            continue
+        seen_urls.add(url)
+        first_seen_iso = (
+            (_parse_utc(ev.first_seen_at) or datetime.now(UTC))
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        pub_at = (
+            ev.reported_published_at
+            if ev.reported_published_at and ev.reported_published_at.lower() != "unknown"
+            else None
+        )
+        refs.append(
+            SourceRef(
+                title=ev.title.strip() or ev.domain,
+                url=url,
+                site_name=ev.domain or None,
+                published_at=pub_at,
+                crawled_at=first_seen_iso,
+                excerpt=(ev.quote or ev.claim)[:240] or None,
+            )
+        )
+    return refs
 
 
 def extract_topics(title: str, text: str) -> list[str]:
@@ -222,6 +334,82 @@ async def recompute_daily_top_story_and_highlights(
     final_top = top_article
     for article in all_articles:
         desired_highlight = article.id in new_id_set
+        if article.published_at[:10] == target_day:
+            desired_top = article.id == top_article.id
+        elif target_day == latest_day_overall:
+            desired_top = False
+        else:
+            desired_top = article.is_top_story_of_day
+
+        if article.is_new_highlight != desired_highlight or article.is_top_story_of_day != desired_top:
+            updated = article.model_copy(
+                update={
+                    "is_new_highlight": desired_highlight,
+                    "is_top_story_of_day": desired_top,
+                }
+            )
+            await storage.save_article(updated)
+            if updated.id == top_article.id:
+                final_top = updated
+    return final_top
+
+
+async def recompute_top_story_of_day(
+    storage: StorageRepository,
+    now: datetime | None = None,
+    *,
+    new_article_ids: Sequence[str] | None = None,
+) -> ResearchArticle | None:
+    """Ensure Top Story of the Day is always the highest-ranked development/article of the day."""
+    all_articles = await storage.list_articles()
+    if not all_articles:
+        return None
+
+    new_id_set = set(new_article_ids) if new_article_ids else None
+    drafted_devs = await storage.list_developments(status="drafted")
+    dev_by_article_id = {d.article_id: d for d in drafted_devs if d.article_id}
+
+    latest_day_overall = max(a.published_at[:10] for a in all_articles)
+    if new_id_set:
+        newly_authored = [a for a in all_articles if a.id in new_id_set]
+        target_day = (
+            max(a.published_at[:10] for a in newly_authored) if newly_authored else latest_day_overall
+        )
+    elif now is not None:
+        now_day = (_parse_utc(now) or datetime.now(UTC)).strftime("%Y-%m-%d")
+        target_day = (
+            now_day if any(a.published_at[:10] == now_day for a in all_articles) else latest_day_overall
+        )
+    else:
+        target_day = latest_day_overall
+
+    same_day = [a for a in all_articles if a.published_at[:10] == target_day]
+    if not same_day:
+        return None
+
+    def _rank_key(article: ResearchArticle) -> tuple[float, float, float, str, str]:
+        dev = dev_by_article_id.get(article.id)
+        importance = (
+            float(dev.importance_score)
+            if dev is not None and dev.importance_score > 0
+            else float(article.importance_score)
+        )
+        breadth = (
+            float(dev.breadth_score)
+            if dev is not None and dev.breadth_score > 0
+            else float(article.breadth_of_impact_score)
+        )
+        novelty = (
+            float(dev.novelty_score)
+            if dev is not None and dev.novelty_score > 0
+            else float(article.novelty_score)
+        )
+        return (importance, breadth, novelty, article.published_at, article.id)
+
+    top_article = max(same_day, key=_rank_key)
+    final_top = top_article
+    for article in all_articles:
+        desired_highlight = article.id in new_id_set if new_id_set is not None else article.is_new_highlight
         if article.published_at[:10] == target_day:
             desired_top = article.id == top_article.id
         elif target_day == latest_day_overall:

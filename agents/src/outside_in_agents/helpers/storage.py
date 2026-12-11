@@ -15,6 +15,14 @@ in memory across workflow edges:
 - eval_trends/{agent_name}.json
 - notifications/notifications.json
 - site_scout/inspections.json
+- site_scout/companion_candidates.json
+- evidence/{evidence_id}.json
+- evidence/_index.json
+- news_scout/sweeps/{sweep_id}.json
+- news_scout/sweeps/_index.json
+- news_scout/facet_cooldowns.json
+- developments/{development_id}.json
+- developments/_index.json
 - podcast/top_story_stock.json
 - podcast/voice_rotation.json
 - podcasts/episodes/{episode_id}.json
@@ -29,6 +37,7 @@ in memory across workflow edges:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import mimetypes
 import os
@@ -37,7 +46,7 @@ import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
@@ -45,13 +54,24 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, TypeAdapter
 
 from outside_in_agents.helpers.auth import get_entra_credential
+from outside_in_agents.helpers.citation_validator import (
+    canonicalize_host,
+    compute_evidence_dedupe_key,
+    strip_www,
+)
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.models import (
     AddendumRule,
     CandidateInspectionRecord,
+    CompanionCandidateRecord,
     CrawlItem,
+    Development,
+    DevelopmentStatus,
     EvalRunOutcome,
     EvalTrendState,
+    EvidenceRecord,
+    FacetCooldownRecord,
+    FacetSweepRecord,
     FeedbackRecord,
     GoalConfig,
     LastUserProfile,
@@ -83,12 +103,27 @@ _SITES_ADAPTER = TypeAdapter(list[SiteRecord])
 _ADDENDUMS_ADAPTER = TypeAdapter(list[AddendumRule])
 _NOTIFICATIONS_ADAPTER = TypeAdapter(list[UserNotification])
 _INSPECTIONS_ADAPTER = TypeAdapter(dict[str, CandidateInspectionRecord])
+_FACET_COOLDOWNS_ADAPTER = TypeAdapter(dict[str, FacetCooldownRecord])
+_COMPANION_CANDIDATES_ADAPTER = TypeAdapter(dict[str, CompanionCandidateRecord])
 
 _PATH_LOCKS_GUARD = threading.Lock()
 _PATH_LOCKS: dict[str, threading.RLock] = {}
 
 _WORKFLOW_TS_KEY_RE = re.compile(r"^workflows/(\d{8}T\d{12}Z)_(.+)\.json$")
 _CRAWL_INDEX_KEY = "crawls/_index.json"
+_EVIDENCE_INDEX_KEY = "evidence/_index.json"
+_SWEEP_INDEX_KEY = "news_scout/sweeps/_index.json"
+_FACET_COOLDOWNS_KEY = "news_scout/facet_cooldowns.json"
+_COMPANION_CANDIDATES_KEY = "site_scout/companion_candidates.json"
+_DEVELOPMENT_INDEX_KEY = "developments/_index.json"
+
+
+def facet_key_for(facet: str) -> str:
+    """Compute a deterministic storage-safe key for an owner goal facet string."""
+    normalized = " ".join((facet or "").strip().lower().split())
+    slug = re.sub(r"[^a-z0-9]+", "-", normalized).strip("-")[:32] or "facet"
+    digest = hashlib.sha256(normalized.encode()).hexdigest()[:10]
+    return f"facet-{slug}-{digest}"
 
 
 def _parse_workflow_key_timestamp(key: str) -> tuple[datetime, str] | None:
@@ -1153,6 +1188,797 @@ class StorageRepository(ABC):
         await self.update_json("site_scout/inspections.json", _mutate)
         return record
 
+    # ------------------------------------------------------------------
+    # Evidence Ledger, Facet Sweeps, Cooldowns, Companion Candidates & Developments
+    # ------------------------------------------------------------------
+
+    async def upsert_evidence_records(
+        self,
+        records: Sequence[EvidenceRecord],
+    ) -> tuple[list[EvidenceRecord], int]:
+        """Atomically insert new evidence records deduplicated by ``dedupe_key``.
+
+        Returns ``(inserted_records, deduped_count)``. Existing records with the same
+        normalized URL + claim ``dedupe_key`` are skipped rather than overwritten.
+        """
+        if not records:
+            return [], 0
+
+        normalized_batch: list[EvidenceRecord] = []
+        seen_batch_keys: set[str] = set()
+        intra_batch_dupes = 0
+        for rec in records:
+            dk = rec.dedupe_key.strip() if rec.dedupe_key else compute_evidence_dedupe_key(rec.url, rec.claim)
+            if dk in seen_batch_keys:
+                intra_batch_dupes += 1
+                continue
+            seen_batch_keys.add(dk)
+            normalized_batch.append(
+                rec if rec.dedupe_key == dk else rec.model_copy(update={"dedupe_key": dk})
+            )
+
+        raw_index = await self._read_json(_EVIDENCE_INDEX_KEY)
+        existing_dedupe_keys: dict[str, str] = (
+            dict(raw_index.get("dedupe_keys") or {}) if isinstance(raw_index, dict) else {}
+        )
+
+        to_write: list[EvidenceRecord] = []
+        pre_deduped = intra_batch_dupes
+        for rec in normalized_batch:
+            if rec.dedupe_key in existing_dedupe_keys:
+                pre_deduped += 1
+                continue
+            to_write.append(rec)
+
+        if not to_write:
+            return [], pre_deduped
+
+        for rec in to_write:
+            await self._write_json(f"evidence/{_safe_segment(rec.id)}.json", rec.model_dump(mode="json"))
+
+        inserted_box: list[EvidenceRecord] = []
+        race_deduped_box = [0]
+
+        def _mutate_index(raw: Any | None) -> dict[str, Any]:
+            inserted_box.clear()
+            race_deduped_box[0] = 0
+            if isinstance(raw, dict):
+                idx_records: dict[str, dict[str, Any]] = dict(raw.get("records") or {})
+                idx_dedupe: dict[str, str] = dict(raw.get("dedupe_keys") or {})
+            else:
+                idx_records = {}
+                idx_dedupe = {}
+
+            for rec in to_write:
+                if rec.dedupe_key in idx_dedupe:
+                    race_deduped_box[0] += 1
+                    continue
+                idx_dedupe[rec.dedupe_key] = rec.id
+                idx_records[rec.id] = {
+                    "id": rec.id,
+                    "dedupe_key": rec.dedupe_key,
+                    "facet": rec.facet,
+                    "url": rec.url,
+                    "domain": rec.domain,
+                    "sweep_run_id": rec.sweep_run_id,
+                    "first_seen_at": (_as_utc(rec.first_seen_at) or datetime.now(UTC)).isoformat(),
+                }
+                inserted_box.append(rec)
+            return {"records": idx_records, "dedupe_keys": idx_dedupe}
+
+        await self.update_json(_EVIDENCE_INDEX_KEY, _mutate_index)
+        return list(inserted_box), pre_deduped + race_deduped_box[0]
+
+    async def get_evidence(self, evidence_id: str) -> EvidenceRecord | None:
+        raw = await self._read_json(f"evidence/{_safe_segment(evidence_id)}.json")
+        if raw is None:
+            return None
+        return EvidenceRecord.model_validate(raw)
+
+    async def get_evidence_by_ids(self, evidence_ids: Sequence[str]) -> dict[str, EvidenceRecord]:
+        found: dict[str, EvidenceRecord] = {}
+        for ev_id in evidence_ids:
+            cleaned = (ev_id or "").strip()
+            if not cleaned or cleaned in found:
+                continue
+            record = await self.get_evidence(cleaned)
+            if record is not None:
+                found[record.id] = record
+        return found
+
+    async def list_evidence(
+        self,
+        *,
+        facet: str | None = None,
+        sweep_run_id: str | None = None,
+        since: datetime | None = None,
+        limit: int | None = None,
+    ) -> list[EvidenceRecord]:
+        if limit is not None and limit <= 0:
+            return []
+        since_dt = _as_utc(since)
+        facet_norm = facet.strip() if isinstance(facet, str) and facet.strip() else None
+        sweep_norm = sweep_run_id.strip() if isinstance(sweep_run_id, str) and sweep_run_id.strip() else None
+
+        raw_index = await self._read_json(_EVIDENCE_INDEX_KEY)
+        records_map = raw_index.get("records") if isinstance(raw_index, dict) else None
+
+        records: list[EvidenceRecord] = []
+        if isinstance(records_map, dict):
+            candidate_ids: list[tuple[datetime, str]] = []
+            for ev_id, meta in records_map.items():
+                if not isinstance(meta, dict):
+                    continue
+                if facet_norm is not None and meta.get("facet") != facet_norm:
+                    continue
+                if sweep_norm is not None and meta.get("sweep_run_id") != sweep_norm:
+                    continue
+                first_dt = _as_utc(meta.get("first_seen_at")) or datetime.min.replace(tzinfo=UTC)
+                if since_dt is not None and first_dt < since_dt:
+                    continue
+                candidate_ids.append((first_dt, ev_id))
+            candidate_ids.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            for _dt, ev_id in candidate_ids:
+                if limit is not None and len(records) >= limit:
+                    break
+                rec = await self.get_evidence(ev_id)
+                if rec is not None:
+                    records.append(rec)
+        else:
+            keys = [
+                k
+                for k in await self._list_keys("evidence/")
+                if k.endswith(".json") and k != _EVIDENCE_INDEX_KEY and not k.endswith("/_index.json")
+            ]
+            for key in keys:
+                raw = await self._read_json(key)
+                if raw is None:
+                    continue
+                rec = EvidenceRecord.model_validate(raw)
+                if facet_norm is not None and rec.facet != facet_norm:
+                    continue
+                if sweep_norm is not None and rec.sweep_run_id != sweep_norm:
+                    continue
+                first_dt = _as_utc(rec.first_seen_at) or datetime.min.replace(tzinfo=UTC)
+                if since_dt is not None and first_dt < since_dt:
+                    continue
+                records.append(rec)
+
+        records.sort(
+            key=lambda r: (_as_utc(r.first_seen_at) or datetime.min.replace(tzinfo=UTC), r.id),
+            reverse=True,
+        )
+        return records[:limit] if limit is not None else records
+
+    async def save_sweep_run(
+        self,
+        sweep: FacetSweepRecord,
+        *,
+        max_retained: int = 200,
+    ) -> FacetSweepRecord:
+        key = f"news_scout/sweeps/{_safe_segment(sweep.id)}.json"
+        await self._write_json(key, sweep.model_dump(mode="json"))
+
+        cap = max(1, int(max_retained))
+        stale_keys_box: list[str] = []
+
+        def _mutate_index(raw: Any | None) -> dict[str, dict[str, Any]]:
+            stale_keys_box.clear()
+            entries: dict[str, dict[str, Any]] = dict(raw) if isinstance(raw, dict) else {}
+            entries[sweep.id] = {
+                "id": sweep.id,
+                "facet": sweep.facet,
+                "facet_key": sweep.facet_key,
+                "started_at": (_as_utc(sweep.started_at) or datetime.now(UTC)).isoformat(),
+                "completed_at": (_as_utc(sweep.completed_at) or datetime.now(UTC)).isoformat(),
+                "clustered": bool(sweep.clustered),
+                "web_search_requests": int(sweep.web_search_requests),
+                "companion_web_search_requests": int(sweep.companion_web_search_requests),
+                "evidence_count": len(sweep.evidence_ids),
+            }
+            if len(entries) > cap:
+                excess = len(entries) - cap
+                prunable = [
+                    (sid, meta)
+                    for sid, meta in entries.items()
+                    if sid != sweep.id and isinstance(meta, dict) and bool(meta.get("clustered"))
+                ]
+                prunable.sort(
+                    key=lambda pair: (
+                        _as_utc(pair[1].get("completed_at")) or datetime.min.replace(tzinfo=UTC),
+                        pair[0],
+                    )
+                )
+                for sid, _meta in prunable[:excess]:
+                    entries.pop(sid, None)
+                    stale_keys_box.append(f"news_scout/sweeps/{_safe_segment(sid)}.json")
+            return entries
+
+        await self.update_json(_SWEEP_INDEX_KEY, _mutate_index)
+        for stale_key in stale_keys_box:
+            await self.delete_blob(stale_key)
+        return sweep
+
+    async def get_sweep_run(self, sweep_id: str) -> FacetSweepRecord | None:
+        raw = await self._read_json(f"news_scout/sweeps/{_safe_segment(sweep_id)}.json")
+        if raw is None:
+            return None
+        return FacetSweepRecord.model_validate(raw)
+
+    async def list_sweep_runs(
+        self,
+        *,
+        unclustered_only: bool = False,
+        facet_key: str | None = None,
+        since: datetime | None = None,
+        limit: int | None = None,
+    ) -> list[FacetSweepRecord]:
+        if limit is not None and limit <= 0:
+            return []
+        since_dt = _as_utc(since)
+        fk_norm = facet_key.strip() if isinstance(facet_key, str) and facet_key.strip() else None
+
+        raw_index = await self._read_json(_SWEEP_INDEX_KEY)
+        sweeps: list[FacetSweepRecord] = []
+        if isinstance(raw_index, dict):
+            candidates: list[tuple[datetime, str]] = []
+            for sid, meta in raw_index.items():
+                if not isinstance(meta, dict):
+                    continue
+                if unclustered_only and bool(meta.get("clustered")):
+                    continue
+                if fk_norm is not None and meta.get("facet_key") != fk_norm:
+                    continue
+                comp_dt = _as_utc(meta.get("completed_at")) or datetime.min.replace(tzinfo=UTC)
+                if since_dt is not None and comp_dt < since_dt:
+                    continue
+                candidates.append((comp_dt, sid))
+            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            for _dt, sid in candidates:
+                if limit is not None and len(sweeps) >= limit:
+                    break
+                sweep = await self.get_sweep_run(sid)
+                if sweep is None:
+                    continue
+                if unclustered_only and sweep.clustered:
+                    continue
+                sweeps.append(sweep)
+        else:
+            keys = [
+                k
+                for k in await self._list_keys("news_scout/sweeps/")
+                if k.endswith(".json") and k != _SWEEP_INDEX_KEY and not k.endswith("/_index.json")
+            ]
+            for key in keys:
+                raw = await self._read_json(key)
+                if raw is None:
+                    continue
+                sweep = FacetSweepRecord.model_validate(raw)
+                if unclustered_only and sweep.clustered:
+                    continue
+                if fk_norm is not None and sweep.facet_key != fk_norm:
+                    continue
+                comp_dt = _as_utc(sweep.completed_at) or datetime.min.replace(tzinfo=UTC)
+                if since_dt is not None and comp_dt < since_dt:
+                    continue
+                sweeps.append(sweep)
+
+        sweeps.sort(
+            key=lambda s: (_as_utc(s.completed_at) or datetime.min.replace(tzinfo=UTC), s.id),
+            reverse=True,
+        )
+        return sweeps[:limit] if limit is not None else sweeps
+
+    async def mark_sweep_clustered(
+        self,
+        sweep_id: str,
+        *,
+        clustered_at: datetime | None = None,
+    ) -> FacetSweepRecord | None:
+        now_dt = _as_utc(clustered_at) or datetime.now(UTC)
+        key = f"news_scout/sweeps/{_safe_segment(sweep_id)}.json"
+        updated_box: list[FacetSweepRecord | None] = [None]
+
+        def _mutate_sweep(raw: Any | None) -> Any:
+            updated_box[0] = None
+            if raw is None:
+                return _SKIP_WRITE
+            existing = FacetSweepRecord.model_validate(raw)
+            updated = existing.model_copy(
+                update={
+                    "clustered": True,
+                    "clustered_at": existing.clustered_at or now_dt,
+                }
+            )
+            updated_box[0] = updated
+            return updated.model_dump(mode="json")
+
+        await self.update_json(key, _mutate_sweep)
+        saved = updated_box[0]
+        if saved is None:
+            return None
+
+        def _mutate_index(raw: Any | None) -> dict[str, dict[str, Any]]:
+            entries: dict[str, dict[str, Any]] = dict(raw) if isinstance(raw, dict) else {}
+            entries[saved.id] = {
+                "id": saved.id,
+                "facet": saved.facet,
+                "facet_key": saved.facet_key,
+                "started_at": (_as_utc(saved.started_at) or now_dt).isoformat(),
+                "completed_at": (_as_utc(saved.completed_at) or now_dt).isoformat(),
+                "clustered": True,
+                "web_search_requests": int(saved.web_search_requests),
+                "companion_web_search_requests": int(saved.companion_web_search_requests),
+                "evidence_count": len(saved.evidence_ids),
+            }
+            return entries
+
+        await self.update_json(_SWEEP_INDEX_KEY, _mutate_index)
+        return saved
+
+    async def get_facet_cooldowns(self) -> dict[str, FacetCooldownRecord]:
+        raw = await self._read_json(_FACET_COOLDOWNS_KEY)
+        if raw is None:
+            return {}
+        return _FACET_COOLDOWNS_ADAPTER.validate_python(raw)
+
+    async def record_facet_sweep_cooldown(
+        self,
+        record: FacetCooldownRecord,
+    ) -> FacetCooldownRecord:
+        fk = record.facet_key.strip() or facet_key_for(record.facet)
+        normalized = record if record.facet_key == fk else record.model_copy(update={"facet_key": fk})
+
+        def _mutate(raw: Any | None) -> dict[str, Any]:
+            existing = _FACET_COOLDOWNS_ADAPTER.validate_python(raw) if raw is not None else {}
+            existing[fk] = normalized
+            return {k: v.model_dump(mode="json") for k, v in existing.items()}
+
+        await self.update_json(_FACET_COOLDOWNS_KEY, _mutate)
+        return normalized
+
+    async def select_due_facet(
+        self,
+        goals: GoalConfig | Sequence[str],
+        *,
+        cooldown_hours: int = 24,
+        now: datetime | None = None,
+        force: bool = False,
+        target_facets: Sequence[str] | None = None,
+    ) -> tuple[str, str, FacetCooldownRecord | None] | None:
+        """Select the single next due owner goal facet (oldest-swept-first, respecting cooldown)."""
+        current_dt = _as_utc(now) or datetime.now(UTC)
+        cooldown_delta = timedelta(hours=max(0, int(cooldown_hours)))
+        cooldowns = await self.get_facet_cooldowns()
+
+        raw_facets = goals.goals if isinstance(goals, GoalConfig) else goals
+        ordered_facets: list[tuple[int, str, str]] = []
+        seen_keys: set[str] = set()
+        for idx, raw_facet in enumerate(raw_facets):
+            cleaned = str(raw_facet or "").strip()
+            if not cleaned:
+                continue
+            fk = facet_key_for(cleaned)
+            if fk in seen_keys:
+                continue
+            seen_keys.add(fk)
+            ordered_facets.append((idx, cleaned, fk))
+
+        if target_facets:
+            requested_keys = {facet_key_for(t) for t in target_facets if str(t or "").strip()}
+            requested_raw = {str(t).strip() for t in target_facets if str(t or "").strip()}
+            ordered_facets = [
+                item
+                for item in ordered_facets
+                if item[2] in requested_keys or item[2] in requested_raw or item[1] in requested_raw
+            ]
+
+        eligible: list[tuple[int, datetime, int, str, str, FacetCooldownRecord | None]] = []
+        for idx, facet_text, fk in ordered_facets:
+            prior = cooldowns.get(fk)
+            last_swept = _as_utc(prior.last_swept_at) if prior is not None else None
+            if not force and last_swept is not None and (current_dt - last_swept) < cooldown_delta:
+                continue
+            eligible.append(
+                (
+                    0 if last_swept is None else 1,
+                    last_swept or datetime.min.replace(tzinfo=UTC),
+                    idx,
+                    facet_text,
+                    fk,
+                    prior,
+                )
+            )
+
+        if not eligible:
+            return None
+        eligible.sort(key=lambda item: (item[0], item[1], item[2]))
+        chosen = eligible[0]
+        return (chosen[3], chosen[4], chosen[5])
+
+    async def enqueue_companion_candidates(
+        self,
+        candidates: Sequence[CompanionCandidateRecord],
+        *,
+        max_retained: int = 500,
+    ) -> list[CompanionCandidateRecord]:
+        """Atomically enqueue non-trusted companion candidate domains for Trusted Source Scout."""
+        if not candidates:
+            return []
+        cap = max(1, int(max_retained))
+        enqueued_box: list[CompanionCandidateRecord] = []
+
+        def _mutate(raw: Any | None) -> dict[str, Any]:
+            enqueued_box.clear()
+            existing = _COMPANION_CANDIDATES_ADAPTER.validate_python(raw) if raw is not None else {}
+            protected_keys: set[str] = set()
+
+            for cand in candidates:
+                dom_key = strip_www(canonicalize_host(cand.domain or cand.url))
+                if not dom_key:
+                    continue
+                prior = existing.get(dom_key)
+                if prior is not None and prior.consumed_at is None:
+                    continue
+                existing[dom_key] = cand
+                protected_keys.add(dom_key)
+                enqueued_box.append(cand)
+
+            if len(existing) > cap:
+                overflow = len(existing) - cap
+                consumed_keys = sorted(
+                    (k for k, v in existing.items() if k not in protected_keys and v.consumed_at is not None),
+                    key=lambda k: (
+                        _as_utc(existing[k].consumed_at) or datetime.min.replace(tzinfo=UTC),
+                        k,
+                    ),
+                )
+                for k in consumed_keys[:overflow]:
+                    existing.pop(k, None)
+                if len(existing) > cap:
+                    remaining_overflow = len(existing) - cap
+                    oldest_keys = sorted(
+                        (k for k in existing if k not in protected_keys),
+                        key=lambda k: (
+                            _as_utc(existing[k].discovered_at) or datetime.min.replace(tzinfo=UTC),
+                            k,
+                        ),
+                    )
+                    for k in oldest_keys[:remaining_overflow]:
+                        existing.pop(k, None)
+
+            return {k: v.model_dump(mode="json") for k, v in existing.items()}
+
+        await self.update_json(_COMPANION_CANDIDATES_KEY, _mutate)
+        return list(enqueued_box)
+
+    async def list_companion_candidates(
+        self,
+        *,
+        unconsumed_only: bool = True,
+    ) -> list[CompanionCandidateRecord]:
+        raw = await self._read_json(_COMPANION_CANDIDATES_KEY)
+        if raw is None:
+            return []
+        mapping = _COMPANION_CANDIDATES_ADAPTER.validate_python(raw)
+        items = list(mapping.values())
+        if unconsumed_only:
+            items = [c for c in items if c.consumed_at is None]
+        items.sort(
+            key=lambda c: (
+                _as_utc(c.discovered_at) or datetime.min.replace(tzinfo=UTC),
+                strip_www(canonicalize_host(c.domain or c.url)),
+            )
+        )
+        return items
+
+    async def mark_companion_candidate_consumed(
+        self,
+        domain: str,
+        *,
+        consumed_at: datetime | None = None,
+    ) -> CompanionCandidateRecord | None:
+        dom_key = strip_www(canonicalize_host(domain))
+        if not dom_key:
+            return None
+        now_dt = _as_utc(consumed_at) or datetime.now(UTC)
+        updated_box: list[CompanionCandidateRecord | None] = [None]
+
+        def _mutate(raw: Any | None) -> Any:
+            updated_box[0] = None
+            if raw is None:
+                return _SKIP_WRITE
+            existing = _COMPANION_CANDIDATES_ADAPTER.validate_python(raw)
+            target_key = dom_key if dom_key in existing else None
+            if target_key is None:
+                for k, v in existing.items():
+                    if strip_www(canonicalize_host(v.domain or v.url)) == dom_key:
+                        target_key = k
+                        break
+            if target_key is None:
+                return _SKIP_WRITE
+            updated = existing[target_key].model_copy(
+                update={"consumed_at": existing[target_key].consumed_at or now_dt}
+            )
+            existing[target_key] = updated
+            updated_box[0] = updated
+            return {k: v.model_dump(mode="json") for k, v in existing.items()}
+
+        await self.update_json(_COMPANION_CANDIDATES_KEY, _mutate)
+        return updated_box[0]
+
+    async def save_development(self, development: Development) -> Development:
+        key = f"developments/{_safe_segment(development.id)}.json"
+        await self._write_json(key, development.model_dump(mode="json"))
+
+        def _mutate_index(raw: Any | None) -> dict[str, dict[str, Any]]:
+            entries: dict[str, dict[str, Any]] = dict(raw) if isinstance(raw, dict) else {}
+            entries[development.id] = {
+                "id": development.id,
+                "status": development.status,
+                "title": development.title,
+                "first_seen_at": (_as_utc(development.first_seen_at) or datetime.now(UTC)).isoformat(),
+                "last_updated_at": (_as_utc(development.last_updated_at) or datetime.now(UTC)).isoformat(),
+                "importance_score": float(development.importance_score),
+                "article_id": development.article_id,
+                "story_parent_id": development.story_parent_id,
+            }
+            return entries
+
+        await self.update_json(_DEVELOPMENT_INDEX_KEY, _mutate_index)
+        return development
+
+    async def get_development(self, development_id: str) -> Development | None:
+        raw = await self._read_json(f"developments/{_safe_segment(development_id)}.json")
+        if raw is None:
+            return None
+        return Development.model_validate(raw)
+
+    async def list_developments(
+        self,
+        *,
+        status: DevelopmentStatus | None = None,
+        since: datetime | None = None,
+        limit: int | None = None,
+    ) -> list[Development]:
+        if limit is not None and limit <= 0:
+            return []
+        since_dt = _as_utc(since)
+
+        raw_index = await self._read_json(_DEVELOPMENT_INDEX_KEY)
+        developments: list[Development] = []
+        if isinstance(raw_index, dict):
+            candidates: list[tuple[datetime, str]] = []
+            for dev_id, meta in raw_index.items():
+                if not isinstance(meta, dict):
+                    continue
+                if status is not None and meta.get("status") != status:
+                    continue
+                upd_dt = _as_utc(meta.get("last_updated_at")) or datetime.min.replace(tzinfo=UTC)
+                first_dt = _as_utc(meta.get("first_seen_at")) or upd_dt
+                if since_dt is not None and max(upd_dt, first_dt) < since_dt:
+                    continue
+                candidates.append((upd_dt, dev_id))
+            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            for _dt, dev_id in candidates:
+                if limit is not None and len(developments) >= limit:
+                    break
+                dev = await self.get_development(dev_id)
+                if dev is None:
+                    continue
+                if status is not None and dev.status != status:
+                    continue
+                developments.append(dev)
+        else:
+            keys = [
+                k
+                for k in await self._list_keys("developments/")
+                if k.endswith(".json") and k != _DEVELOPMENT_INDEX_KEY and not k.endswith("/_index.json")
+            ]
+            for key in keys:
+                raw = await self._read_json(key)
+                if raw is None:
+                    continue
+                dev = Development.model_validate(raw)
+                if status is not None and dev.status != status:
+                    continue
+                upd_dt = _as_utc(dev.last_updated_at) or datetime.min.replace(tzinfo=UTC)
+                first_dt = _as_utc(dev.first_seen_at) or upd_dt
+                if since_dt is not None and max(upd_dt, first_dt) < since_dt:
+                    continue
+                developments.append(dev)
+
+        developments.sort(
+            key=lambda d: (_as_utc(d.last_updated_at) or datetime.min.replace(tzinfo=UTC), d.id),
+            reverse=True,
+        )
+        return developments[:limit] if limit is not None else developments
+
+    async def requeue_development(
+        self,
+        development_id: str,
+        *,
+        now: datetime | None = None,
+    ) -> Development | None:
+        """Reset a failed or quarantined development back to ``pending_draft``."""
+        now_dt = _as_utc(now) or datetime.now(UTC)
+        key = f"developments/{_safe_segment(development_id)}.json"
+        updated_box: list[Development | None] = [None]
+
+        def _mutate_dev(raw: Any | None) -> Any:
+            updated_box[0] = None
+            if raw is None:
+                return _SKIP_WRITE
+            existing = Development.model_validate(raw)
+            updated = existing.model_copy(
+                update={
+                    "status": "pending_draft",
+                    "attempt_count": 0,
+                    "last_error": None,
+                    "next_retry_after": None,
+                    "quarantined_at": None,
+                    "quarantine_reason": None,
+                    "last_updated_at": now_dt,
+                }
+            )
+            updated_box[0] = updated
+            return updated.model_dump(mode="json")
+
+        await self.update_json(key, _mutate_dev)
+        saved = updated_box[0]
+        if saved is None:
+            return None
+
+        def _mutate_index(raw: Any | None) -> dict[str, dict[str, Any]]:
+            entries: dict[str, dict[str, Any]] = dict(raw) if isinstance(raw, dict) else {}
+            entries[saved.id] = {
+                "id": saved.id,
+                "status": saved.status,
+                "title": saved.title,
+                "first_seen_at": (_as_utc(saved.first_seen_at) or now_dt).isoformat(),
+                "last_updated_at": now_dt.isoformat(),
+                "importance_score": float(saved.importance_score),
+                "article_id": saved.article_id,
+                "story_parent_id": saved.story_parent_id,
+            }
+            return entries
+
+        await self.update_json(_DEVELOPMENT_INDEX_KEY, _mutate_index)
+        return saved
+
+    async def prune_evidence_ledger(self, *, max_retained: int = 2000) -> int:
+        """Prune oldest unreferenced evidence records beyond ``max_retained``.
+
+        Never deletes evidence referenced by any active development or published article.
+        """
+        cap = max(1, int(max_retained))
+        protected_ids: set[str] = set()
+        for dev in await self.list_developments():
+            protected_ids.update(dev.evidence_ids)
+        for article in await self.list_articles():
+            for ref in article.evidence_refs:
+                protected_ids.add(ref.id)
+            for claim in article.claims:
+                protected_ids.update(claim.evidence_ids)
+
+        stale_ids_box: list[str] = []
+
+        def _mutate_index(raw: Any | None) -> Any:
+            stale_ids_box.clear()
+            if not isinstance(raw, dict):
+                return _SKIP_WRITE
+            idx_records: dict[str, dict[str, Any]] = dict(raw.get("records") or {})
+            idx_dedupe: dict[str, str] = dict(raw.get("dedupe_keys") or {})
+            if len(idx_records) <= cap:
+                return _SKIP_WRITE
+
+            excess = len(idx_records) - cap
+            prunable = [
+                (ev_id, meta)
+                for ev_id, meta in idx_records.items()
+                if ev_id not in protected_ids and isinstance(meta, dict)
+            ]
+            prunable.sort(
+                key=lambda pair: (
+                    _as_utc(pair[1].get("first_seen_at")) or datetime.min.replace(tzinfo=UTC),
+                    pair[0],
+                )
+            )
+            to_drop = prunable[:excess]
+            if not to_drop:
+                return _SKIP_WRITE
+            for ev_id, meta in to_drop:
+                idx_records.pop(ev_id, None)
+                dk = meta.get("dedupe_key")
+                if isinstance(dk, str) and idx_dedupe.get(dk) == ev_id:
+                    idx_dedupe.pop(dk, None)
+                stale_ids_box.append(ev_id)
+            return {"records": idx_records, "dedupe_keys": idx_dedupe}
+
+        await self.update_json(_EVIDENCE_INDEX_KEY, _mutate_index)
+        for ev_id in stale_ids_box:
+            await self.delete_blob(f"evidence/{_safe_segment(ev_id)}.json")
+        return len(stale_ids_box)
+
+    async def prune_sweep_runs(self, *, max_retained: int = 200) -> int:
+        """Prune oldest clustered sweep runs beyond ``max_retained`` (protects unclustered sweeps)."""
+        cap = max(1, int(max_retained))
+        stale_ids_box: list[str] = []
+
+        def _mutate_index(raw: Any | None) -> Any:
+            stale_ids_box.clear()
+            if not isinstance(raw, dict) or len(raw) <= cap:
+                return _SKIP_WRITE
+            entries: dict[str, dict[str, Any]] = dict(raw)
+            excess = len(entries) - cap
+            prunable = [
+                (sid, meta)
+                for sid, meta in entries.items()
+                if isinstance(meta, dict) and bool(meta.get("clustered"))
+            ]
+            prunable.sort(
+                key=lambda pair: (
+                    _as_utc(pair[1].get("completed_at")) or datetime.min.replace(tzinfo=UTC),
+                    pair[0],
+                )
+            )
+            to_drop = prunable[:excess]
+            if not to_drop:
+                return _SKIP_WRITE
+            for sid, _meta in to_drop:
+                entries.pop(sid, None)
+                stale_ids_box.append(sid)
+            return entries
+
+        await self.update_json(_SWEEP_INDEX_KEY, _mutate_index)
+        for sid in stale_ids_box:
+            await self.delete_blob(f"news_scout/sweeps/{_safe_segment(sid)}.json")
+        return len(stale_ids_box)
+
+    async def prune_developments(self, *, max_retained: int = 500) -> int:
+        """Prune oldest drafted developments beyond ``max_retained`` not referenced by stored articles."""
+        cap = max(1, int(max_retained))
+        protected_dev_ids: set[str] = set()
+        for article in await self.list_articles():
+            if article.development_id:
+                protected_dev_ids.add(article.development_id)
+            if article.story_parent_id:
+                protected_dev_ids.add(article.story_parent_id)
+
+        stale_ids_box: list[str] = []
+
+        def _mutate_index(raw: Any | None) -> Any:
+            stale_ids_box.clear()
+            if not isinstance(raw, dict) or len(raw) <= cap:
+                return _SKIP_WRITE
+            entries: dict[str, dict[str, Any]] = dict(raw)
+            excess = len(entries) - cap
+            prunable = [
+                (dev_id, meta)
+                for dev_id, meta in entries.items()
+                if dev_id not in protected_dev_ids
+                and isinstance(meta, dict)
+                and meta.get("status") == "drafted"
+            ]
+            prunable.sort(
+                key=lambda pair: (
+                    _as_utc(pair[1].get("last_updated_at")) or datetime.min.replace(tzinfo=UTC),
+                    pair[0],
+                )
+            )
+            to_drop = prunable[:excess]
+            if not to_drop:
+                return _SKIP_WRITE
+            for dev_id, _meta in to_drop:
+                entries.pop(dev_id, None)
+                stale_ids_box.append(dev_id)
+            return entries
+
+        await self.update_json(_DEVELOPMENT_INDEX_KEY, _mutate_index)
+        for dev_id in stale_ids_box:
+            await self.delete_blob(f"developments/{_safe_segment(dev_id)}.json")
+        return len(stale_ids_box)
+
     async def get_system_health_metrics(self, settings: Settings) -> SystemHealthMetrics:
         """Compute a unified Systems Thinking health snapshot across all durable stocks."""
         from outside_in_agents.helpers.eval_trends import build_agent_trend_summaries
@@ -1182,6 +2008,65 @@ class StorageRepository(ABC):
         active_leases = await self.list_active_leases(now=now_dt)
         eval_trends = await build_agent_trend_summaries(self, settings)
 
+        # Evidence Ledger count (fast path via index)
+        raw_ev_index = await self._read_json(_EVIDENCE_INDEX_KEY)
+        if isinstance(raw_ev_index, dict) and isinstance(raw_ev_index.get("records"), dict):
+            evidence_count = len(raw_ev_index["records"])
+        else:
+            evidence_count = len(await self.list_evidence())
+
+        # Development counts (fast path via index)
+        raw_dev_index = await self._read_json(_DEVELOPMENT_INDEX_KEY)
+        if isinstance(raw_dev_index, dict):
+            dev_metas = [m for m in raw_dev_index.values() if isinstance(m, dict)]
+            developments_pending = sum(1 for m in dev_metas if m.get("status") in {"pending_draft", "failed"})
+            developments_drafted = sum(1 for m in dev_metas if m.get("status") == "drafted")
+            developments_quarantined = sum(1 for m in dev_metas if m.get("status") == "quarantined")
+        else:
+            all_devs = await self.list_developments()
+            developments_pending = sum(1 for d in all_devs if d.status in {"pending_draft", "failed"})
+            developments_drafted = sum(1 for d in all_devs if d.status == "drafted")
+            developments_quarantined = sum(1 for d in all_devs if d.status == "quarantined")
+
+        # Facet sweep backlog and Web IQ request telemetry (fast path via index)
+        seven_days_ago = now_dt - timedelta(days=7)
+        raw_sweep_index = await self._read_json(_SWEEP_INDEX_KEY)
+        if isinstance(raw_sweep_index, dict):
+            sweep_metas = [m for m in raw_sweep_index.values() if isinstance(m, dict)]
+            unclustered_sweeps = sum(1 for m in sweep_metas if not bool(m.get("clustered")))
+            sorted_sweeps = sorted(
+                sweep_metas,
+                key=lambda m: (
+                    _as_utc(m.get("completed_at")) or datetime.min.replace(tzinfo=UTC),
+                    str(m.get("id") or ""),
+                ),
+                reverse=True,
+            )
+            last_sweep_web_search_requests = (
+                int(sorted_sweeps[0].get("web_search_requests") or 0)
+                + int(sorted_sweeps[0].get("companion_web_search_requests") or 0)
+                if sorted_sweeps
+                else 0
+            )
+            total_web_search_requests_7d = sum(
+                int(m.get("web_search_requests") or 0) + int(m.get("companion_web_search_requests") or 0)
+                for m in sweep_metas
+                if (_as_utc(m.get("completed_at")) or datetime.min.replace(tzinfo=UTC)) >= seven_days_ago
+            )
+        else:
+            all_sweeps = await self.list_sweep_runs()
+            unclustered_sweeps = sum(1 for s in all_sweeps if not s.clustered)
+            last_sweep_web_search_requests = (
+                all_sweeps[0].web_search_requests + all_sweeps[0].companion_web_search_requests
+                if all_sweeps
+                else 0
+            )
+            total_web_search_requests_7d = sum(
+                s.web_search_requests + s.companion_web_search_requests
+                for s in all_sweeps
+                if (_as_utc(s.completed_at) or datetime.min.replace(tzinfo=UTC)) >= seven_days_ago
+            )
+
         return SystemHealthMetrics(
             active_trusted_sites=active_trusted_sites,
             paused_sites=paused_sites,
@@ -1195,7 +2080,18 @@ class StorageRepository(ABC):
             unacknowledged_notifications=len(unack_notifications),
             active_leases=[lease.workflow_name for lease in active_leases],
             eval_trends=eval_trends,
+            evidence_count=evidence_count,
+            developments_pending=developments_pending,
+            developments_drafted=developments_drafted,
+            developments_quarantined=developments_quarantined,
+            unclustered_sweeps=unclustered_sweeps,
+            last_sweep_web_search_requests=last_sweep_web_search_requests,
+            total_web_search_requests_7d=total_web_search_requests_7d,
         )
+
+    async def get_system_health(self, settings: Settings) -> SystemHealthMetrics:
+        """Alias for ``get_system_health_metrics``."""
+        return await self.get_system_health_metrics(settings)
 
     # ------------------------------------------------------------------
     # Weekly Podcast Stock & Flow, Voice Rotation, Listener & Episodes

@@ -2,6 +2,10 @@ import type {
   AddendumsResponse,
   AgentKey,
   ArticlesResponse,
+  Development,
+  DevelopmentRequeueResponse,
+  DevelopmentsListResponse,
+  DevelopmentStatus,
   FeedbackRecord,
   FeedbackSubmitRequest,
   GoalConfig,
@@ -88,6 +92,47 @@ export const apiClient = {
 
   getArticle(articleId: string): Promise<ResearchArticle> {
     return requestJson<ResearchArticle>(`/api/articles/${encodeURIComponent(articleId)}`);
+  },
+
+  fetchDevelopments(params?: {
+    status?: DevelopmentStatus;
+    limit?: number;
+  }): Promise<DevelopmentsListResponse> {
+    const query = new URLSearchParams();
+    if (params?.status) {
+      query.set("status", params.status);
+    }
+    if (typeof params?.limit === "number") {
+      query.set("limit", String(params.limit));
+    }
+    const qs = query.toString();
+    return requestJson<DevelopmentsListResponse>(
+      qs ? `/api/developments?${qs}` : "/api/developments",
+    );
+  },
+
+  getDevelopment(developmentId: string): Promise<Development> {
+    return requestJson<Development>(
+      `/api/developments/${encodeURIComponent(developmentId)}`,
+    );
+  },
+
+  requeueDevelopment(developmentId: string): Promise<DevelopmentRequeueResponse> {
+    return requestJson<DevelopmentRequeueResponse>(
+      `/api/developments/${encodeURIComponent(developmentId)}/requeue`,
+      {
+        method: "POST",
+      },
+    );
+  },
+
+  requeueCrawlItem(itemId: string): Promise<Record<string, unknown>> {
+    return requestJson<Record<string, unknown>>(
+      `/api/crawls/${encodeURIComponent(itemId)}/requeue`,
+      {
+        method: "POST",
+      },
+    );
   },
 
   getSites(): Promise<SitesResponse> {
@@ -217,4 +262,21 @@ export function acknowledgeNotification(notificationId: string): Promise<UserNot
 
 export function revertNotification(notificationId: string): Promise<RevertNotificationResponse> {
   return apiClient.revertNotification(notificationId);
+}
+
+export function fetchDevelopments(params?: {
+  status?: DevelopmentStatus;
+  limit?: number;
+}): Promise<DevelopmentsListResponse> {
+  return apiClient.fetchDevelopments(params);
+}
+
+export function requeueDevelopment(
+  developmentId: string,
+): Promise<DevelopmentRequeueResponse> {
+  return apiClient.requeueDevelopment(developmentId);
+}
+
+export function requeueCrawlItem(itemId: string): Promise<Record<string, unknown>> {
+  return apiClient.requeueCrawlItem(itemId);
 }

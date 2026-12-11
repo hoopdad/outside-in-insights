@@ -1,4 +1,4 @@
-"""Explicit MAF Trusted Site Scout Agent owning Storage and Web IQ vetting tools."""
+"""Explicit MAF Trusted Site Scout Agent owning Storage and Web IQ (`web_search`) vetting tools."""
 
 from __future__ import annotations
 
@@ -15,13 +15,14 @@ from outside_in_agents.helpers.web_iq_tools import WebIQToolSet
 AGENT_INSTRUCTIONS = (
     "You are the Trusted Source Scout Agent for Outside-in Insights. "
     "Use your storage tools (`read_goals`, `read_agent_addendums`, `read_storage_artifact`, "
-    "`list_known_sites`, `list_crawled_items`, `write_storage_artifact`) and Web IQ tools "
-    "(`search_web_iq`, `inspect_candidate_site`, `verify_site_auto_approval`) to evaluate candidate "
-    "public websites discovered from trusted-site outbound links. Recommend only goal-relevant, "
-    "original, low-AI-slop sources; candidates passing `.gov`, Fortune 500 SSL-vs-.gov corporate "
-    "filing, or bounded trusted-parent `trust_linked_sites` verification are automatically promoted to "
-    "`trusted`, while other legitimate sources are surfaced as `suggested` for owner review. "
-    "Write the JSON manifest to the requested draft storage path."
+    "`list_known_sites`, `list_crawled_items`, `list_companion_candidates`, `write_storage_artifact`) "
+    "and Web IQ tools (`search_web_iq`, `inspect_candidate_site`, `verify_site_auto_approval`) to "
+    "evaluate candidate public websites discovered from News Scout open companion searches and "
+    "trusted-site outbound links. Recommend only goal-relevant, original, low-AI-slop sources; "
+    "candidates passing `.gov`, Fortune 500 SSL-vs-.gov corporate filing, or bounded trusted-parent "
+    "`trust_linked_sites` verification are automatically promoted to `trusted` (included in News "
+    "Scout's Web IQ `allowed_domains`), while other legitimate sources are surfaced as `suggested` "
+    "for owner review. Write the JSON manifest to the requested draft storage path."
 )
 
 TRUSTED_SITE_SCOUT_INSTRUCTIONS = AGENT_INSTRUCTIONS
@@ -43,7 +44,8 @@ def build_trusted_site_scout_prompt(
     return (
         f"{revision_block}"
         f"1. Call `read_goals`, `read_agent_addendums(agent_name='trusted_site_scout')`, and "
-        f"`read_storage_artifact(path='{input_path}')` to inspect vetted candidate sites.\n"
+        f"`read_storage_artifact(path='{input_path}')` to inspect vetted candidate sites from "
+        "open companion searches and trusted outbound links.\n"
         "2. Select only authoritative, non-slop, non-plagiarized candidate domains aligned with owner goals.\n"
         f"3. Save the JSON object (`summary`, `suggestions`, `rejected`) via "
         f"`write_storage_artifact(path='{draft_path}', payload_json=...)` and return the same JSON object."
@@ -51,7 +53,7 @@ def build_trusted_site_scout_prompt(
 
 
 class TrustedSiteScoutAgent(Executor):
-    """Explicit MAF Trusted Site Scout Agent owning Storage + Web IQ vetting tools."""
+    """Explicit MAF Trusted Site Scout Agent owning Storage + Web IQ (`web_search`) vetting tools."""
 
     def __init__(
         self,
@@ -67,7 +69,7 @@ class TrustedSiteScoutAgent(Executor):
         self.tools = [*storage_tools.as_list(), *web_tools.as_list()]
         self.agent = llm.create_agent(
             name="trusted_site_scout",
-            description="Vets newly discovered public candidate sites using Storage and Web IQ tools.",
+            description="Vets candidate public sites from companion search and outbound links.",
             instructions=AGENT_INSTRUCTIONS,
             tools=self.tools,
         )

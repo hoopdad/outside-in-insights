@@ -1,4 +1,4 @@
-"""Notifications, eval-trend visibility, and quarantined crawl requeue router."""
+"""Notifications, eval-trend visibility, and quarantined crawl/development requeue router."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from outside_in_agents.helpers.models import (
     AddendumRule,
     AgentEvalTrendSummary,
     CrawlItem,
+    Development,
     UserNotification,
 )
 from pydantic import BaseModel
@@ -26,6 +27,11 @@ class NotificationsListResponse(BaseModel):
 class RevertNotificationResponse(BaseModel):
     notification: UserNotification
     reverted_rule: AddendumRule | None
+
+
+class DevelopmentRequeueResponse(BaseModel):
+    development: Development
+    message: str
 
 
 @router.get("/api/notifications", response_model=NotificationsListResponse)
@@ -134,3 +140,38 @@ async def requeue_crawl_item(
         }
     )
     return await container.storage.save_crawl_item(requeued)
+
+
+@router.post(
+    "/api/developments/{development_id}/requeue",
+    response_model=DevelopmentRequeueResponse,
+)
+async def requeue_development(
+    development_id: str,
+    container: ContainerDep,
+) -> DevelopmentRequeueResponse:
+    requeued = await container.storage.requeue_development(development_id)
+    if requeued is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Development '{development_id}' not found.",
+        )
+
+    unacknowledged = await container.storage.list_notifications(
+        include_acknowledged=False
+    )
+    for notif in unacknowledged:
+        if notif.kind != "development_quarantined":
+            continue
+        details_dev_id = (
+            notif.details.get("development_id")
+            if isinstance(notif.details, dict)
+            else None
+        )
+        if notif.development_id == development_id or details_dev_id == development_id:
+            await container.storage.acknowledge_notification(notif.id)
+
+    return DevelopmentRequeueResponse(
+        development=requeued,
+        message="Development requeued for drafting.",
+    )

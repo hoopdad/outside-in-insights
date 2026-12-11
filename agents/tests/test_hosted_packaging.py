@@ -104,3 +104,59 @@ def test_create_hosted_app_wires_invocations_server() -> None:
     assert app is not None
     spec = app.get_openapi_spec()
     assert "/invocations" in spec["paths"]
+
+
+@pytest.mark.asyncio
+async def test_hosted_dispatch_invocation_supports_news_scout_facets_and_force(
+    test_settings: Settings,
+) -> None:
+    import json
+
+    from test_doubles import make_responses_web_search_payload, make_test_web_search_client
+
+    payload = make_responses_web_search_payload(
+        output_text=(
+            "- NAIC updated guidance (https://content.naic.org/newsroom/update).\n"
+            "```json\n"
+            + json.dumps(
+                {
+                    "evidence": [
+                        {
+                            "claim": "NAIC updated model governance guidance.",
+                            "quote": "Updated governance expectations take effect this quarter.",
+                            "url": "https://content.naic.org/newsroom/update",
+                            "title": "NAIC Update",
+                            "reported_published_at": "2026-12-10",
+                            "development_hint": "NAIC governance update",
+                        }
+                    ]
+                }
+            )
+            + "\n```"
+        ),
+        url_citations=[{"url": "https://content.naic.org/newsroom/update", "title": "NAIC Update"}],
+        num_requests=1,
+    )
+    ws_client, fake_resp = make_test_web_search_client(test_settings, responses=[payload])
+    llm, _ = make_test_llm(test_settings)
+    decision = make_decision_client(test_settings, always_pass=True)
+
+    res = await dispatch_invocation(
+        "news_scout",
+        {
+            "facets": [
+                "Track catastrophe loss trends, secondary perils, reinsurance treaty renewals, and parametric risk transfer innovations."
+            ],
+            "force": True,
+            "max_items": 1,
+        },
+        settings=test_settings,
+        llm=llm,
+        decision_client=decision,
+        web_search_client=ws_client,
+    )
+    assert res["workflow"] == "news_scout"
+    assert res["run"]["status"] == "succeeded"
+    assert res["run"]["artifacts_created"] == 1
+    assert res["run"]["details"]["facet"].startswith("Track catastrophe loss trends")
+    assert len(fake_resp.calls) == 2  # 1 facet sweep + 1 open companion search

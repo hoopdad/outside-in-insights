@@ -103,12 +103,31 @@ def build_news_scout_storage_tools(storage: StorageRepository) -> StorageToolSet
         sites = await storage.list_sites(status="trusted")
         return _to_json([s.model_dump(mode="json") for s in sites])
 
+    @tool(
+        name="list_facet_cooldowns",
+        description="Read per-facet 24h sweep cooldown records from durable storage.",
+    )
+    async def list_facet_cooldowns() -> str:
+        cooldowns = await storage.get_facet_cooldowns()
+        return _to_json({k: v.model_dump(mode="json") for k, v in cooldowns.items()})
+
+    @tool(
+        name="list_recent_evidence",
+        description="List recent evidence ledger records (optionally filtered by facet) to inspect coverage.",
+    )
+    async def list_recent_evidence(facet: str = "", limit: int = 25) -> str:
+        records = await storage.list_evidence(
+            facet=facet.strip() or None,
+            limit=max(1, min(limit, 100)),
+        )
+        return _to_json([r.model_dump(mode="json") for r in records])
+
     return StorageToolSet(
         read_goals=read_goals,
         read_agent_addendums=read_addendums,
         read_storage_artifact=read_artifact,
         write_storage_artifact=write_artifact,
-        extras=(list_trusted_sites,),
+        extras=(list_trusted_sites, list_facet_cooldowns, list_recent_evidence),
     )
 
 
@@ -143,12 +162,20 @@ def build_trusted_site_scout_storage_tools(storage: StorageRepository) -> Storag
             ]
         )
 
+    @tool(
+        name="list_companion_candidates",
+        description="List non-trusted candidate domains queued from News Scout open companion searches.",
+    )
+    async def list_companion_candidates(unconsumed_only: bool = True, limit: int = 25) -> str:
+        candidates = await storage.list_companion_candidates(unconsumed_only=unconsumed_only)
+        return _to_json([c.model_dump(mode="json") for c in candidates[: max(1, min(limit, 50))]])
+
     return StorageToolSet(
         read_goals=read_goals,
         read_agent_addendums=read_addendums,
         read_storage_artifact=read_artifact,
         write_storage_artifact=write_artifact,
-        extras=(list_known_sites, list_crawled_items),
+        extras=(list_known_sites, list_crawled_items, list_companion_candidates),
     )
 
 
@@ -183,12 +210,62 @@ def build_research_author_storage_tools(storage: StorageRepository) -> StorageTo
         item = await storage.get_crawl_item(site_id, item_id)
         return _to_json(item.model_dump(mode="json") if item is not None else None)
 
+    @tool(
+        name="list_unclustered_sweeps",
+        description="List completed News Scout facet sweeps awaiting offline development clustering.",
+    )
+    async def list_unclustered_sweeps(limit: int = 20) -> str:
+        sweeps = await storage.list_sweep_runs(unclustered_only=True, limit=max(1, min(limit, 50)))
+        return _to_json([s.model_dump(mode="json") for s in sweeps])
+
+    @tool(
+        name="list_developments",
+        description="List clustered developments from durable storage (optionally filtered by status).",
+    )
+    async def list_developments(status: str = "", limit: int = 25) -> str:
+        cleaned = status.strip()
+        dev_status = cleaned if cleaned in {"pending_draft", "drafted", "failed", "quarantined"} else None
+        devs = await storage.list_developments(
+            status=dev_status,  # type: ignore[arg-type]
+            limit=max(1, min(limit, 100)),
+        )
+        return _to_json([d.model_dump(mode="json") for d in devs])
+
+    @tool(
+        name="read_development",
+        description="Read one clustered Development from durable storage by development_id.",
+    )
+    async def read_development(development_id: str) -> str:
+        dev = await storage.get_development(development_id)
+        return _to_json(dev.model_dump(mode="json") if dev is not None else None)
+
+    @tool(
+        name="read_evidence_records",
+        description="Read claim-level EvidenceRecord objects from durable storage by a JSON list or comma-separated list of IDs.",
+    )
+    async def read_evidence_records(evidence_ids_json: str) -> str:
+        raw = evidence_ids_json.strip()
+        if raw.startswith("["):
+            parsed = json.loads(raw)
+            id_list = [str(item).strip() for item in parsed if str(item).strip()]
+        else:
+            id_list = [part.strip() for part in raw.split(",") if part.strip()]
+        records = await storage.get_evidence_by_ids(id_list)
+        return _to_json([rec.model_dump(mode="json") for rec in records.values()])
+
     return StorageToolSet(
         read_goals=read_goals,
         read_agent_addendums=read_addendums,
         read_storage_artifact=read_artifact,
         write_storage_artifact=write_artifact,
-        extras=(list_unprocessed_crawled_items, read_crawled_item),
+        extras=(
+            list_unprocessed_crawled_items,
+            read_crawled_item,
+            list_unclustered_sweeps,
+            list_developments,
+            read_development,
+            read_evidence_records,
+        ),
     )
 
 
@@ -256,6 +333,28 @@ def build_podcast_producer_storage_tools(storage: StorageRepository) -> StorageT
         state = await storage.get_voice_rotation()
         return _to_json(state.model_dump(mode="json"))
 
+    @tool(
+        name="list_recent_developments",
+        description="List drafted developments from durable storage for weekly podcast re-ranking and Trends to Watch.",
+    )
+    async def list_recent_developments(limit: int = 25) -> str:
+        devs = await storage.list_developments(status="drafted", limit=max(1, min(limit, 100)))
+        return _to_json([d.model_dump(mode="json") for d in devs])
+
+    @tool(
+        name="read_evidence_records",
+        description="Read claim-level EvidenceRecord objects from durable storage by JSON list or comma-separated IDs.",
+    )
+    async def read_evidence_records(evidence_ids_json: str) -> str:
+        raw = evidence_ids_json.strip()
+        if raw.startswith("["):
+            parsed = json.loads(raw)
+            id_list = [str(item).strip() for item in parsed if str(item).strip()]
+        else:
+            id_list = [part.strip() for part in raw.split(",") if part.strip()]
+        records = await storage.get_evidence_by_ids(id_list)
+        return _to_json([rec.model_dump(mode="json") for rec in records.values()])
+
     return StorageToolSet(
         read_goals=read_goals,
         read_agent_addendums=read_addendums,
@@ -266,6 +365,8 @@ def build_podcast_producer_storage_tools(storage: StorageRepository) -> StorageT
             read_research_article,
             read_last_listener_profile,
             read_voice_rotation_state,
+            list_recent_developments,
+            read_evidence_records,
         ),
     )
 

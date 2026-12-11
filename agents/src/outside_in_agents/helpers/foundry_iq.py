@@ -1,10 +1,16 @@
-"""Foundry IQ (Azure AI Search) and Web IQ async client.
+"""Foundry IQ (Azure AI Search) async client for the offline Research Author corpus.
 
 Uses Entra ID authentication (`https://search.azure.com/.default`) with strict
 sandbox TLS (`trust_env=False`). When `search_endpoint` is configured, talks
-directly to Azure AI Search Foundry IQ / Web IQ; when `search_endpoint` is unset
-in local-only development, `retrieve_from_foundry_iq` queries the local/Azure
-Storage research corpus directly (never the public internet).
+directly to Azure AI Search Foundry IQ (`outside-in-research-kb` /
+`outside-in-blob-ks`); when `search_endpoint` is unset in local-only
+development, `retrieve_from_foundry_iq` queries the local/Azure Storage research
+corpus directly (never the public internet).
+
+NOTE: Web IQ discovery for News Scout and Trusted Source Scout now runs via
+Foundry Responses API `web_search` (`helpers/web_search_client.py`). The legacy
+Azure AI Search `web` Knowledge Source / Web KB methods remain on this client as
+deprecated compatibility shims until legacy callers are fully retired.
 """
 
 from __future__ import annotations
@@ -108,17 +114,22 @@ class FoundryIQClient:
         allowed_domains: list[str],
         blocked_domains: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Build the exact Foundry IQ Web Knowledge Source PUT payload."""
+        """DEPRECATED/RETIRED: Build legacy Foundry IQ Web Knowledge Source PUT payload.
+
+        Web IQ domain filtering now runs directly via Foundry Responses API
+        ``web_search`` ``filters.allowed_domains`` (see ``WebSearchClient``).
+        """
         norm_allowed = sorted({_normalize_domain(d) for d in allowed_domains if _normalize_domain(d)})
         norm_blocked = sorted({_normalize_domain(d) for d in (blocked_domains or []) if _normalize_domain(d)})
         norm_allowed = [d for d in norm_allowed if d not in norm_blocked]
+        ks_name = self._settings.foundry_iq_web_ks or "outside-in-web-iq"
 
         domains_block: dict[str, Any] = {
             "allowedDomains": [{"address": d, "includeSubpages": True} for d in norm_allowed],
             "blockedDomains": [{"address": d, "includeSubpages": True} for d in norm_blocked],
         }
         return {
-            "name": self._settings.foundry_iq_web_ks,
+            "name": ks_name,
             "kind": "web",
             "description": "Trusted public insurance websites managed by Outside-in Insights Web IQ.",
             "webParameters": {
@@ -175,7 +186,13 @@ class FoundryIQClient:
         allowed_domains: list[str],
         blocked_domains: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Synchronize trusted and excluded site domains into Microsoft Web IQ."""
+        """DEPRECATED/RETIRED: Legacy Azure AI Search Web Knowledge Source sync.
+
+        Web IQ domain scoping now reads active trusted sites directly from storage
+        and passes them to Foundry Responses API ``web_search`` ``filters.allowed_domains``.
+        Kept non-breaking for legacy callers; returns a no-op when the deprecated
+        ``foundry_iq_web_ks`` setting is unset.
+        """
         payload = self.build_web_iq_payload(allowed_domains, blocked_domains)
         norm_allowed = [entry["address"] for entry in payload["webParameters"]["domains"]["allowedDomains"]]
         norm_blocked = [entry["address"] for entry in payload["webParameters"]["domains"]["blockedDomains"]]
@@ -183,13 +200,28 @@ class FoundryIQClient:
         if not self.is_live_azure:
             return {
                 "mode": "local_registry",
-                "knowledge_source": self._settings.foundry_iq_web_ks,
+                "knowledge_source": payload["name"],
                 "allowed_domains": norm_allowed,
                 "blocked_domains": norm_blocked,
                 "synced": True,
+                "deprecated": True,
                 "message": (
-                    f"Synced {len(norm_allowed)} allowed and {len(norm_blocked)} blocked domains "
-                    "in local Web IQ registry (configure OUTSIDE_IN_SEARCH_ENDPOINT for live Azure Web IQ)."
+                    f"Recorded {len(norm_allowed)} allowed and {len(norm_blocked)} blocked domains "
+                    "in local registry (Web IQ now uses Foundry Responses API web_search allowed_domains)."
+                ),
+            }
+
+        if not self._settings.foundry_iq_web_ks:
+            return {
+                "mode": "responses_web_search",
+                "knowledge_source": "",
+                "allowed_domains": norm_allowed,
+                "blocked_domains": norm_blocked,
+                "synced": True,
+                "deprecated": True,
+                "message": (
+                    "Azure AI Search Web Knowledge Source is retired; trusted domains are applied "
+                    "directly via Foundry Responses API web_search filters.allowed_domains."
                 ),
             }
 
@@ -207,9 +239,13 @@ class FoundryIQClient:
             "allowed_domains": norm_allowed,
             "blocked_domains": norm_blocked,
             "synced": True,
+            "deprecated": True,
             "status_code": resp.status_code,
-            "message": f"Updated Azure Web IQ knowledge source '{self._settings.foundry_iq_web_ks}' with {len(norm_allowed)} trusted domains.",
+            "message": f"Updated deprecated Azure Web IQ knowledge source '{self._settings.foundry_iq_web_ks}' with {len(norm_allowed)} trusted domains.",
         }
+
+    # Deprecated alias matching historical naming.
+    sync_web_knowledge_source = sync_web_iq_domains
 
     async def retrieve_from_web_iq(
         self,
@@ -217,8 +253,16 @@ class FoundryIQClient:
         allowed_domains: list[str] | None = None,
         top: int = 5,
     ) -> list[dict[str, Any]]:
-        """Query the Web IQ Knowledge Base for fresh public articles across trusted domains."""
-        if not self.is_live_azure:
+        """DEPRECATED/RETIRED: Query the legacy Azure AI Search Web IQ Knowledge Base.
+
+        Replaced by ``WebSearchClient.sweep_facet`` and ``WebSearchClient.inspect_candidate_domain``
+        using Foundry Responses API ``web_search``. Returns ``[]`` when retired/unconfigured.
+        """
+        if (
+            not self.is_live_azure
+            or not self._settings.foundry_iq_web_kb
+            or not self._settings.foundry_iq_web_ks
+        ):
             return []
 
         _, http_client = self._ensure_clients()
@@ -304,6 +348,9 @@ class FoundryIQClient:
                 pass
 
         return await self._retrieve_from_storage_corpus(query, top=top, exclude_article_ids=excluded)
+
+    # Clear domain alias for offline Research KB retrieval.
+    retrieve_from_research_kb = retrieve_from_foundry_iq
 
     async def _retrieve_from_storage_corpus(
         self,
@@ -480,7 +527,11 @@ class FoundryIQClient:
         allowed_domains: list[str] | None = None,
         blocked_domains: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Idempotently provision Foundry IQ Blob KS, Web IQ KS, Research KB, and Web KB."""
+        """Idempotently provision Foundry IQ Blob KS and offline Research KB.
+
+        Legacy Web KS / Web KB resources are only provisioned if explicitly configured
+        (both are retired in favor of Foundry Responses API ``web_search``).
+        """
         if not self.is_live_azure:
             return {
                 "mode": "local_registry",
@@ -517,32 +568,39 @@ class FoundryIQClient:
             r_rkb.raise_for_status()
             results["resources"][self._settings.foundry_iq_research_kb] = r_rkb.status_code
 
-        web_sync = await self.sync_web_iq_domains(allowed_domains or [], blocked_domains or [])
-        results["resources"][self._settings.foundry_iq_web_ks] = web_sync.get("status_code", 200)
+        if self._settings.foundry_iq_web_ks and self._settings.foundry_iq_web_kb:
+            web_sync = await self.sync_web_iq_domains(allowed_domains or [], blocked_domains or [])
+            results["resources"][self._settings.foundry_iq_web_ks] = web_sync.get("status_code", 200)
 
-        web_kb_payload = self.build_knowledge_base_payload(
-            name=self._settings.foundry_iq_web_kb,
-            knowledge_source_name=self._settings.foundry_iq_web_ks,
-            description="Web IQ knowledge base scoped to approved trusted public insurance sites.",
-        )
-        r_wkb = await http_client.put(
-            f"{base}/knowledgebases('{self._settings.foundry_iq_web_kb}')?api-version={api_v}",
-            headers=headers,
-            json=web_kb_payload,
-        )
-        r_wkb.raise_for_status()
-        results["resources"][self._settings.foundry_iq_web_kb] = r_wkb.status_code
+            web_kb_payload = self.build_knowledge_base_payload(
+                name=self._settings.foundry_iq_web_kb,
+                knowledge_source_name=self._settings.foundry_iq_web_ks,
+                description="Deprecated Web IQ knowledge base scoped to approved trusted public insurance sites.",
+            )
+            r_wkb = await http_client.put(
+                f"{base}/knowledgebases('{self._settings.foundry_iq_web_kb}')?api-version={api_v}",
+                headers=headers,
+                json=web_kb_payload,
+            )
+            r_wkb.raise_for_status()
+            results["resources"][self._settings.foundry_iq_web_kb] = r_wkb.status_code
         results["provisioned"] = True
         return results
 
     async def health_check(self) -> dict[str, Any]:
-        """Report Foundry IQ / Web IQ connectivity and configuration status for /api/status."""
+        """Report offline Foundry IQ Research KB / Blob KS health for /api/status.
+
+        Does NOT require the retired ``outside-in-web-iq`` or ``outside-in-web-kb``
+        Azure AI Search resources for healthy status.
+        """
         if not self.is_live_azure:
             return {
                 "status": "ready",
                 "mode": "local_registry",
                 "configured": False,
                 "research_kb": self._settings.foundry_iq_research_kb,
+                "blob_ks": self._settings.foundry_iq_blob_ks,
+                "web_search_mode": "foundry_responses_web_search",
                 "web_ks": self._settings.foundry_iq_web_ks,
                 "web_kb": self._settings.foundry_iq_web_kb,
             }
@@ -550,17 +608,25 @@ class FoundryIQClient:
         try:
             _, http_client = self._ensure_clients()
             headers = await self._auth_headers()
-            url = (
-                f"{self._settings.search_endpoint}/knowledgesources('{self._settings.foundry_iq_web_ks}')"
+            kb_url = (
+                f"{self._settings.search_endpoint}/knowledgebases('{self._settings.foundry_iq_research_kb}')"
                 f"?api-version={self._settings.foundry_iq_api_version}"
             )
-            resp = await http_client.get(url, headers=headers)
+            resp = await http_client.get(kb_url, headers=headers)
+            if resp.status_code != 200 and self._settings.foundry_iq_blob_ks:
+                ks_url = (
+                    f"{self._settings.search_endpoint}/knowledgesources('{self._settings.foundry_iq_blob_ks}')"
+                    f"?api-version={self._settings.foundry_iq_api_version}"
+                )
+                resp = await http_client.get(ks_url, headers=headers)
             return {
                 "status": "healthy" if resp.status_code == 200 else "degraded",
                 "mode": "azure_foundry_iq",
                 "configured": True,
                 "http_status": resp.status_code,
                 "research_kb": self._settings.foundry_iq_research_kb,
+                "blob_ks": self._settings.foundry_iq_blob_ks,
+                "web_search_mode": "foundry_responses_web_search",
                 "web_ks": self._settings.foundry_iq_web_ks,
                 "web_kb": self._settings.foundry_iq_web_kb,
             }
@@ -571,9 +637,14 @@ class FoundryIQClient:
                 "configured": True,
                 "error": str(exc),
                 "research_kb": self._settings.foundry_iq_research_kb,
+                "blob_ks": self._settings.foundry_iq_blob_ks,
+                "web_search_mode": "foundry_responses_web_search",
                 "web_ks": self._settings.foundry_iq_web_ks,
                 "web_kb": self._settings.foundry_iq_web_kb,
             }
+
+    # Alias matching documented health-check naming.
+    check_health = health_check
 
     async def close(self) -> None:
         if self._http_client is not None:

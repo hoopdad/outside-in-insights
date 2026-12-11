@@ -34,6 +34,69 @@ export interface RelatedArticleRef {
   connection: string;
 }
 
+export type ClaimSection =
+  | "two_sentences"
+  | "two_paragraphs"
+  | "two_pages"
+  | "trends_to_watch";
+
+export interface ClaimCitation {
+  sentence: string;
+  evidence_ids: string[];
+  section?: ClaimSection;
+}
+
+export interface EvidenceSummaryRef {
+  id: string;
+  claim: string;
+  quote: string;
+  quote_source_label?: string;
+  url: string;
+  title: string;
+  domain: string;
+  reported_published_at?: string;
+  facet?: string;
+}
+
+export type DevelopmentStatus =
+  | "pending_draft"
+  | "drafted"
+  | "failed"
+  | "quarantined";
+
+export interface Development {
+  id: string;
+  facets: string[];
+  title: string;
+  summary_hint?: string;
+  evidence_ids: string[];
+  status: DevelopmentStatus;
+  story_parent_id?: string | null;
+  story_parent_title?: string | null;
+  story_parent_article_id?: string | null;
+  article_id?: string | null;
+  first_seen_at: string;
+  last_updated_at: string;
+  importance_score: number;
+  breadth_score: number;
+  novelty_score: number;
+  attempt_count?: number;
+  last_error?: string | null;
+  next_retry_after?: string | null;
+  quarantined_at?: string | null;
+  quarantine_reason?: string | null;
+}
+
+export interface DevelopmentsListResponse {
+  items: Development[];
+  total: number;
+}
+
+export interface DevelopmentRequeueResponse {
+  development: Development;
+  message: string;
+}
+
 export interface ResearchArticle {
   id: string;
   title: string;
@@ -51,6 +114,12 @@ export interface ResearchArticle {
   source_urls: SourceRef[];
   related_articles: RelatedArticleRef[];
   evaluation: EvaluationResult;
+  development_id?: string | null;
+  claims?: ClaimCitation[];
+  evidence_refs?: EvidenceSummaryRef[];
+  story_parent_id?: string | null;
+  story_parent_title?: string | null;
+  story_parent_article_id?: string | null;
 }
 
 export type SiteStatus = "trusted" | "suggested" | "excluded";
@@ -94,6 +163,7 @@ export interface SiteTrustLinksResponse {
   site: SiteRecord;
   auto_trusted_children: SiteRecord[];
   web_iq_synced: boolean;
+  web_iq_sync_status?: WebIqSyncStatus;
   message: string;
   capped_count?: number;
   max_linked_sites_per_parent?: number | null;
@@ -109,9 +179,19 @@ export interface PodcastStorySegment {
   transition_in?: string;
   segment_blob_path?: string | null;
   duration_seconds?: number;
+  development_id?: string | null;
 }
 
 export type PodcastStoryItem = PodcastStorySegment;
+
+export interface PodcastTrendsSegment {
+  title?: string;
+  spoken_script?: string;
+  transition_in?: string;
+  claims?: ClaimCitation[];
+  evidence_refs?: EvidenceSummaryRef[];
+  development_ids?: string[];
+}
 
 export interface PodcastVoiceInfo {
   voice_name: string;
@@ -119,12 +199,14 @@ export interface PodcastVoiceInfo {
   voice_region: "US" | "UK" | "AUS" | string;
   voice_locale: string;
   voice_family: string;
+  style?: string;
 }
 
 export interface PodcastEpisode {
   id: string;
   title: string;
   published_at: string;
+  week_label?: string;
   listener_name: string;
   voice_name: string;
   voice_id: string;
@@ -134,36 +216,52 @@ export interface PodcastEpisode {
   greeting_text: string;
   closing_text: string;
   script_markdown: string;
+  summary?: string;
+  story_count?: number;
+  audio_blob_path?: string;
   audio_url: string;
   audio_content_type: string;
   audio_size_bytes: number;
   duration_seconds: number;
+  language?: string;
   stories: PodcastStoryItem[];
   evaluation?: EvaluationResult | null;
+  trends_to_watch?: PodcastTrendsSegment | null;
+  selection_mode?: string;
 }
 
 export interface TopStoryStockEntry {
   article_id: string;
   title: string;
+  published_at?: string;
   recorded_at: string;
+  topics?: string[];
   importance_score?: number;
+  development_id?: string | null;
 }
 
 export interface TopStoryStockStatus {
   max_size: number;
   count: number;
   entries: TopStoryStockEntry[];
+  inflow_queue?: TopStoryStockEntry[];
   inflow_total: number;
   drained_total: number;
+  updated_at?: string;
 }
 
 export interface PodcastsResponse {
   episodes: PodcastEpisode[];
   stock: TopStoryStockStatus;
+  top_story_stock?: TopStoryStockStatus;
   next_voice: PodcastVoiceInfo;
   last_listener_name: string;
+  current_listener?: string;
+  selection_mode?: string;
   retention_limit: number;
 }
+
+export type PodcastListResponse = PodcastsResponse;
 
 export interface UnreachableAlert {
   site_id: string;
@@ -243,8 +341,11 @@ export interface AddendumRule {
 
 export type NotificationKind =
   | "instruction_updated"
+  | "eval_trend_rule_applied"
   | "site_unreachable"
   | "quarantine_alert"
+  | "crawl_quarantined"
+  | "development_quarantined"
   | "system_health";
 
 export type NotificationSeverity = "info" | "warning" | "action_required";
@@ -258,6 +359,7 @@ export interface UserNotification {
   message: string;
   details: Record<string, unknown>;
   addendum_id?: string | null;
+  development_id?: string | null;
   created_at: string;
   acknowledged: boolean;
   acknowledged_at?: string | null;
@@ -308,6 +410,13 @@ export interface SystemHealthMetrics {
   unacknowledged_notifications: number;
   active_leases: string[];
   eval_trends: AgentEvalTrendSummary[];
+  evidence_count?: number;
+  developments_pending?: number;
+  developments_drafted?: number;
+  developments_quarantined?: number;
+  unclustered_sweeps?: number;
+  last_sweep_web_search_requests?: number;
+  total_web_search_requests_7d?: number;
 }
 
 export interface WorkflowScheduleInfo {
@@ -356,10 +465,14 @@ export interface ArticlesResponse {
 export interface WebIqSyncStatus {
   synced: boolean;
   mode: string;
-  knowledge_source: string;
+  knowledge_source?: string;
+  active_domains_count?: number;
+  active_domains?: string[];
   allowed_domains: string[];
+  excluded_domains_count?: number;
   blocked_domains: string[];
   last_synced_at: string | null;
+  message?: string;
   detail: string;
 }
 
@@ -375,6 +488,7 @@ export interface SiteMutationResponse {
   site: SiteRecord;
   web_iq_synced: boolean;
   web_iq_detail: Record<string, unknown>;
+  web_iq_sync_status?: WebIqSyncStatus;
 }
 
 export type NotificationAction = "retry_now" | "keep_paused" | "exclude";
@@ -386,7 +500,33 @@ export interface NotificationActionResponse {
   message: string;
   web_iq_synced: boolean;
   web_iq_detail: Record<string, unknown> | null;
+  web_iq_sync_status?: WebIqSyncStatus;
   unreachable_alerts: UnreachableAlert[];
+}
+
+export interface WebSearchIntegrationStatus {
+  enabled: boolean;
+  provider: string;
+  model: string;
+  reasoning_effort: string;
+  max_allowed_domains: number;
+  active_allowed_domains_count: number;
+  facet_sweep_cooldown_hours: number;
+  last_sweep_web_search_requests: number;
+  total_web_search_requests_7d: number;
+}
+
+export interface FoundryIqHealthStatus {
+  status: string;
+  healthy?: boolean;
+  mode?: string;
+  configured: boolean;
+  research_kb?: string;
+  blob_ks?: string;
+  scope?: string;
+  detail: string;
+  http_status?: number;
+  error?: string;
 }
 
 export interface SystemStatusResponse {
@@ -407,20 +547,21 @@ export interface SystemStatusResponse {
     foundry_configured: boolean;
     storage_configured: boolean;
     foundry_iq_configured: boolean;
-    web_iq_knowledge_source: string;
+    web_iq_knowledge_source?: string;
     research_knowledge_base: string;
+    research_blob_knowledge_source?: string;
+    web_search?: WebSearchIntegrationStatus;
+    foundry_iq?: FoundryIqHealthStatus;
     hosted_agents: Record<string, string>;
   };
-  foundry_iq_health: {
-    status: string;
-    configured: boolean;
-    detail: string;
-  };
+  foundry_iq_health: FoundryIqHealthStatus;
   schedules?: Record<string, WorkflowScheduleInfo>;
   system_health?: SystemHealthMetrics;
   unacknowledged_notifications?: number;
   counts: {
     articles: number;
+    developments?: number;
+    evidence?: number;
     trusted_sites: number;
     suggested_sites: number;
     excluded_sites: number;

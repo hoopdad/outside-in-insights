@@ -14,13 +14,14 @@ from outside_in_agents.helpers.storage_tools import StorageToolSet
 
 PODCAST_PRODUCER_INSTRUCTIONS = (
     "You are the Weekly Podcast Producer Agent for Outside-in Insights. You script warm, clear, "
-    "broadcast-ready weekly podcast episodes strictly from grounded `ResearchArticle` briefs stored "
-    "in durable Storage (ZERO internet access). Use your storage tools (`read_goals`, "
-    "`read_agent_addendums`, `read_storage_artifact`, `read_top_story_stock`, "
-    "`read_research_article`, `read_last_listener_profile`, `read_voice_rotation_state`, "
+    "broadcast-ready weekly podcast episodes strictly from grounded `ResearchArticle` briefs, "
+    "`Development` clusters, and `EvidenceRecord`s stored in durable Storage (ZERO internet access). "
+    "Use your storage tools (`read_goals`, `read_agent_addendums`, `read_storage_artifact`, "
+    "`read_top_story_stock`, `read_research_article`, `list_recent_developments`, "
+    "`read_evidence_records`, `read_last_listener_profile`, `read_voice_rotation_state`, "
     "`write_storage_artifact`). Always greet the listener by their first name (or 'friend' when no "
     "user has logged in yet), introduce the selected voice host by first name, vary the opening "
-    "greeting noticeably from `recent_greetings`, summarize each stocked Top Story faithfully in "
+    "greeting noticeably from `recent_greetings`, summarize each weekly top-ranked story faithfully in "
     "conversational spoken prose without markdown syntax, and close with a warm 'see you next week' "
     "farewell in the owner's configured language. "
     "Every item in `story_segments` MUST include `{article_id, title, transition_in, script_text}`. "
@@ -32,7 +33,12 @@ PODCAST_PRODUCER_INSTRUCTIONS = (
     "story (for example, 'Let's dive into our first story of the week.'). "
     "For a single-story episode (`len(story_segments) == 1`), use a natural single-story opener "
     "(for example, 'Let's dive into this week's top story.') and NEVER include a fake 'next story' "
-    "transition."
+    "transition. "
+    "When `has_evidence` is true, you MUST also author a closing `trends_to_watch` segment "
+    "(`{title, transition_in, spoken_script, claims}`) synthesizing cross-development trends strictly "
+    "from the week's `EvidenceRecord`s, where EVERY factual sentence in `spoken_script` has a "
+    "`ClaimCitation` (`{sentence, evidence_ids, section: 'trends_to_watch'}`) backed by >= 1 valid "
+    "evidence ID from those developments."
 )
 
 # Backwards-compatible alias matching sibling `*_agent.py` modules.
@@ -154,17 +160,21 @@ def build_podcast_prompt(
     """Build the tool-driven Podcast Producer prompt referencing durable storage paths only."""
     revision_block = (
         f"This is revision attempt {attempt}. First read your previous draft at `{prior_review.draft_path}` "
-        f"and the Decision-1.1 critique at `{prior_review.eval_path}`: {prior_review.critique}\n"
+        f"and the critique at `{prior_review.eval_path}`: {prior_review.critique}\n"
+        "Fix every citation, transition, language, or formatting issue identified above.\n"
         if prior_review is not None
         else "This is initial attempt 1.\n"
     )
     return (
         f"{revision_block}"
         f"1. Call `read_goals`, `read_agent_addendums(agent_name='podcast_producer')`, and "
-        f"`read_storage_artifact(path='{input_path}')` to inspect the staged Top-Story Stock references, "
-        "listener name, selected voice host, and recent greetings to avoid repeating.\n"
+        f"`read_storage_artifact(path='{input_path}')` to inspect the weekly re-ranked Top-Story Stock "
+        "references, listener name, selected voice host, recent greetings to avoid repeating, and "
+        "`evidence_ids`.\n"
         "2. If `no_stories` is true, write JSON `{no_stories: true, summary: ..., used_internet: false}`.\n"
-        "3. Otherwise, call `read_research_article(article_id=...)` for EVERY `article_id` in `story_refs`.\n"
+        "3. Otherwise, call `read_research_article(article_id=...)` for EVERY `article_id` in `story_refs`, "
+        "and when `has_evidence` is true call `read_evidence_records(evidence_ids_json=...)` to ground the "
+        "closing Trends to Watch segment.\n"
         "4. Draft a natural spoken weekly podcast script as JSON with keys:\n"
         "   - `no_stories`: false\n"
         "   - `title`: concise weekly episode title\n"
@@ -188,6 +198,14 @@ def build_podcast_prompt(
         'our next big story takes us to...").\n'
         "     * `script_text` is warm, natural spoken prose faithfully summarizing that grounded "
         "ResearchArticle without duplicating `transition_in` or using markdown syntax.\n"
+        "   - `trends_to_watch` (REQUIRED whenever `has_evidence` is true): object with "
+        "`{title, transition_in, spoken_script, claims}` where:\n"
+        "     * `title`: 'Trends to Watch' (or localized equivalent in the owner's language)\n"
+        "     * `transition_in`: clear spoken handoff from the final story into Trends to Watch\n"
+        "     * `spoken_script`: 2-4 crisp spoken sentences synthesizing cross-story trends strictly "
+        "from this week's `EvidenceRecord`s (without markdown syntax or duplicating `transition_in`)\n"
+        "     * `claims`: list of `{sentence, evidence_ids, section: 'trends_to_watch'}` mapping EVERY "
+        "factual sentence in `spoken_script` to >= 1 valid `evidence_id` from the selected developments.\n"
         "   - `closing_text`: warm, friendly sign-off ending with a 'see you next week' farewell in the "
         "owner's configured language\n"
         "   - `used_internet`: false\n"
@@ -210,6 +228,7 @@ def enforce_podcast_script_guardrails(
             out.get("summary") or "No Top Stories are currently stocked or published for a weekly podcast."
         ).strip()
         out["story_segments"] = []
+        out["trends_to_watch"] = None
         return out
 
     out["no_stories"] = False
@@ -290,7 +309,6 @@ def enforce_podcast_script_guardrails(
                     if remainder:
                         transition_in, script_text = dedup_trans, remainder
                 else:
-                    # Inspect the opening sentence(s) of script_text before synthesizing a bridge.
                     sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(script_text) if s.strip()]
                     extracted_transition = ""
                     if sentences and _has_clear_inter_story_transition(sentences[0]):
@@ -324,6 +342,30 @@ def enforce_podcast_script_guardrails(
         )
     out["story_segments"] = grounded_segments
 
+    # Normalize optional closing Trends to Watch segment (never fabricating citations).
+    raw_trends = out.get("trends_to_watch")
+    if isinstance(raw_trends, dict):
+        trends_title = str(raw_trends.get("title") or "Trends to Watch").strip() or "Trends to Watch"
+        trends_script = str(raw_trends.get("spoken_script") or "").strip()
+        trends_transition = str(raw_trends.get("transition_in") or "").strip()
+        if trends_transition and trends_script:
+            dedup_t, rem_t = split_story_transition_and_body(trends_transition, trends_script)
+            if rem_t:
+                trends_transition, trends_script = dedup_t, rem_t
+        if is_english and trends_script and not trends_transition:
+            trends_transition = "Before we wrap up, let's look ahead with this week's Trends to Watch."
+        normalized_trends: dict[str, Any] = {
+            "title": trends_title,
+            "transition_in": trends_transition,
+            "spoken_script": trends_script,
+            "claims": raw_trends.get("claims") if isinstance(raw_trends.get("claims"), list) else [],
+        }
+        if isinstance(raw_trends.get("evidence_refs"), list):
+            normalized_trends["evidence_refs"] = raw_trends["evidence_refs"]
+        out["trends_to_watch"] = normalized_trends
+    elif not context.get("has_evidence"):
+        out["trends_to_watch"] = None
+
     if not str(out.get("title") or "").strip():
         out["title"] = f"Outside-in Insights Weekly — {context.get('week_label') or 'Top Stories'}"
     if not str(out.get("summary") or "").strip():
@@ -349,7 +391,7 @@ class PodcastProducerAgent(Executor):
         self.tools = storage_tools.as_list()
         self.agent = llm.create_agent(
             name="podcast_producer",
-            description="Scripts weekly spoken podcasts from stocked Top Stories via Storage tools.",
+            description="Scripts weekly spoken podcasts and Trends to Watch via Storage tools.",
             instructions=PODCAST_PRODUCER_INSTRUCTIONS,
             tools=self.tools,
         )
