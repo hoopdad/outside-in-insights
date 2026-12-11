@@ -4,7 +4,7 @@
 
 Example implementation of the Outside-in Insights Agent pattern for uncovering insights that drive agent activity.
 
-> **New here?** Read the [**Quickstart Guide**](QUICKSTART.md) to run locally in 2 minutes or deploy into a private Azure lab, and review the [**Architecture & Networking Design**](docs/ARCHITECTURE.md) (including our Internal Azure Container Apps ADR, Private Link / Web IQ topology, and local CI/CD gates).
+> **New here?** Read the [**Systems Thinking Design Philosophy**](docs/DESIGN_PHILOSOPHY.md) (with our Microsoft Ignite Loops, Stocks & Flows diagram), follow the [**Quickstart Guide**](QUICKSTART.md) to run locally in 2 minutes or deploy into a private Azure lab, and review the [**Architecture & Networking Design**](docs/ARCHITECTURE.md) (including our Internal Azure Container Apps ADR, Private Link / Web IQ topology, and local CI/CD gates).
 
 ## What's it do?
 
@@ -28,29 +28,22 @@ from Azure Storage as addendums; this is the live-feedback mechanism that lets t
 
 ### Trusted Source Scout
 
-Seeded with curated, generally trustable websites in Microsoft Web IQ (including authoritative `.gov` and industry sources), this agent reviews outbound links from trusted sites and vets candidate domains for goal relevance, low AI-slop risk, and originality. It automatically approves and syncs into Web IQ:
+Seeded with curated, generally trustable websites in Microsoft Web IQ (including authoritative `.gov` and industry sources), this agent runs on a **1-minute continuous single-item cadence** (`* * * * *`, inspecting **at most 1 candidate domain per run** with durable 24-hour candidate cooldowns and treating idle ticks as clean non-error runs). It reviews outbound links from trusted sites, vets candidate domains for goal relevance, low AI-slop risk, and originality, and automatically approves and syncs into Web IQ:
 - Verified `.gov` domains (strict suffix check rejecting lookalikes),
 - Fortune 500 corporate websites whose TLS certificate organization matches their `.gov` corporate filings (e.g., SEC EDGAR), and
-- Outbound sites linked from any trusted source where the owner has enabled **"Trust sites to which this site links"**.
+- Outbound sites linked from any trusted source where the owner has enabled **"Trust sites to which this site links"** — bounded by a strict **trust propagation depth cap (`<= 1`)** and **per-parent promotion cap (`<= 10`)** to prevent runaway reinforcing loops.
 
 ### Podcast Producer
 
-Tracks daily Top Stories through an explicit **Stock & Flow** pipeline in Azure Blob Storage: each daily Top Story flows into a queue feeding a bounded 7-story Stock, which the Podcast Producer drains one story at a time as audio segments are generated. Using Microsoft Foundry's highest-quality Speech voices rotating across **US (`Andrew`, `Harper`) → UK (`Sonia`, `Harry`) → AUS (`Isla`, `Sienna`)**, it scripts a fresh personalized intro addressing the last Entra-authenticated user (or `"friend"`), introduces the voice host by name, summarizes the drained stories, closes with a warm "see you next week" sign-off, assembles a single browser-streamable MP3, and retains the last 4 episodes in Blob Storage.
+Tracks daily Top Stories through an explicit **Stock & Flow** pipeline in Azure Blob Storage: each daily Top Story flows into a queue feeding a bounded 7-story Stock, which the Podcast Producer drains one story at a time as audio segments are generated. Using Microsoft Foundry's highest-quality Speech voices rotating across **US (`Andrew`, `Harper`) → UK (`Sonia`, `Harry`) → AUS (`Isla`, `Sienna`)**, it scripts a fresh personalized intro addressing the last Entra-authenticated user (or `"friend"`), introduces the voice host by name, weaves **explicit spoken transitions and distinct acoustic pauses between every consecutive story** (making it unmistakably clear when one story concludes and the next begins), closes with a warm "see you next week" sign-off, assembles a single browser-streamable MP3, retains the last 4 episodes in Blob Storage, and cleans up orphaned segment blobs.
 
 ### News Scout
 
-This agent works through the set of trusted sites, looking for new content since its last visit.
-It crawls the site starting at the given URL. It saves new content with metadata, and stores it
-in Azure Storage. It keeps track of visits to the site and pages it visited, and when, so that it
-can continue searching. Issues such as connectivity errors are logged and retried; after 3 successive
-days of being unable to reach the site, the owner will see a notification on the Outside-in Insights Page, 
-and pauses attempts until the owner decides.
+This agent runs **once per minute** (`* * * * *`) working on **at most 1 eligible site / 1 new item per run**, using fair oldest-polled-first round-robin selection with per-site cooldowns and distributed single-flight leases (exiting cleanly with zero LLM/Eval calls when nothing is due). It crawls trusted sites via Web IQ over Private Link, saves new content with metadata in Azure Storage, tracks visited pages (bounded per site), and after 3 successive days of being unable to reach a site, surfaces a notification on the Outside-in Insights page and pauses attempts until the owner decides (acknowledging *"Keep Paused"* cleanly closes the alert).
 
 ### Research Author
 
-This agent works through the content in Azure Storage, and does not use the Internet. It looks for
-items since its last run and uses them as the basis for a research article. Using Foundry IQ as
-a knowledge source, the researcher writes a live brief structured across four tabs — **2 Sentences**,
+This agent runs **once per minute** (`* * * * *`) strictly offline against Azure Storage and **Foundry IQ** (never touching the Internet), draining **at most 1 unprocessed item per run** in **FIFO oldest-first** order (exiting cleanly when idle). Items that repeatedly fail evaluation receive exponential retry backoff and are automatically quarantined after 3 failed runs with an owner notification so poison items never jam the pipeline. Using Foundry IQ as a knowledge source, the researcher writes a live brief structured across four tabs — **2 Sentences**,
 **2 Paragraphs**, **2 Pages**, and **References** — summarizing, describing, detailing, and attributing
 the topic while drawing connections to other articles it has already found. No demo articles are
 pre-seeded (only Owner Goals and initial trusted Web IQ sites are initialized); every brief is live
@@ -58,13 +51,15 @@ agent-authored. The new page is highlighted on the Outside-in Insights Page. Thi
 task of identifying the most important news item of the day, based on a scoring of breadth of impact
 and novelty.
 
-### Evaluator
+### Evaluator & Eval-Trend Adaptation Loop
 
-The evaluator uses a Decision Model (Microsoft Decision, latest version) to asses the quality of
-output of each agent. It asks the yes or no questions: did the output match the instructions in
+The evaluator uses a Decision Model (`Microsoft-Decision-1.1`) to assess the quality of
+output of each agent. It asks binary yes/no questions: did the output match the instructions in
 format? Is the content clearly connected to the owner's goals? Is the content in the language
-defined by the owner? Did the agent follow both the core and feedback-driven instructions? The
-decsions are made by the model; the agent can send the work back to the respective agent if not.
+defined by the owner? Did the agent follow both the core and feedback-driven instructions (including clear inter-story transitions for the Weekly Podcast)? The
+decisions are made by the model; the workflow can send the work back to the respective agent up to 4 cycles if not.
+
+Every evaluated run also flows into a per-agent **Eval Trend Stock** (bounded **20-run sliding window**). When the same feedback theme recurs in **11 or more of the last 20 runs** (outside a 10-run anti-oscillation cooldown), a Microsoft Foundry reasoning LLM (`gpt-6.2-sol`) synthesizes a surgical tweak to that agent's live instruction addendums, validates it against Owner Goals and conflict/redundancy guards, persists it live with full provenance, and emits an in-app **User Notification** with one-click **Acknowledge** and **Revert Rule** controls.
 
 ### Feedback Provider
 
@@ -110,7 +105,7 @@ the same manner (per item or ad hoc) as Today's News and include or exclude sugg
 - **Foundry IQ (Azure AI Search)** with an **`azureBlob` Knowledge Source** + Knowledge Base (`outside-in-research-kb`) for strictly offline Research Author grounding
 - **Microsoft Web IQ** (`web` Knowledge Source `outside-in-web-iq` + `outside-in-web-kb`) over Private Link for trusted-domain news discovery and one-click/auto-approved domain synchronization
 - **Internal Azure Container Apps (`outside-in-web` + `outside-in-api`)** simplifying Static Web App + Azure Functions into a single private HTTPS origin with zero Public IPs (see [ADR-001 in `docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)), enforced by **Microsoft Entra ID Built-in Authentication (`authConfigs`)** provisioned via `scripts/New-OutsideInEntraApp.ps1` (no unauthenticated web deployments permitted)
-- **Scheduled Azure Container Apps Jobs (`infra/jobs.tf`)** reusing the shared internal ACA environment and `outside-in-api` image (zero Public IPs, zero extra images) for recurring UTC runs (`python -m outside_in_agents.helpers.job_runner`) — **News Scout** (`0 6 * * *`), **Research Author** (`30 6 * * *`), **Trusted Source Scout** (`0 7 * * 1`), and **Podcast Producer** (`0 8 * * 0`) — while **Feedback Provider** stays event-driven via owner UI submissions
+- **Scheduled Azure Container Apps Jobs (`infra/jobs.tf`)** reusing the shared internal ACA environment and `outside-in-api` image (zero Public IPs, zero extra images) for continuous single-item UTC runs (`python -m outside_in_agents.helpers.job_runner`) — **News Scout** (`* * * * *`, max 1 item/run), **Research Author** (`* * * * *`, max 1 item/run), **Trusted Source Scout** (`* * * * *`, max 1 candidate/run), and weekly **Podcast Producer** (`0 8 * * 0`) — guarded by single-flight storage leases and clean non-error idle short-circuiting, while **Feedback Provider** stays event-driven via owner UI submissions
 - **Private Link enabled** across Foundry, Storage, Foundry IQ / Web IQ, Container Registry, and Key Vault
 - **Teaching-First MAF Workflows (`agents/src/outside_in_agents/`)** & **Foundry Hosted Agents** (`hosted/`) implementing real cyclic **Microsoft Agent Framework (`WorkflowBuilder`)** graphs (`agent -> eval [-> agent -> eval ... up to 4 cycles]`) with durable disk/Blob storage handoffs, scoped MAF `@tool` bindings (Storage, Web IQ for scouts only, Foundry IQ for Research Author, Foundry Speech TTS for Podcast Producer), and **Microsoft Decision 1.1** (`POST /providers/microsoft/v1/systemone`) in `eval.py`:
   - `news_scout_workflow.py` + `news_scout_agent.py` (`outside-in-news-scout`)
@@ -152,6 +147,7 @@ Captured from a live private Azure Container Apps & Microsoft Foundry deployment
 
 ## Documentation & Local CI/CD
 
+- **[docs/DESIGN_PHILOSOPHY.md](docs/DESIGN_PHILOSOPHY.md)** — Systems Thinking design philosophy (Loops, Stocks, and Flows), Microsoft Ignite marketing diagram, nested feedback loops (`11/20` eval-trend adaptation), and anti-pattern remediation ledger
 - **[QUICKSTART.md](QUICKSTART.md)** — Local Microsoft Foundry setup, local CI/CD (`.\scripts\Invoke-LocalCI.ps1`), and private Azure deployment
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System architecture, Private Link networking, ADR-001 (Internal ACA vs. Static Web App + Functions & policy rationale), and Entra ID RBAC security
 - **Local CI/CD (no GitHub Actions):** Run `pwsh -NoProfile -File .\scripts\Invoke-LocalCI.ps1` to execute secret/public-repo hygiene checks, `ruff`, `pytest` (`agents` + `api`), Hosted Agent SHA256 verification, TypeScript check, Vitest, Vite production build, `npm audit`, and `terraform validate`.

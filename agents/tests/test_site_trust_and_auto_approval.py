@@ -293,6 +293,7 @@ async def test_trusted_site_scout_auto_approves_gov_fortune500_and_trusted_paren
     run = await run_trusted_site_scout(
         test_settings,
         seeded_storage,
+        max_candidates=10,
         foundry_iq=spy_fiq,
         llm=llm,
         decision_client=decision,
@@ -331,6 +332,7 @@ async def test_trusted_site_scout_auto_approves_gov_fortune500_and_trusted_paren
     assert trusted_by_domain["www.ready.gov"].auto_approved is True
     assert trusted_by_domain["www.ready.gov"].auto_approval_rule == "gov_domain"
     assert trusted_by_domain["www.ready.gov"].in_web_iq is True
+    assert trusted_by_domain["www.ready.gov"].trust_depth == 0
 
     # 2. Fortune 500 SSL <-> .gov filing auto-approved & synced to Web IQ
     assert "newsroom.travelers.com" in trusted_by_domain
@@ -341,13 +343,14 @@ async def test_trusted_site_scout_auto_approves_gov_fortune500_and_trusted_paren
         "https://www.sec.gov/edgar/browse/?CIK=0000086312"
     )
 
-    # 3. Parent trust_linked_sites=True auto-approved & synced to Web IQ
+    # 3. Parent trust_linked_sites=True auto-approved & synced to Web IQ with trust_depth=1
     assert "ibhs-linked.example.org" in trusted_by_domain
     parent_child = trusted_by_domain["ibhs-linked.example.org"]
     assert parent_child.auto_approved is True
     assert parent_child.auto_approval_rule == "linked_from_trusted_parent"
     assert parent_child.trusted_via_parent_site_id == "site-swissre"
     assert parent_child.trusted_via_parent_name == "Swiss Re Institute"
+    assert parent_child.trust_depth == 1
 
     # 4. Regular non-auto-approved site stays suggested for owner review
     assert "actuarial-journal.example.org" in suggested_by_domain
@@ -363,3 +366,231 @@ async def test_trusted_site_scout_auto_approves_gov_fortune500_and_trusted_paren
     assert "www.ready.gov" in synced_allowed
     assert "newsroom.travelers.com" in synced_allowed
     assert "ibhs-linked.example.org" in synced_allowed
+
+
+@pytest.mark.asyncio
+async def test_trust_propagation_blocks_depth_two_and_sets_depth_one(
+    test_settings: Settings,
+    seeded_storage: LocalFileStorageRepository,
+) -> None:
+    depth_zero_parent = SiteRecord(
+        id="site-depth-0",
+        name="Root Trusted Institute",
+        domain="root-trusted.example.org",
+        url="https://root-trusted.example.org/",
+        status="trusted",
+        in_web_iq=True,
+        trust_linked_sites=True,
+        trust_depth=0,
+    )
+    depth_one_parent = SiteRecord(
+        id="site-depth-1",
+        name="Child Auto-Approved Lab",
+        domain="child-lab.example.org",
+        url="https://child-lab.example.org/",
+        status="trusted",
+        in_web_iq=True,
+        trust_linked_sites=True,
+        trust_depth=1,
+        auto_approved=True,
+        auto_approval_rule="linked_from_trusted_parent",
+        trusted_via_parent_site_id="site-depth-0",
+        trusted_via_parent_name="Root Trusted Institute",
+    )
+
+    # Unit checks: depth-0 promotes to depth-1; depth-1 is blocked from promoting depth-2.
+    ok_child = await evaluate_site_auto_approval(
+        "https://first-hop.example.org/study",
+        parent_site=depth_zero_parent,
+        settings=test_settings,
+        existing_sites=[depth_zero_parent],
+    )
+    assert ok_child.eligible is True
+    assert ok_child.rule == "linked_from_trusted_parent"
+    assert ok_child.trust_depth == 1
+
+    blocked_grandchild = await evaluate_site_auto_approval(
+        "https://second-hop.example.org/study",
+        parent_site=depth_one_parent,
+        settings=test_settings,
+        existing_sites=[depth_zero_parent, depth_one_parent],
+    )
+    assert blocked_grandchild.eligible is False
+    assert blocked_grandchild.rule is None
+    assert "depth" in blocked_grandchild.reason.lower()
+
+    # End-to-end check: depth-1 parent's outbound link is downgraded to owner-review `suggested`.
+    await seeded_storage.save_site(depth_zero_parent)
+    await seeded_storage.save_site(depth_one_parent)
+    grandchild_url = "https://grandchild-research.example.org/actuarial-report"
+    await seeded_storage.save_crawl_item(
+        CrawlItem(
+            id="crawl-depth1-001",
+            site_id=depth_one_parent.id,
+            site_name=depth_one_parent.name,
+            url="https://child-lab.example.org/digest",
+            title="Child Lab Digest",
+            published_at="2026-12-10T10:00:00Z",
+            crawled_at="2026-12-10T10:05:00Z",
+            summary="Outbound links from depth-1 child site.",
+            full_text="Catastrophe underwriting mitigation analysis.",
+            outbound_links=[grandchild_url],
+            processed_by_researcher=True,
+        )
+    )
+    crawler = _MockCrawler(
+        {
+            grandchild_url: FetchedPage(
+                url=grandchild_url,
+                final_url=grandchild_url,
+                status_code=200,
+                title="Grandchild Actuarial Research",
+                summary="Independent catastrophe underwriting and combined ratio study.",
+                text=(
+                    "Empirical 2026 insurance underwriting and actuarial catastrophe research analyzes how "
+                    "Class A impact-resistant roofing, wildfire perimeter buffers, and updated reinsurance "
+                    "attachment layers cut residential property claims severity by 32% and improve "
+                    "homeowners policyholder combined ratios across catastrophe-exposed state markets."
+                ),
+            )
+        }
+    )
+    llm, _ = make_test_llm(test_settings)
+    decision = make_decision_client(test_settings, always_pass=True)
+
+    run = await run_trusted_site_scout(
+        test_settings,
+        seeded_storage,
+        max_candidates=5,
+        llm=llm,
+        decision_client=decision,
+        crawler=crawler,
+    )
+    assert run.status == "succeeded"
+    assert run.details["auto_approved_count"] == 0
+    assert run.details["suggestions_saved"] == 1
+
+    suggested = {s.domain: s for s in await seeded_storage.list_sites(status="suggested")}
+    assert "grandchild-research.example.org" in suggested
+    assert suggested["grandchild-research.example.org"].auto_approved is False
+    assert suggested["grandchild-research.example.org"].in_web_iq is False
+    assert suggested["grandchild-research.example.org"].trust_depth == 0
+
+
+@pytest.mark.asyncio
+async def test_trust_propagation_enforces_max_linked_sites_per_parent_cap(
+    test_settings: Settings,
+    seeded_storage: LocalFileStorageRepository,
+) -> None:
+    test_settings.max_linked_sites_per_parent = 2
+    parent = SiteRecord(
+        id="site-cap-parent",
+        name="Capped Parent Authority",
+        domain="capped-parent.example.org",
+        url="https://capped-parent.example.org/",
+        status="trusted",
+        in_web_iq=True,
+        trust_linked_sites=True,
+        trust_depth=0,
+    )
+    existing_children = [
+        SiteRecord(
+            id=f"site-existing-child-{idx}",
+            name=f"Existing Child {idx}",
+            domain=f"existing-child-{idx}.example.org",
+            url=f"https://existing-child-{idx}.example.org/",
+            status="trusted",
+            in_web_iq=True,
+            trust_depth=1,
+            auto_approved=True,
+            auto_approval_rule="linked_from_trusted_parent",
+            trusted_via_parent_site_id=parent.id,
+            trusted_via_parent_name=parent.name,
+        )
+        for idx in (1, 2)
+    ]
+
+    # Unit check: at cap (2/2), additional candidate is downgraded rather than auto-approved.
+    at_cap = await evaluate_site_auto_approval(
+        "https://over-cap.example.org/report",
+        parent_site=parent,
+        settings=test_settings,
+        existing_sites=[parent, *existing_children],
+    )
+    assert at_cap.eligible is False
+    assert at_cap.rule is None
+    assert "max_linked_sites_per_parent=2" in at_cap.reason
+
+    # Below cap (1/2) is allowed.
+    below_cap = await evaluate_site_auto_approval(
+        "https://under-cap.example.org/report",
+        parent_site=parent,
+        settings=test_settings,
+        existing_sites=[parent, existing_children[0]],
+    )
+    assert below_cap.eligible is True
+    assert below_cap.rule == "linked_from_trusted_parent"
+    assert below_cap.trust_depth == 1
+
+    # End-to-end check: parent links 3 clean candidates in one batch with cap=2 -> 2 trusted, 1 suggested!
+    await seeded_storage.save_site(parent)
+    urls = [
+        "https://linked-one.example.org/study",
+        "https://linked-two.example.org/study",
+        "https://linked-three.example.org/study",
+    ]
+    await seeded_storage.save_crawl_item(
+        CrawlItem(
+            id="crawl-cap-001",
+            site_id=parent.id,
+            site_name=parent.name,
+            url="https://capped-parent.example.org/roundup",
+            title="Parent Outbound Roundup",
+            published_at="2026-12-10T11:00:00Z",
+            crawled_at="2026-12-10T11:05:00Z",
+            summary="Three outbound research partners.",
+            full_text="Property insurance catastrophe underwriting research.",
+            outbound_links=urls,
+            processed_by_researcher=True,
+        )
+    )
+    clean_text = (
+        "Empirical 2026 insurance underwriting and actuarial catastrophe research measures how Class A "
+        "impact-resistant roofing, wildfire perimeter buffers, and updated reinsurance retention "
+        "adjustments cut residential property claims severity by 32% and improve policyholder combined ratios."
+    )
+    crawler = _MockCrawler(
+        {
+            u: FetchedPage(
+                url=u,
+                final_url=u,
+                status_code=200,
+                title=f"Partner Lab {idx}",
+                summary="Property underwriting and catastrophe research.",
+                text=clean_text,
+            )
+            for idx, u in enumerate(urls, start=1)
+        }
+    )
+    llm, _ = make_test_llm(test_settings)
+    decision = make_decision_client(test_settings, always_pass=True)
+
+    run = await run_trusted_site_scout(
+        test_settings,
+        seeded_storage,
+        max_candidates=10,
+        llm=llm,
+        decision_client=decision,
+        crawler=crawler,
+    )
+    assert run.status == "succeeded"
+    assert run.details["auto_approved_count"] == 2
+    assert run.details["suggestions_saved"] == 1
+
+    trusted = {s.domain: s for s in await seeded_storage.list_sites(status="trusted")}
+    suggested = {s.domain: s for s in await seeded_storage.list_sites(status="suggested")}
+    assert "linked-one.example.org" in trusted and trusted["linked-one.example.org"].trust_depth == 1
+    assert "linked-two.example.org" in trusted and trusted["linked-two.example.org"].trust_depth == 1
+    assert "linked-three.example.org" in suggested
+    assert suggested["linked-three.example.org"].auto_approved is False
+    assert suggested["linked-three.example.org"].trust_depth == 0

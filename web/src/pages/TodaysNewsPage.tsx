@@ -4,16 +4,19 @@ import { apiClient, ApiError } from "../api/client";
 import { ArticleCard } from "../components/ArticleCard";
 import { FeedbackCard } from "../components/FeedbackCard";
 import { HeroBanner } from "../components/HeroBanner";
+import { SystemNotificationsBanner } from "../components/SystemNotificationsBanner";
 import { UnreachableBanner } from "../components/UnreachableBanner";
 import type {
   ArticlesResponse,
   NotificationAction,
   ResearchArticle,
+  UserNotification,
 } from "../types/api";
 
 interface TodaysNewsPageProps {
   refreshToken: number;
   onUnreachableCountChange?: (count: number) => void;
+  onSystemNotificationsCountChange?: (count: number) => void;
   onDataMutated?: () => void;
   onOpenGoalsAndLoops?: () => void;
 }
@@ -23,6 +26,7 @@ const PAGE_SIZE = 5;
 export function TodaysNewsPage({
   refreshToken,
   onUnreachableCountChange,
+  onSystemNotificationsCountChange,
   onDataMutated,
   onOpenGoalsAndLoops,
 }: TodaysNewsPageProps) {
@@ -30,6 +34,7 @@ export function TodaysNewsPage({
   const [searchInput, setSearchInput] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [data, setData] = useState<ArticlesResponse | null>(null);
+  const [systemNotifications, setSystemNotifications] = useState<UserNotification[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
@@ -58,9 +63,67 @@ export function TodaysNewsPage({
     }
   }, [page, appliedSearch, onUnreachableCountChange]);
 
+  const loadSystemNotifications = useCallback(async () => {
+    try {
+      const res = await apiClient.fetchNotifications(false);
+      setSystemNotifications(res.notifications);
+      onSystemNotificationsCountChange?.(res.unacknowledged_count);
+    } catch {
+      // Non-blocking: primary news briefings still render if notifications fail
+    }
+  }, [onSystemNotificationsCountChange]);
+
   useEffect(() => {
     void loadArticles();
   }, [loadArticles, refreshToken]);
+
+  useEffect(() => {
+    void loadSystemNotifications();
+  }, [loadSystemNotifications, refreshToken]);
+
+  const handleAcknowledgeNotification = async (notificationId: string) => {
+    setError(null);
+    try {
+      await apiClient.acknowledgeNotification(notificationId);
+      setSystemNotifications((prev) => {
+        const next = prev.filter((item) => item.id !== notificationId);
+        onSystemNotificationsCountChange?.(next.length);
+        return next;
+      });
+      setBannerMessage("System notification acknowledged.");
+      onDataMutated?.();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Could not acknowledge system notification.",
+      );
+    }
+  };
+
+  const handleRevertNotification = async (notificationId: string) => {
+    setError(null);
+    try {
+      const res = await apiClient.revertNotification(notificationId);
+      setSystemNotifications((prev) => {
+        const next = prev.filter((item) => item.id !== notificationId);
+        onSystemNotificationsCountChange?.(next.length);
+        return next;
+      });
+      setBannerMessage(
+        res.reverted_rule
+          ? `Reverted auto-refined instruction rule (${res.reverted_rule.id}) and deactivated addendum.`
+          : "Reverted instruction update notification.",
+      );
+      onDataMutated?.();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Could not revert auto-refined instruction rule.",
+      );
+    }
+  };
 
   const handleSearchSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -144,6 +207,14 @@ export function TodaysNewsPage({
       </div>
 
       <HeroBanner />
+
+      {systemNotifications.length > 0 && (
+        <SystemNotificationsBanner
+          notifications={systemNotifications}
+          onAcknowledge={handleAcknowledgeNotification}
+          onRevert={handleRevertNotification}
+        />
+      )}
 
       {data && data.unreachable_alerts.length > 0 && (
         <UnreachableBanner
@@ -274,8 +345,8 @@ export function TodaysNewsPage({
                 </p>
                 <p className="empty-news-schedule">
                   Open <strong>Goals &amp; Loops</strong> to trigger News Scout and Research Author
-                  immediately, or wait for the next scheduled daily run (06:00 UTC News Scout •
-                  06:30 UTC Research Author).
+                  immediately, or wait for the next 1-minute scheduled cycle (Every 1 min • max 1
+                  item per run).
                 </p>
                 {onOpenGoalsAndLoops && (
                   <div className="empty-news-actions">

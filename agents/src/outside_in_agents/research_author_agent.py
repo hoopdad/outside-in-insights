@@ -19,6 +19,15 @@ AGENT_INSTRUCTIONS = (
     "(`search_foundry_iq_related_articles`). Cite source names inline using `[Source Name]` matching the "
     "stored crawl items, NEVER invent URLs or facts, and write your JSON draft to the requested draft path."
 )
+RESEARCH_AUTHOR_INSTRUCTIONS = AGENT_INSTRUCTIONS
+
+_DISALLOWED_ONLINE_TOOL_PREFIXES: tuple[str, ...] = (
+    "search_web",
+    "fetch_",
+    "crawl_",
+    "inspect_candidate",
+    "http_",
+)
 
 
 def build_research_prompt(
@@ -81,6 +90,12 @@ class ResearchAuthorAgent(Executor):
         self.storage_tools = storage_tools
         self.foundry_iq_tools = foundry_iq_tools
         self.tools = [*storage_tools.as_list(), *foundry_iq_tools.as_list()]
+        for tool in self.tools:
+            tool_name = str(getattr(tool, "name", "")).lower()
+            if tool_name.startswith(_DISALLOWED_ONLINE_TOOL_PREFIXES) or "web_iq" in tool_name:
+                raise ValueError(
+                    f"ResearchAuthorAgent is strictly offline and forbids online tool {tool_name!r}."
+                )
         self.agent = llm.create_agent(
             name="research_author",
             description="Authors 2-sentence/2-paragraph/2-page briefs offline via Storage + Foundry IQ.",

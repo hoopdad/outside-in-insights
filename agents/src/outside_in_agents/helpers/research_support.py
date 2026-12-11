@@ -1,11 +1,45 @@
-"""Strictly offline domain helpers for Research Author (ZERO internet / crawler / Web IQ imports)."""
+"""Strictly offline domain helpers for Research Author (ZERO internet or online retrieval imports)."""
 
 from __future__ import annotations
+
+from datetime import UTC, datetime
 
 from outside_in_agents.helpers.models import CrawlItem, ResearchArticle, SourceRef
 from outside_in_agents.helpers.storage import StorageRepository
 
 _GENERIC_TOPICS: frozenset[str] = frozenset({"Insurance Industry"})
+
+
+def _parse_utc(value: datetime | str | None) -> datetime | None:
+    """Parse an ISO-8601 string or datetime into a timezone-aware UTC datetime."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _fifo_sort_key(item: CrawlItem) -> tuple[datetime, str]:
+    """Strict FIFO oldest-first ordering key: `crawled_at` ascending, then `id` ascending."""
+    return (_parse_utc(item.crawled_at) or datetime.min.replace(tzinfo=UTC), item.id)
+
+
+def is_crawl_item_eligible(item: CrawlItem, *, now: datetime | None = None) -> bool:
+    """Return True when an unprocessed item is neither quarantined nor in retry backoff."""
+    if item.processed_by_researcher or item.quarantined:
+        return False
+    current_dt = _parse_utc(now) or datetime.now(UTC)
+    retry_at = _parse_utc(item.next_retry_at)
+    return retry_at is None or retry_at <= current_dt
 
 
 def extract_topics(title: str, text: str) -> list[str]:
@@ -57,23 +91,36 @@ def _primary_group_key(item: CrawlItem) -> tuple[str, list[str]]:
     return f"site:{item.site_id}", topics
 
 
-def group_crawl_items_for_articles(
+def select_unprocessed_crawl_batches(
     items: list[CrawlItem],
     *,
-    max_articles_per_run: int = 4,
-    max_items_per_article: int = 4,
+    max_articles_per_run: int = 1,
+    max_items_per_article: int = 1,
+    now: datetime | None = None,
 ) -> list[list[CrawlItem]]:
-    """Group unprocessed CrawlItems cleanly by topic/source into coherent article batches."""
-    if not items:
-        return []
-    if len(items) == 1:
-        return [list(items)]
+    """Select eligible unprocessed CrawlItems strictly FIFO oldest-first into bounded article batches.
 
+    Excludes processed items, quarantined items, and items currently in retry backoff
+    (`next_retry_at > now`), then orders eligible items by `crawled_at` ascending and `id`
+    ascending so older backlog items are never starved under continuous 1-minute inflow.
+    """
+    current_dt = _parse_utc(now) or datetime.now(UTC)
+    eligible = [item for item in items if is_crawl_item_eligible(item, now=current_dt)]
+    if not eligible:
+        return []
+
+    ordered = sorted(eligible, key=_fifo_sort_key)
     max_articles = max(1, max_articles_per_run)
     max_per_article = max(1, max_items_per_article)
 
+    if max_per_article == 1:
+        return [[item] for item in ordered[:max_articles]]
+
+    if len(ordered) == 1:
+        return [list(ordered)]
+
     buckets: dict[str, list[tuple[CrawlItem, set[str]]]] = {}
-    for item in items:
+    for item in ordered:
         key, specific_topics = _primary_group_key(item)
         buckets.setdefault(key, []).append((item, set(specific_topics)))
 
@@ -85,20 +132,20 @@ def group_crawl_items_for_articles(
                 (batch_items, set().union(*(e[1] for e in entries)), {e[0].site_id for e in entries})
             )
         else:
-            sorted_entries = sorted(entries, key=lambda e: (e[0].site_id, e[0].crawled_at), reverse=True)
-            chunk_count = (len(sorted_entries) + max_per_article - 1) // max_per_article
-            base_size, remainder = divmod(len(sorted_entries), chunk_count)
+            # Balanced split preserving strict FIFO oldest-first ordering within each topic bucket.
+            chunk_count = (len(entries) + max_per_article - 1) // max_per_article
+            base_size, remainder = divmod(len(entries), chunk_count)
             offset = 0
             for idx in range(chunk_count):
                 size = base_size + (1 if idx < remainder else 0)
-                chunk = sorted_entries[offset : offset + size]
+                chunk = entries[offset : offset + size]
                 offset += size
                 batch_items = [e[0] for e in chunk]
                 raw_batches.append(
                     (batch_items, set().union(*(e[1] for e in chunk)), {e[0].site_id for e in chunk})
                 )
 
-    raw_batches.sort(key=lambda b: (len(b[0]), max(c.crawled_at for c in b[0])), reverse=True)
+    raw_batches.sort(key=lambda b: min(_fifo_sort_key(c) for c in b[0]))
     if len(raw_batches) <= max_articles:
         return [b[0] for b in raw_batches]
 
@@ -123,10 +170,27 @@ def group_crawl_items_for_articles(
                     best_idx = idx
             if best_idx is not None:
                 selected[best_idx].append(item)
+                selected[best_idx].sort(key=_fifo_sort_key)
                 selected_topics[best_idx] |= item_topics
                 selected_sites[best_idx].add(item.site_id)
 
     return selected
+
+
+def group_crawl_items_for_articles(
+    items: list[CrawlItem],
+    *,
+    max_articles_per_run: int = 1,
+    max_items_per_article: int = 1,
+    now: datetime | None = None,
+) -> list[list[CrawlItem]]:
+    """Backward-compatible alias for `select_unprocessed_crawl_batches`."""
+    return select_unprocessed_crawl_batches(
+        items,
+        max_articles_per_run=max_articles_per_run,
+        max_items_per_article=max_items_per_article,
+        now=now,
+    )
 
 
 async def recompute_daily_top_story_and_highlights(

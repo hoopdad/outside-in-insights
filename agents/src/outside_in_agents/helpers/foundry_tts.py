@@ -36,6 +36,9 @@ TokenProvider = Callable[[str], Awaitable[str]]
 DEFAULT_TTS_OUTPUT_FORMAT = "audio-24khz-160kbitrate-mono-mp3"
 MAX_SSML_CHUNK_CHARS = 3200
 MAX_RECENT_GREETINGS = 6
+DEFAULT_SEGMENT_PAUSE_MS = 350
+STORY_BOUNDARY_PAUSE_MS = 850
+TRANSITION_BREAK_MS = 450
 
 # Six highest-quality Foundry Speech neural voices rotating strictly US -> UK -> AUS.
 VOICE_ROTATION_ROSTER: tuple[VoiceProfile, ...] = (
@@ -124,32 +127,62 @@ async def advance_voice_rotation(
     *,
     greeting_used: str,
 ) -> VoiceRotationState:
-    """Advance the durable US -> UK -> AUS voice pointer and record the greeting used."""
-    state = await storage.get_voice_rotation()
+    """Atomically advance the durable US -> UK -> AUS voice pointer and record the greeting used."""
     cleaned_greeting = re.sub(r"\s+", " ", (greeting_used or "")).strip()
-    updated_greetings = list(state.recent_greetings)
-    if cleaned_greeting:
-        updated_greetings.append(cleaned_greeting)
-    updated_greetings = updated_greetings[-MAX_RECENT_GREETINGS:]
 
-    updated = VoiceRotationState(
-        next_index=(state.next_index + 1) % len(VOICE_ROTATION_ROSTER),
-        recent_greetings=updated_greetings,
-        updated_at=utc_now_iso(),
-    )
-    return await storage.save_voice_rotation(updated)
+    def _mutate(raw: Any | None) -> dict[str, Any]:
+        state = VoiceRotationState.model_validate(raw) if raw is not None else VoiceRotationState()
+        updated_greetings = list(state.recent_greetings)
+        if cleaned_greeting:
+            updated_greetings.append(cleaned_greeting)
+        updated_greetings = updated_greetings[-MAX_RECENT_GREETINGS:]
 
-
-def build_ssml(text: str, voice: VoiceProfile, *, language: str | None = None) -> str:
-    """Build valid Azure Speech SSML for the selected Foundry neural voice."""
-    lang = (voice.voice_locale or language or "en-US").strip()
-    escaped_text = xml_escape((text or "").strip())
-    if voice.style.strip():
-        inner = (
-            f'<mstts:express-as style="{xml_escape(voice.style.strip())}">{escaped_text}</mstts:express-as>'
+        updated = VoiceRotationState(
+            next_index=(state.next_index + 1) % len(VOICE_ROTATION_ROSTER),
+            recent_greetings=updated_greetings,
+            updated_at=utc_now_iso(),
         )
+        return updated.model_dump(mode="json")
+
+    saved = await storage.update_json("podcast/voice_rotation.json", _mutate)
+    return VoiceRotationState.model_validate(saved)
+
+
+def build_ssml(
+    text: str,
+    voice: VoiceProfile,
+    *,
+    language: str | None = None,
+    transition_in: str | None = None,
+    transition_break_ms: int = TRANSITION_BREAK_MS,
+) -> str:
+    """Build valid Azure Speech SSML for the selected Foundry neural voice.
+
+    When `transition_in` is provided alongside `text`, emits an explicit SSML
+    `<break time="...ms"/>` between the spoken transition cue and the story body
+    while XML-escaping both segments.
+    """
+    lang = (voice.voice_locale or language or "en-US").strip()
+    cleaned_body = (text or "").strip()
+    cleaned_transition = (transition_in or "").strip()
+
+    if cleaned_transition and cleaned_body:
+        escaped_transition = xml_escape(cleaned_transition)
+        escaped_body = xml_escape(cleaned_body)
+        break_ms = max(0, int(transition_break_ms))
+        if break_ms > 0:
+            body_xml = f'{escaped_transition} <break time="{break_ms}ms"/> {escaped_body}'
+        else:
+            body_xml = f"{escaped_transition} {escaped_body}"
+    elif cleaned_transition:
+        body_xml = xml_escape(cleaned_transition)
     else:
-        inner = escaped_text
+        body_xml = xml_escape(cleaned_body)
+
+    if voice.style.strip():
+        inner = f'<mstts:express-as style="{xml_escape(voice.style.strip())}">{body_xml}</mstts:express-as>'
+    else:
+        inner = body_xml
     return (
         f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" '
         f'xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="{xml_escape(lang)}">'
@@ -281,21 +314,52 @@ def estimate_mp3_duration_seconds(mp3_bytes: bytes, *, bitrate_kbps: int = 160) 
 def assemble_mp3_segments(
     segments: list[bytes],
     *,
-    pause_ms: int = 350,
+    pause_ms: int = DEFAULT_SEGMENT_PAUSE_MS,
+    story_boundary_pause_ms: int = STORY_BOUNDARY_PAUSE_MS,
+    segment_pauses_ms: list[int] | None = None,
     bitrate_kbps: int = 160,
 ) -> tuple[bytes, float]:
-    """Strip ID3 tags from segments, join with valid silent MP3 transitions, and return (mp3, duration_s)."""
-    cleaned_segments = [strip_mp3_tags(seg) for seg in segments]
-    non_empty = [seg for seg in cleaned_segments if seg]
-    if not non_empty:
-        return b"", 0.0
+    """Strip ID3 tags from segments, join with valid silent MP3 transitions, and return (mp3, duration_s).
 
-    silence = generate_silent_mp3_frames(duration_ms=pause_ms) if pause_ms > 0 else b""
+    When `segment_pauses_ms` is omitted, inserts `pause_ms` (default 350 ms) between every
+    consecutive pair of non-empty segments. Callers that need distinct acoustic separation
+    between stories (e.g., `story_boundary_pause_ms = 850` between stories and `pause_ms = 350`
+    around intro/closing) pass a list of `len(segments) - 1` pause durations in milliseconds.
+    """
+    del story_boundary_pause_ms  # Exposed as documented default constant & kwarg for callers.
+    if segment_pauses_ms is not None and segments:
+        expected_len = max(0, len(segments) - 1)
+        if len(segment_pauses_ms) != expected_len:
+            raise ValueError(
+                f"segment_pauses_ms length ({len(segment_pauses_ms)}) must equal len(segments) - 1 ({expected_len})."
+            )
+
     assembled_parts: list[bytes] = []
-    for idx, seg in enumerate(non_empty):
-        if idx > 0 and silence:
-            assembled_parts.append(silence)
-        assembled_parts.append(seg)
+    prev_orig_idx: int | None = None
+    silence_cache: dict[int, bytes] = {}
+
+    for orig_idx, raw_seg in enumerate(segments):
+        clean = strip_mp3_tags(raw_seg)
+        if not clean:
+            continue
+
+        if prev_orig_idx is not None:
+            gap_ms = (
+                max(segment_pauses_ms[prev_orig_idx:orig_idx]) if segment_pauses_ms is not None else pause_ms
+            )
+            if gap_ms > 0:
+                silence = silence_cache.get(gap_ms)
+                if silence is None:
+                    silence = generate_silent_mp3_frames(duration_ms=gap_ms)
+                    silence_cache[gap_ms] = silence
+                if silence:
+                    assembled_parts.append(silence)
+
+        assembled_parts.append(clean)
+        prev_orig_idx = orig_idx
+
+    if not assembled_parts:
+        return b"", 0.0
 
     combined = b"".join(assembled_parts)
     duration = estimate_mp3_duration_seconds(combined, bitrate_kbps=bitrate_kbps)
@@ -367,11 +431,52 @@ class FoundryTTSClient:
         voice: VoiceProfile,
         *,
         language: str | None = None,
+        transition_in: str | None = None,
+        transition_break_ms: int = TRANSITION_BREAK_MS,
     ) -> bytes:
         """Synthesize spoken prose into clean MP3 bytes using the selected Foundry neural voice."""
-        chunks = _split_text_for_ssml(text)
-        if not chunks:
+        cleaned_transition = (transition_in or "").strip()
+        body_chunks = _split_text_for_ssml(text)
+        if not body_chunks and not cleaned_transition:
             return b""
+
+        ssml_requests: list[str] = []
+        inter_chunk_pauses: list[int] = []
+
+        if cleaned_transition and body_chunks:
+            # Inline transition + <break time="450ms"/> + opening chunk when comfortably within SSML limit.
+            if len(cleaned_transition) + len(body_chunks[0]) + 40 <= MAX_SSML_CHUNK_CHARS:
+                ssml_requests.append(
+                    build_ssml(
+                        body_chunks[0],
+                        voice,
+                        language=language,
+                        transition_in=cleaned_transition,
+                        transition_break_ms=transition_break_ms,
+                    )
+                )
+                for extra_chunk in body_chunks[1:]:
+                    ssml_requests.append(build_ssml(extra_chunk, voice, language=language))
+                    inter_chunk_pauses.append(120)
+            else:
+                trans_chunks = _split_text_for_ssml(cleaned_transition)
+                for idx, t_chunk in enumerate(trans_chunks):
+                    ssml_requests.append(build_ssml(t_chunk, voice, language=language))
+                    if idx > 0:
+                        inter_chunk_pauses.append(120)
+                for idx, b_chunk in enumerate(body_chunks):
+                    inter_chunk_pauses.append(max(0, int(transition_break_ms)) if idx == 0 else 120)
+                    ssml_requests.append(build_ssml(b_chunk, voice, language=language))
+        elif cleaned_transition:
+            for idx, t_chunk in enumerate(_split_text_for_ssml(cleaned_transition)):
+                ssml_requests.append(build_ssml(t_chunk, voice, language=language))
+                if idx > 0:
+                    inter_chunk_pauses.append(120)
+        else:
+            for idx, b_chunk in enumerate(body_chunks):
+                ssml_requests.append(build_ssml(b_chunk, voice, language=language))
+                if idx > 0:
+                    inter_chunk_pauses.append(120)
 
         url = self.tts_url
         token = await self._get_token()
@@ -386,8 +491,7 @@ class FoundryTTSClient:
         client = self._get_http_client()
 
         raw_parts: list[bytes] = []
-        for chunk in chunks:
-            ssml = build_ssml(chunk, voice, language=language)
+        for ssml in ssml_requests:
             try:
                 response = await client.post(url, content=ssml.encode("utf-8"), headers=headers)
             except httpx.HTTPError as exc:
@@ -408,7 +512,7 @@ class FoundryTTSClient:
 
         if len(raw_parts) == 1:
             return raw_parts[0]
-        combined, _ = assemble_mp3_segments(raw_parts, pause_ms=120)
+        combined, _ = assemble_mp3_segments(raw_parts, pause_ms=120, segment_pauses_ms=inter_chunk_pauses)
         return combined
 
     async def close(self) -> None:

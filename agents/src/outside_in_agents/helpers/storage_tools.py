@@ -268,3 +268,32 @@ def build_podcast_producer_storage_tools(storage: StorageRepository) -> StorageT
             read_voice_rotation_state,
         ),
     )
+
+
+def build_eval_trend_storage_tools(storage: StorageRepository) -> StorageToolSet:
+    """Build read-focused storage tools for eval-trend inspection and live instruction refinement."""
+    read_goals, read_addendums, read_artifact, write_artifact = _make_base_tools(storage)
+
+    @tool(
+        name="read_eval_trend_state",
+        description="Read the sliding-window evaluation trend state for an agent from durable storage.",
+    )
+    async def read_eval_trend_state(agent_name: str) -> str:
+        state = await storage.get_eval_trend_state(agent_name)
+        return _to_json(state.model_dump(mode="json"))
+
+    @tool(
+        name="read_notifications",
+        description="Read durable user notifications (such as instruction updates and system health alerts).",
+    )
+    async def read_notifications(include_acknowledged: bool = False) -> str:
+        items = await storage.list_notifications(include_acknowledged=include_acknowledged)
+        return _to_json([n.model_dump(mode="json") for n in items])
+
+    return StorageToolSet(
+        read_goals=read_goals,
+        read_agent_addendums=read_addendums,
+        read_storage_artifact=read_artifact,
+        write_storage_artifact=write_artifact,
+        extras=(read_eval_trend_state, read_notifications),
+    )

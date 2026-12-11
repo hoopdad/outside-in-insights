@@ -158,6 +158,7 @@ class HostedAgentClient:
         agent_name: str,
         payload: dict[str, Any],
         *,
+        max_items: int | None = None,
         correlation_id: str | None = None,
     ) -> dict[str, Any]:
         """Invoke a deployed Foundry Hosted Agent and return the decoded JSON payload."""
@@ -165,6 +166,9 @@ class HostedAgentClient:
         token = await self._get_token()
         client = await self._get_http_client()
         request_id = correlation_id or str(uuid.uuid4())
+        outbound_payload = (
+            {**payload, "max_items": max_items} if max_items is not None else payload
+        )
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
@@ -173,7 +177,7 @@ class HostedAgentClient:
         }
 
         try:
-            response = await client.post(url, json=payload, headers=headers)
+            response = await client.post(url, json=outbound_payload, headers=headers)
         except httpx.TimeoutException:
             raise HostedAgentError(
                 f"Hosted agent '{agent_name}' timed out while processing request.",

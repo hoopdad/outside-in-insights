@@ -224,11 +224,12 @@ api_image = "<your-acr-name>.azurecr.io/outside-in/api@sha256:<api-digest>"
 web_image = "<your-acr-name>.azurecr.io/outside-in/web@sha256:<web-digest>"
 ```
 
-Re-apply Terraform to switch both Container Apps from the bootstrap placeholder (port `80`) to the hardened non-root containers (API `:8000`, Web `:8080`) with `/health` readiness probes enabled, and to provision the three **Scheduled Azure Container Apps Jobs** (`infra/jobs.tf`, reusing `api_image` with zero Public IPs and zero extra images):
+Re-apply Terraform to switch both Container Apps from the bootstrap placeholder (port `80`) to the hardened non-root containers (API `:8000`, Web `:8080`) with `/health` readiness probes enabled, and to provision the four **Scheduled Azure Container Apps Jobs** (`infra/jobs.tf`, reusing `api_image` with zero Public IPs and zero extra images):
 
-- **News Scout** (`news-scout-job`): `0 6 * * *` (daily at 06:00 UTC)
-- **Research Author** (`research-author-job`): `30 6 * * *` (daily at 06:30 UTC, after News Scout)
-- **Trusted Source Scout** (`site-scout-job`): `0 7 * * 1` (weekly Mondays at 07:00 UTC)
+- **News Scout** (`news-scout-job`): `* * * * *` (every minute, max 1 item/run, idle exits `0`)
+- **Research Author** (`research-author-job`): `* * * * *` (every minute, max 1 item/run, idle exits `0`)
+- **Trusted Source Scout** (`site-scout-job`): `* * * * *` (every minute, max 1 candidate/run, idle exits `0`)
+- **Podcast Producer** (`podcast-producer-job`): `0 8 * * 0` (weekly Sundays at 08:00 UTC)
 - *(**Feedback Provider** runs event-driven on owner UI submissions; customize `enable_scheduled_jobs` and the `*_cron` variables in `infra/terraform.tfvars`.)*
 
 ```powershell

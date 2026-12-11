@@ -14,6 +14,14 @@ AgentName = Literal[
     "feedback_provider",
     "podcast_producer",
 ]
+AddendumSource = Literal["owner_feedback", "eval_trend"]
+NotificationKind = Literal[
+    "instruction_updated",
+    "site_unreachable",
+    "quarantine_alert",
+    "system_health",
+]
+NotificationSeverity = Literal["info", "warning", "action_required"]
 SiteStatus = Literal["trusted", "suggested", "excluded"]
 HealthStatus = Literal["healthy", "degraded", "paused"]
 AutoApprovalRule = Literal[
@@ -71,14 +79,22 @@ class GoalConfig(BaseModel):
 
 
 class AddendumRule(BaseModel):
-    """Live-feedback instruction addendum stored in Azure Storage per agent."""
+    """Live-feedback or eval-trend instruction addendum stored in Azure Storage per agent."""
 
     id: str
     agent: str
     rule_text: str
-    source_feedback_id: str
+    source_feedback_id: str = ""
     created_at: str = Field(default_factory=utc_now_iso)
     active: bool = True
+    source: AddendumSource = "owner_feedback"
+    source_trend_id: str | None = None
+    rationale: str | None = None
+    trigger_theme: str | None = None
+    trigger_count: int | None = None
+    trigger_window: int | None = None
+    retired_at: datetime | None = None
+    retired_reason: str | None = None
 
 
 class SiteRecord(BaseModel):
@@ -92,6 +108,7 @@ class SiteRecord(BaseModel):
     in_web_iq: bool = False
     description: str = ""
     last_visited_at: str | None = None
+    last_polled_at: datetime | None = None
     pages_visited_count: int = Field(default=0, ge=0)
     visited_urls: list[str] = Field(default_factory=list)
     consecutive_error_days: int = Field(default=0, ge=0)
@@ -99,6 +116,8 @@ class SiteRecord(BaseModel):
     last_attempted_at: str | None = None
     last_error: str | None = None
     paused: bool = False
+    alert_acknowledged: bool = False
+    alert_acknowledged_at: datetime | None = None
     goal_relevance_score: int = Field(default=0, ge=0, le=100)
     ai_slop_risk: RiskLevel = "low"
     plagiarism_risk: RiskLevel = "low"
@@ -106,6 +125,7 @@ class SiteRecord(BaseModel):
     discovered_from_site_id: str | None = None
     health_status: HealthStatus = "healthy"
     trust_linked_sites: bool = False
+    trust_depth: int = Field(default=0, ge=0)
     auto_approved: bool = False
     auto_approval_rule: AutoApprovalRule | None = None
     auto_approval_reason: str | None = None
@@ -114,6 +134,10 @@ class SiteRecord(BaseModel):
     trusted_via_parent_site_id: str | None = None
     trusted_via_parent_name: str | None = None
     notes: str = ""
+
+
+# Backwards- and cross-module alias matching domain terminology.
+TrustedSite = SiteRecord
 
 
 class UnreachableAlert(BaseModel):
@@ -143,6 +167,15 @@ class CrawlItem(BaseModel):
     full_text: str
     outbound_links: list[str] = Field(default_factory=list)
     processed_by_researcher: bool = False
+    processing_attempts: int = Field(default=0, ge=0)
+    next_retry_at: datetime | None = None
+    last_error: str | None = None
+    quarantined: bool = False
+    quarantine_reason: str | None = None
+
+
+# Backwards- and cross-module alias matching domain terminology.
+CrawledItem = CrawlItem
 
 
 class SourceRef(BaseModel):
@@ -290,6 +323,7 @@ class PodcastStorySegment(BaseModel):
     topics: list[str] = Field(default_factory=list)
     importance_score: float = Field(default=0.0, ge=0.0, le=100.0)
     script_text: str
+    transition_in: str = ""
     segment_blob_path: str | None = None
     duration_seconds: float = Field(default=0.0, ge=0.0)
 
@@ -320,3 +354,106 @@ class PodcastEpisode(BaseModel):
     duration_seconds: float = Field(default=0.0, ge=0.0)
     language: str = "en"
     evaluation: EvaluationResult | None = None
+
+
+class WorkflowLease(BaseModel):
+    """Distributed lease preventing overlapping runs of the same workflow."""
+
+    workflow_name: str
+    owner_run_id: str
+    acquired_at: datetime
+    expires_at: datetime
+
+
+class CandidateInspectionRecord(BaseModel):
+    """Cooldown record for candidate domains recently vetted by Trusted Site Scout."""
+
+    domain: str
+    url: str
+    last_inspected_at: datetime
+    outcome: str
+    cooldown_until: datetime
+
+
+class EvalRunOutcome(BaseModel):
+    """Single workflow run's aggregated Evaluator outcome (1 run = 1 vote in trend windows)."""
+
+    id: str
+    run_id: str
+    workflow_name: str
+    agent_name: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    passed: bool
+    attempts: int = Field(default=1, ge=0)
+    failed_criteria: list[str] = Field(default_factory=list)
+    feedback_themes: list[str] = Field(default_factory=list)
+    critiques: list[str] = Field(default_factory=list)
+
+
+class EvalTrendTriggerRecord(BaseModel):
+    """Audit record of an eval-trend threshold trigger and its cooldown anchor."""
+
+    theme: str
+    triggered_at: datetime
+    runs_seen_at_trigger: int
+    addendum_id: str
+    notification_id: str
+    count: int
+    window_size: int
+
+
+class EvalTrendState(BaseModel):
+    """Per-agent sliding-window evaluation history and triggered trend state."""
+
+    agent_name: str
+    total_runs_recorded: int = 0
+    recent_runs: list[EvalRunOutcome] = Field(default_factory=list)
+    triggered_themes: dict[str, EvalTrendTriggerRecord] = Field(default_factory=dict)
+
+
+class UserNotification(BaseModel):
+    """Durable user-facing system, health, or live instruction-refinement notification."""
+
+    id: str
+    kind: NotificationKind
+    severity: NotificationSeverity = "info"
+    agent_name: str | None = None
+    title: str
+    message: str
+    details: dict[str, Any] = Field(default_factory=dict)
+    addendum_id: str | None = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    acknowledged: bool = False
+    acknowledged_at: datetime | None = None
+    reverted: bool = False
+    reverted_at: datetime | None = None
+
+
+class AgentEvalTrendSummary(BaseModel):
+    """Read-only summary of one agent's recent evaluation trend window."""
+
+    agent_name: str
+    total_runs: int
+    window_size: int
+    threshold: int
+    window_runs: int
+    pass_rate: float
+    top_themes: list[dict[str, Any]] = Field(default_factory=list)
+    auto_refinements_count: int = 0
+
+
+class SystemHealthMetrics(BaseModel):
+    """Systems Thinking stock, backlog, lease, notification, and eval-trend health snapshot."""
+
+    active_trusted_sites: int
+    paused_sites: int
+    unprocessed_crawl_items: int
+    oldest_unprocessed_age_minutes: float | None = None
+    quarantined_crawl_items: int
+    top_story_stock_count: int
+    top_story_stock_capacity: int
+    podcast_episodes_retained: int
+    active_addendums_by_agent: dict[str, int]
+    unacknowledged_notifications: int
+    active_leases: list[str]
+    eval_trends: list[AgentEvalTrendSummary]

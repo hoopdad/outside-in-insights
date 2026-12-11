@@ -105,6 +105,22 @@ class Settings:
     unreachable_pause_days: int = 3
     allow_direct_internet: bool = True
 
+    # Systems Thinking controls: eval trends, leases, cooldowns, backoff/quarantine, and retention bounds
+    eval_trend_window_size: int = 20
+    eval_trend_threshold: int = 11
+    eval_trend_cooldown_runs: int = 10
+    max_active_addendums_per_agent: int = 20
+    workflow_lease_ttl_seconds: int = 300
+    news_scout_site_cooldown_minutes: int = 60
+    site_scout_candidate_cooldown_hours: int = 24
+    research_max_item_failures: int = 3
+    research_retry_backoff_minutes: int = 15
+    max_linked_sites_per_parent: int = 10
+    max_trust_propagation_depth: int = 1
+    max_workflow_runs_retained: int = 200
+    max_crawled_items_retained: int = 500
+    max_notifications_retained: int = 100
+
     def __post_init__(self) -> None:
         if self.storage_mode not in VALID_STORAGE_MODES:
             raise ValueError(
@@ -123,6 +139,25 @@ class Settings:
             raise ValueError(f"max_revisions must be >= 0, got {self.max_revisions}")
         if self.unreachable_pause_days < 1:
             raise ValueError(f"unreachable_pause_days must be >= 1, got {self.unreachable_pause_days}")
+        for attr, min_val in (
+            ("eval_trend_window_size", 1),
+            ("eval_trend_threshold", 1),
+            ("eval_trend_cooldown_runs", 0),
+            ("max_active_addendums_per_agent", 1),
+            ("workflow_lease_ttl_seconds", 1),
+            ("news_scout_site_cooldown_minutes", 0),
+            ("site_scout_candidate_cooldown_hours", 0),
+            ("research_max_item_failures", 1),
+            ("research_retry_backoff_minutes", 0),
+            ("max_linked_sites_per_parent", 1),
+            ("max_trust_propagation_depth", 0),
+            ("max_workflow_runs_retained", 1),
+            ("max_crawled_items_retained", 1),
+            ("max_notifications_retained", 1),
+        ):
+            val = getattr(self, attr)
+            if val < min_val:
+                raise ValueError(f"{attr} must be >= {min_val}, got {val}")
 
         self.foundry_openai_endpoint = self.foundry_openai_endpoint.rstrip("/")
         self.foundry_services_endpoint = self.foundry_services_endpoint.rstrip("/")
@@ -225,6 +260,44 @@ class Settings:
             max_revisions=_parse_int(env.get("OUTSIDE_IN_MAX_REVISIONS"), 3, minimum=0),
             unreachable_pause_days=_parse_int(env.get("OUTSIDE_IN_UNREACHABLE_PAUSE_DAYS"), 3, minimum=1),
             allow_direct_internet=_parse_bool(env.get("OUTSIDE_IN_ALLOW_DIRECT_INTERNET"), True),
+            eval_trend_window_size=_parse_int(env.get("OUTSIDE_IN_EVAL_TREND_WINDOW_SIZE"), 20, minimum=1),
+            eval_trend_threshold=_parse_int(env.get("OUTSIDE_IN_EVAL_TREND_THRESHOLD"), 11, minimum=1),
+            eval_trend_cooldown_runs=_parse_int(
+                env.get("OUTSIDE_IN_EVAL_TREND_COOLDOWN_RUNS"), 10, minimum=0
+            ),
+            max_active_addendums_per_agent=_parse_int(
+                env.get("OUTSIDE_IN_MAX_ACTIVE_ADDENDUMS"), 20, minimum=1
+            ),
+            workflow_lease_ttl_seconds=_parse_int(
+                env.get("OUTSIDE_IN_WORKFLOW_LEASE_TTL_SECONDS"), 300, minimum=1
+            ),
+            news_scout_site_cooldown_minutes=_parse_int(
+                env.get("OUTSIDE_IN_NEWS_SCOUT_SITE_COOLDOWN_MINUTES"), 60, minimum=0
+            ),
+            site_scout_candidate_cooldown_hours=_parse_int(
+                env.get("OUTSIDE_IN_SITE_SCOUT_CANDIDATE_COOLDOWN_HOURS"), 24, minimum=0
+            ),
+            research_max_item_failures=_parse_int(
+                env.get("OUTSIDE_IN_RESEARCH_MAX_ITEM_FAILURES"), 3, minimum=1
+            ),
+            research_retry_backoff_minutes=_parse_int(
+                env.get("OUTSIDE_IN_RESEARCH_RETRY_BACKOFF_MINUTES"), 15, minimum=0
+            ),
+            max_linked_sites_per_parent=_parse_int(
+                env.get("OUTSIDE_IN_MAX_LINKED_SITES_PER_PARENT"), 10, minimum=1
+            ),
+            max_trust_propagation_depth=_parse_int(
+                env.get("OUTSIDE_IN_MAX_TRUST_PROPAGATION_DEPTH"), 1, minimum=0
+            ),
+            max_workflow_runs_retained=_parse_int(
+                env.get("OUTSIDE_IN_MAX_WORKFLOW_RUNS_RETAINED"), 200, minimum=1
+            ),
+            max_crawled_items_retained=_parse_int(
+                env.get("OUTSIDE_IN_MAX_CRAWLED_ITEMS_RETAINED"), 500, minimum=1
+            ),
+            max_notifications_retained=_parse_int(
+                env.get("OUTSIDE_IN_MAX_NOTIFICATIONS_RETAINED"), 100, minimum=1
+            ),
         )
 
     def validate_live_llm_config(self) -> None:

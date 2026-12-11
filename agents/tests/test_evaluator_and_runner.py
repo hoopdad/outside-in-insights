@@ -201,6 +201,10 @@ async def test_maf_workflow_revises_via_conditional_edge_and_passes_on_attempt_3
     assert outcome.evaluation.revisions == 2
     assert primary.attempts_seen == [1, 2, 3]
     assert len(outcome.trace) == 3
+    assert len(outcome.evaluations) == 3
+    assert len(evaluator.evaluations) == 3
+    assert [ev.passed for ev in evaluator.evaluations] == [False, False, True]
+    assert [ev.revisions for ev in outcome.evaluations] == [0, 1, 2]
     assert outcome.trace[0]["passed"] is False
     assert outcome.trace[1]["passed"] is False
     assert outcome.trace[2]["passed"] is True
@@ -254,6 +258,9 @@ async def test_maf_workflow_stops_bounded_after_4_total_agent_eval_cycles(
     assert outcome.evaluation.revisions == 3
     assert primary.attempts_seen == [1, 2, 3, 4]
     assert len(outcome.trace) == 4
+    assert len(outcome.evaluations) == 4
+    assert len(evaluator.evaluations) == 4
+    assert all(not ev.passed for ev in evaluator.evaluations)
     assert outcome.critique != ""
     for n in (1, 2, 3, 4):
         assert await seeded_storage.read_artifact(f"drafts/test/run-cap/attempt-{n}.json") is not None

@@ -19,8 +19,12 @@ from outside_in_agents.eval import (
     EvalOutcomeRef,
     WorkflowStart,
 )
+from outside_in_agents.feedback_provider_agent import (
+    AGENT_INSTRUCTIONS as FEEDBACK_AGENT_INSTRUCTIONS,
+)
 from outside_in_agents.feedback_provider_agent import FeedbackProviderAgent
 from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.eval_trends import record_eval_run_and_check_trends
 from outside_in_agents.helpers.feedback_support import (
     FeedbackGuardrail,
     audit_feedback_guardrails,
@@ -169,8 +173,25 @@ async def run_feedback_provider(
                     created_at=utc_now_iso(),
                     active=True,
                 )
-                await storage.append_addendum(agent_name, rule)
+                await storage.append_addendum(
+                    agent_name,
+                    rule,
+                    max_active=settings.max_active_addendums_per_agent,
+                )
                 addendums_added += 1
+
+        # Record eval outcome and check recurring eval trends for live instruction refinement.
+        eval_attempts = outcome.evaluations or [outcome.evaluation]
+        eval_trend_result = await record_eval_run_and_check_trends(
+            storage,
+            llm_client,
+            settings,
+            workflow_name="feedback_provider",
+            agent_name="feedback_provider",
+            run_id=run_id,
+            evaluations=eval_attempts,
+            base_instructions=FEEDBACK_AGENT_INSTRUCTIONS,
+        )
 
         record = FeedbackRecord(
             id=feedback_id,
@@ -222,9 +243,10 @@ async def run_feedback_provider(
                 "draft_path": outcome.draft_path,
                 "eval_path": outcome.eval_path,
                 "trace": outcome.trace,
+                "eval_trends": eval_trend_result,
             },
         )
-        await storage.save_workflow_run(run)
+        await storage.save_workflow_run(run, max_retained=settings.max_workflow_runs_retained)
         return record, run
     finally:
         if owns_llm:

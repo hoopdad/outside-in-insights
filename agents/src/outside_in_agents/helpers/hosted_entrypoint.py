@@ -7,6 +7,7 @@ workflow configured by `OUTSIDE_IN_WORKFLOW`.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 from typing import Any
@@ -32,6 +33,33 @@ VALID_WORKFLOWS: tuple[str, ...] = (
 )
 
 
+def _parse_optional_max_items(body: dict[str, Any]) -> int | None:
+    """Validate and return an optional positive integer `max_items` payload override."""
+    raw = body.get("max_items")
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        raise ValueError(f"max_items must be an integer >= 1 (got {raw!r}).")
+    try:
+        parsed = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"max_items must be an integer >= 1 (got {raw!r}).") from exc
+    if parsed < 1:
+        raise ValueError(f"max_items must be an integer >= 1 (got {parsed}).")
+    return parsed
+
+
+def _supports_kwarg(fn: Any, param_name: str) -> bool:
+    """Return True if callable `fn` accepts keyword argument `param_name`."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return param_name in sig.parameters or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+    )
+
+
 async def dispatch_invocation(
     workflow_name: str,
     payload: dict[str, Any] | None = None,
@@ -47,6 +75,7 @@ async def dispatch_invocation(
 
     cfg = settings or Settings.from_env()
     body = payload or {}
+    max_items = _parse_optional_max_items(body)
     storage = create_storage_repository(cfg)
     try:
         await storage.ensure_seeded()
@@ -54,17 +83,34 @@ async def dispatch_invocation(
         if workflow_name == "news_scout":
             raw_site_ids = body.get("site_ids")
             site_ids = [str(s) for s in raw_site_ids] if isinstance(raw_site_ids, list) else None
-            run = await run_news_scout(
-                cfg, storage, site_ids=site_ids, llm=llm, decision_client=decision_client
-            )
+            news_kwargs: dict[str, Any] = {
+                "site_ids": site_ids,
+                "llm": llm,
+                "decision_client": decision_client,
+            }
+            if max_items is not None and _supports_kwarg(run_news_scout, "max_items"):
+                news_kwargs["max_items"] = max_items
+            run = await run_news_scout(cfg, storage, **news_kwargs)
             return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
 
         if workflow_name == "trusted_site_scout":
-            run = await run_trusted_site_scout(cfg, storage, llm=llm, decision_client=decision_client)
+            scout_kwargs: dict[str, Any] = {
+                "llm": llm,
+                "decision_client": decision_client,
+            }
+            if max_items is not None and _supports_kwarg(run_trusted_site_scout, "max_items"):
+                scout_kwargs["max_items"] = max_items
+            run = await run_trusted_site_scout(cfg, storage, **scout_kwargs)
             return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
 
         if workflow_name == "research_author":
-            run = await run_research_author(cfg, storage, llm=llm, decision_client=decision_client)
+            research_kwargs: dict[str, Any] = {
+                "llm": llm,
+                "decision_client": decision_client,
+            }
+            if max_items is not None:
+                research_kwargs["max_items"] = max_items
+            run = await run_research_author(cfg, storage, **research_kwargs)
             return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
 
         if workflow_name == "podcast_producer":

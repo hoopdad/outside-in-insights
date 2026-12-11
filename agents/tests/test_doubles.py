@@ -175,6 +175,43 @@ class ToolDrivenFakeChatClient(FunctionInvocationLayer, BaseChatClient):
             attempt_match = re.search(r"attempt (\d+)", user_prompt)
             attempt = int(attempt_match.group(1)) if attempt_match else 1
 
+            # Direct reasoning turn for Eval Trend Instruction Refiner (no artifact handoff paths).
+            if "Eval Trend Instruction Refiner" in system_text:
+                self.prompts_seen.append(user_prompt)
+                if self._custom_draft_builder is not None:
+                    proposal = self._custom_draft_builder(
+                        system_text,
+                        {"prompt": user_prompt},
+                        attempt,
+                    )
+                else:
+                    theme_match = re.search(r"Recurring evaluation theme:\s*([^\n]+)", user_prompt)
+                    agent_match = re.search(r"Target agent:\s*([^\n]+)", user_prompt)
+                    theme = (theme_match.group(1).strip() if theme_match else "format_match").replace(
+                        "_", " "
+                    )
+                    target_agent = (agent_match.group(1).strip() if agent_match else "agent").replace(
+                        "_", " "
+                    )
+                    proposal = {
+                        "rule_text": (
+                            f"Before finalizing output, explicitly verify and satisfy {theme} requirements "
+                            "using grounded storage evidence and clear structure."
+                        ),
+                        "rationale": (
+                            f"Decision-1.1 repeatedly flagged {theme} across recent {target_agent} runs; "
+                            "adding an explicit pre-submission rule resolves the recurring gap."
+                        ),
+                        "user_summary": (
+                            f"Refined {target_agent} live instructions to address recurring '{theme}' "
+                            "evaluation feedback."
+                        ),
+                        "replaces_addendum_id": None,
+                    }
+                return ChatResponse(
+                    messages=[Message("assistant", [json.dumps(proposal, ensure_ascii=False)])]
+                )
+
             # Step 1: Call storage read tools so agent genuinely reads from disk.
             if "read_storage_artifact" not in called_names and input_path:
                 self.prompts_seen.append(user_prompt)

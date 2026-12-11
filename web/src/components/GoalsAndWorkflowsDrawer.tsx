@@ -4,10 +4,12 @@ import {
   CheckCircle2,
   Clock,
   Cpu,
+  Gauge,
   Play,
   Plus,
   Save,
   ShieldCheck,
+  Sparkles,
   Target,
   Trash2,
   X,
@@ -43,29 +45,29 @@ const WORKFLOW_LIST: {
   {
     key: "news_scout",
     label: "News Scout",
-    desc: "Crawls trusted Web IQ sites for new content since last visit.",
-    schedule: "Scheduled • Daily 06:00 UTC",
+    desc: "Crawls trusted Web IQ sites (1 site/item per 1-minute cycle) with per-site cooldowns.",
+    schedule: "Every 1 min • max 1 item (* * * * *)",
     scheduleKind: "cron",
   },
   {
     key: "research_author",
     label: "Research Author",
-    desc: "Writes 2-sentence / 2-paragraph / 2-page briefs via Foundry IQ.",
-    schedule: "Scheduled • Daily 06:30 UTC",
+    desc: "Writes 2-sentence / 2-paragraph / 2-page briefs offline via Foundry IQ (max 1 item per run).",
+    schedule: "Every 1 min • max 1 item (* * * * *)",
     scheduleKind: "cron",
   },
   {
     key: "trusted_site_scout",
     label: "Trusted Site Scout",
-    desc: "Evaluates outbound links for relevance, anti-AI-slop, and originality.",
-    schedule: "Scheduled • Weekly Mon 07:00 UTC",
+    desc: "Evaluates outbound links (max 1 candidate per run) for relevance, anti-AI-slop, and originality.",
+    schedule: "Every 1 min • max 1 item (* * * * *)",
     scheduleKind: "cron",
   },
   {
     key: "podcast_producer",
     label: "Podcast Producer",
     desc: "Drains the 7-day Top-Story Stock into a narrated weekly podcast with rotating US → UK → AUS hosts.",
-    schedule: "Scheduled • Weekly Sun 08:00 UTC",
+    schedule: "Weekly Sun 08:00 UTC (0 8 * * 0)",
     scheduleKind: "cron",
   },
   {
@@ -76,6 +78,38 @@ const WORKFLOW_LIST: {
     scheduleKind: "event",
   },
 ];
+
+function formatAgeMinutes(minutes: number | null | undefined): string {
+  if (minutes === null || minutes === undefined || !Number.isFinite(minutes)) {
+    return "";
+  }
+  if (minutes < 1) {
+    return "< 1m old";
+  }
+  if (minutes < 60) {
+    return `${Math.round(minutes)}m old`;
+  }
+  const hours = minutes / 60;
+  return `${hours.toFixed(1)}h old`;
+}
+
+function formatScheduleLabel(
+  wf: (typeof WORKFLOW_LIST)[number],
+  status: SystemStatusResponse | null,
+): string {
+  if (wf.scheduleKind === "event") {
+    return wf.schedule;
+  }
+  const live = status?.schedules?.[wf.key];
+  if (live && live.cron) {
+    if (live.cron === "* * * * *") {
+      return `Every 1 min • max 1 item (${live.cron})`;
+    }
+    const label = live.label?.trim() || wf.schedule;
+    return label.includes(live.cron) ? label : `${label} (${live.cron})`;
+  }
+  return wf.schedule;
+}
 
 const AGENT_KEYS: AgentKey[] = [
   "news_scout",
@@ -422,29 +456,57 @@ export function GoalsAndWorkflowsDrawer({
               </p>
 
               {AGENT_KEYS.map((agentKey) => {
-                const rules = addendums?.agents?.[agentKey] ?? [];
+                const allRules = addendums?.agents?.[agentKey] ?? [];
+                const activeRules = allRules.filter((rule) => rule.active !== false);
                 return (
                   <div key={agentKey} className="drawer-card">
                     <h3 className="drawer-card-title">
                       <span>{formatAgentName(agentKey)}</span>
                       <span className="badge badge-neutral">
-                        {rules.length} active {rules.length === 1 ? "rule" : "rules"}
+                        {activeRules.length} active {activeRules.length === 1 ? "rule" : "rules"}
                       </span>
                     </h3>
-                    {rules.length === 0 ? (
+                    {activeRules.length === 0 ? (
                       <p className="feedback-hint">
-                        No feedback addendums yet — running on core instructions.
+                        No active instruction addendums yet — running on core instructions.
                       </p>
                     ) : (
                       <ul className="addendum-list">
-                        {rules.map((rule) => (
-                          <li key={rule.id}>
-                            <div>{rule.rule_text}</div>
-                            <span className="feedback-hint">
-                              Added {formatDateTime(rule.created_at)}
-                            </span>
-                          </li>
-                        ))}
+                        {activeRules.map((rule) => {
+                          const isEvalTrend = rule.source === "eval_trend";
+                          const trendRatio =
+                            typeof rule.trigger_count === "number" &&
+                            typeof rule.trigger_window === "number"
+                              ? `${rule.trigger_count}/${rule.trigger_window}`
+                              : null;
+                          return (
+                            <li key={rule.id} className="addendum-item">
+                              <div className="addendum-item-head">
+                                <span
+                                  className={`badge ${
+                                    isEvalTrend ? "badge-teal" : "badge-neutral"
+                                  }`}
+                                >
+                                  {isEvalTrend && <Sparkles size={11} aria-hidden="true" />}
+                                  <span>
+                                    {isEvalTrend
+                                      ? trendRatio
+                                        ? `Eval Trend (${trendRatio})`
+                                        : "Eval Trend"
+                                      : "Owner Feedback"}
+                                  </span>
+                                </span>
+                                <span className="feedback-hint">
+                                  Added {formatDateTime(rule.created_at)}
+                                </span>
+                              </div>
+                              <div className="addendum-rule-text">{rule.rule_text}</div>
+                              {isEvalTrend && rule.rationale && (
+                                <p className="addendum-rationale">{rule.rationale}</p>
+                              )}
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                   </div>
@@ -497,6 +559,109 @@ export function GoalsAndWorkflowsDrawer({
                 </div>
               )}
 
+              {status?.system_health && (
+                <div
+                  className="drawer-card"
+                  role="region"
+                  aria-label="Systems Health and Stocks"
+                >
+                  <h3 className="drawer-card-title">
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
+                      <Gauge size={15} aria-hidden="true" />
+                      Systems Health &amp; Stocks
+                    </span>
+                    <span className="badge badge-neutral">
+                      {status.system_health.active_trusted_sites} active ·{" "}
+                      {status.system_health.paused_sites} paused sites
+                    </span>
+                  </h3>
+
+                  <div className="status-grid">
+                    <div className="status-kv">
+                      <span className="status-k">Unprocessed Crawl Backlog</span>
+                      <span className="status-v mono">
+                        {status.system_health.unprocessed_crawl_items}
+                        {status.system_health.oldest_unprocessed_age_minutes != null
+                          ? ` (${formatAgeMinutes(
+                              status.system_health.oldest_unprocessed_age_minutes,
+                            )})`
+                          : ""}
+                      </span>
+                    </div>
+
+                    <div
+                      className={`status-kv${
+                        status.system_health.quarantined_crawl_items > 0
+                          ? " status-kv-warn"
+                          : ""
+                      }`}
+                    >
+                      <span className="status-k">Quarantined Items</span>
+                      <span className="status-v mono">
+                        {status.system_health.quarantined_crawl_items}
+                      </span>
+                    </div>
+
+                    <div className="status-kv">
+                      <span className="status-k">7-Story Podcast Stock</span>
+                      <span className="status-v mono">
+                        {status.system_health.top_story_stock_count} /{" "}
+                        {status.system_health.top_story_stock_capacity}
+                      </span>
+                    </div>
+
+                    <div className="status-kv">
+                      <span className="status-k">Active Workflow Leases</span>
+                      <span className="status-v">
+                        {status.system_health.active_leases.length > 0
+                          ? status.system_health.active_leases.map(formatAgentName).join(", ")
+                          : "None active"}
+                      </span>
+                    </div>
+                  </div>
+
+                  {status.system_health.eval_trends.length > 0 && (
+                    <div className="health-trends-block">
+                      <span className="status-k">Per-Agent Eval Pass Rate &amp; Trend Progress</span>
+                      <ul className="health-trends-list">
+                        {status.system_health.eval_trends.map((trend) => {
+                          const topTheme = trend.top_themes[0];
+                          const passPct = Math.round(trend.pass_rate * 100);
+                          return (
+                            <li key={trend.agent_name} className="health-trend-row">
+                              <div className="health-trend-head">
+                                <strong>{formatAgentName(trend.agent_name)}</strong>
+                                <span className="mono health-trend-pass">
+                                  {trend.window_runs > 0
+                                    ? `${passPct}% pass (${trend.window_runs}/${trend.window_size})`
+                                    : `0/${trend.window_size} runs`}
+                                </span>
+                              </div>
+                              <div className="health-trend-meta">
+                                {topTheme ? (
+                                  <span className="mono">
+                                    Top theme: {topTheme.theme.replace(/_/g, " ")}{" "}
+                                    {topTheme.count}/{topTheme.window_size} (trigger{" "}
+                                    {topTheme.threshold})
+                                  </span>
+                                ) : (
+                                  <span>No recurring failure themes in window</span>
+                                )}
+                                {trend.auto_refinements_count > 0 && (
+                                  <span className="badge badge-teal">
+                                    {trend.auto_refinements_count} auto-refined
+                                  </span>
+                                )}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="drawer-card">
                 <h3 className="drawer-card-title">Run Agent Workflows On Demand</h3>
                 {WORKFLOW_LIST.map((wf) => (
@@ -514,7 +679,7 @@ export function GoalsAndWorkflowsDrawer({
                           ) : (
                             <Zap size={11} aria-hidden="true" />
                           )}
-                          <span>{wf.schedule}</span>
+                          <span>{formatScheduleLabel(wf, status)}</span>
                         </span>
                         <button
                           type="button"

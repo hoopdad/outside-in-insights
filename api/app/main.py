@@ -16,7 +16,15 @@ from outside_in_agents.helpers.models import LastUserProfile
 
 from . import APP_VERSION, SERVICE_NAME
 from .deps import AppContainer, ContainerDep, compute_unreachable_alerts, utc_now_iso
-from .routers import articles, feedback, goals, podcasts, sites, workflows
+from .routers import (
+    articles,
+    feedback,
+    goals,
+    notifications,
+    podcasts,
+    sites,
+    workflows,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +216,7 @@ def create_app(
         top_story_stock = await dep.storage.get_top_story_stock()
         alerts = compute_unreachable_alerts(all_sites, s.unreachable_pause_days)
         iq_health = await dep.check_foundry_iq_health()
+        system_health = await dep.storage.get_system_health_metrics(s)
 
         return {
             "status": "ok",
@@ -241,19 +250,19 @@ def create_app(
             },
             "schedules": {
                 "news_scout": {
-                    "cron": "0 6 * * *",
+                    "cron": "* * * * *",
                     "timezone": "UTC",
-                    "label": "Daily 06:00 UTC",
+                    "label": "Every 1 min • max 1 item",
                 },
                 "research_author": {
-                    "cron": "30 6 * * *",
+                    "cron": "* * * * *",
                     "timezone": "UTC",
-                    "label": "Daily 06:30 UTC",
+                    "label": "Every 1 min • max 1 item",
                 },
                 "trusted_site_scout": {
-                    "cron": "0 7 * * 1",
+                    "cron": "* * * * *",
                     "timezone": "UTC",
-                    "label": "Weekly Mon 07:00 UTC",
+                    "label": "Every 1 min • max 1 item",
                 },
                 "podcast_producer": {
                     "cron": "0 8 * * 0",
@@ -262,6 +271,8 @@ def create_app(
                 },
             },
             "foundry_iq_health": iq_health,
+            "system_health": system_health.model_dump(mode="json"),
+            "unacknowledged_notifications": system_health.unacknowledged_notifications,
             "counts": {
                 "articles": len(all_articles),
                 "trusted_sites": sum(
@@ -286,6 +297,7 @@ def create_app(
     application.include_router(sites.router)
     application.include_router(goals.router)
     application.include_router(podcasts.router)
+    application.include_router(notifications.router)
     application.include_router(workflows.router)
 
     return application

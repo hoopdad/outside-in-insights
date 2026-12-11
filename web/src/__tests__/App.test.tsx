@@ -3,16 +3,20 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import type {
+  AddendumRule,
   ArticlesResponse,
   FeedbackRecord,
   NotificationActionResponse,
+  NotificationsResponse,
   PodcastEpisode,
   PodcastsResponse,
   ResearchArticle,
+  RevertNotificationResponse,
   SiteMutationResponse,
   SitesResponse,
   SiteTrustLinksResponse,
   SystemStatusResponse,
+  UserNotification,
 } from "../types/api";
 
 const BASE_EVAL = {
@@ -171,6 +175,78 @@ const BASE_STATUS: SystemStatusResponse = {
     configured: false,
     detail: "Local deterministic mode",
   },
+  schedules: {
+    news_scout: {
+      cron: "* * * * *",
+      timezone: "UTC",
+      label: "Every 1 min • max 1 item",
+    },
+    research_author: {
+      cron: "* * * * *",
+      timezone: "UTC",
+      label: "Every 1 min • max 1 item",
+    },
+    trusted_site_scout: {
+      cron: "* * * * *",
+      timezone: "UTC",
+      label: "Every 1 min • max 1 item",
+    },
+    podcast_producer: {
+      cron: "0 8 * * 0",
+      timezone: "UTC",
+      label: "Weekly Sun 08:00 UTC",
+    },
+  },
+  system_health: {
+    active_trusted_sites: 2,
+    paused_sites: 1,
+    unprocessed_crawl_items: 4,
+    oldest_unprocessed_age_minutes: 12,
+    quarantined_crawl_items: 1,
+    top_story_stock_count: 3,
+    top_story_stock_capacity: 7,
+    podcast_episodes_retained: 2,
+    active_addendums_by_agent: {
+      news_scout: 0,
+      trusted_site_scout: 0,
+      research_author: 1,
+      podcast_producer: 1,
+      feedback_provider: 0,
+    },
+    unacknowledged_notifications: 0,
+    active_leases: ["news_scout"],
+    eval_trends: [
+      {
+        agent_name: "podcast_producer",
+        total_runs: 20,
+        window_size: 20,
+        threshold: 11,
+        window_runs: 20,
+        pass_rate: 0.45,
+        top_themes: [
+          {
+            theme: "story_transitions",
+            count: 11,
+            window_size: 20,
+            threshold: 11,
+            triggered: true,
+          },
+        ],
+        auto_refinements_count: 1,
+      },
+      {
+        agent_name: "research_author",
+        total_runs: 15,
+        window_size: 20,
+        threshold: 11,
+        window_runs: 15,
+        pass_rate: 0.93,
+        top_themes: [],
+        auto_refinements_count: 0,
+      },
+    ],
+  },
+  unacknowledged_notifications: 0,
   counts: {
     articles: 3,
     trusted_sites: 2,
@@ -182,6 +258,49 @@ const BASE_STATUS: SystemStatusResponse = {
     podcasts: 2,
     top_story_stock: 3,
   },
+};
+
+const EVAL_TREND_NOTIFICATION: UserNotification = {
+  id: "notif-trend-pod-1",
+  kind: "instruction_updated",
+  severity: "info",
+  agent_name: "podcast_producer",
+  title: "Podcast Producer instructions refined for 'story transitions'",
+  message:
+    "Automatically refined Podcast Producer live instructions after story transitions recurred in 11 of 20 runs.",
+  details: {
+    theme: "story_transitions",
+    count: 11,
+    window_size: 20,
+    rule_text: "Open each subsequent story with a concise spoken transition segue sentence.",
+    rationale:
+      "Decision-1.1 flagged missing narrative transitions between podcast stories in 11 of the last 20 runs.",
+  },
+  addendum_id: "add-trend-pod-1",
+  created_at: "2026-12-10T13:45:00Z",
+  acknowledged: false,
+  acknowledged_at: null,
+  reverted: false,
+  reverted_at: null,
+};
+
+const QUARANTINE_NOTIFICATION: UserNotification = {
+  id: "notif-quar-res-1",
+  kind: "quarantine_alert",
+  severity: "warning",
+  agent_name: "research_author",
+  title: "Crawl item quarantined after repeated failures",
+  message: "Crawl item crawl-bad-99 reached the 3-failure quarantine limit.",
+  details: {
+    item_id: "crawl-bad-99",
+    quarantine_reason: "Repeated evaluator format rejections after 3 attempts.",
+  },
+  addendum_id: null,
+  created_at: "2026-12-10T13:30:00Z",
+  acknowledged: false,
+  acknowledged_at: null,
+  reverted: false,
+  reverted_at: null,
 };
 
 const PODCAST_EPISODE_OLDER: PodcastEpisode = {
@@ -239,6 +358,7 @@ const PODCAST_EPISODE_LATEST: PodcastEpisode = {
       published_at: "2026-12-10T10:00:00Z",
       topics: ["Reinsurance", "Parametric"],
       importance_score: 0.92,
+      transition_in: "",
     },
     {
       article_id: "art-2",
@@ -246,6 +366,8 @@ const PODCAST_EPISODE_LATEST: PodcastEpisode = {
       published_at: "2026-12-09T14:00:00Z",
       topics: ["Claims", "AI Governance"],
       importance_score: 0.81,
+      transition_in:
+        "Shifting from catastrophe reinsurance to personal lines operations, here is how multimodal triage is reshaping auto claims.",
     },
   ],
   evaluation: BASE_EVAL,
@@ -391,6 +513,8 @@ describe("Outside-in Insights Web App", () => {
   let sitesState: SitesResponse;
   let podcastsState: PodcastsResponse;
   let unreachableState: typeof UNREACHABLE_ALERT[];
+  let notificationsState: UserNotification[];
+  let addendumsState: Record<string, AddendumRule[]>;
   let emptyArticlesMode: boolean;
   let fetchMock: ReturnType<typeof vi.fn>;
 
@@ -404,6 +528,40 @@ describe("Outside-in Insights Web App", () => {
     sitesState = makeInitialSites();
     podcastsState = makeInitialPodcasts();
     unreachableState = [UNREACHABLE_ALERT];
+    notificationsState = [];
+    addendumsState = {
+      news_scout: [],
+      trusted_site_scout: [],
+      research_author: [
+        {
+          id: "add-1",
+          agent: "research_author",
+          rule_text: "Include quantitative loss-ratio impact whenever cited.",
+          source_feedback_id: "fb-1",
+          created_at: "2026-12-10T12:00:00Z",
+          active: true,
+          source: "owner_feedback",
+        },
+      ],
+      podcast_producer: [
+        {
+          id: "add-trend-pod-1",
+          agent: "podcast_producer",
+          rule_text:
+            "Open each subsequent story with a concise spoken transition segue sentence.",
+          source_feedback_id: "trend-pod-1",
+          created_at: "2026-12-10T13:45:00Z",
+          active: true,
+          source: "eval_trend",
+          rationale:
+            "Decision-1.1 flagged missing narrative transitions between podcast stories in 11 of the last 20 runs.",
+          trigger_theme: "story_transitions",
+          trigger_count: 11,
+          trigger_window: 20,
+        },
+      ],
+      feedback_provider: [],
+    };
     emptyArticlesMode = false;
 
     fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -411,7 +569,69 @@ describe("Outside-in Insights Web App", () => {
       const method = (init?.method ?? "GET").toUpperCase();
 
       if (url.startsWith("/api/status")) {
-        return jsonResponse(BASE_STATUS);
+        return jsonResponse({
+          ...BASE_STATUS,
+          unacknowledged_notifications: notificationsState.length,
+          system_health: BASE_STATUS.system_health
+            ? {
+                ...BASE_STATUS.system_health,
+                unacknowledged_notifications: notificationsState.length,
+              }
+            : undefined,
+        });
+      }
+
+      if (url.startsWith("/api/notifications?") && method === "GET") {
+        const res: NotificationsResponse = {
+          notifications: notificationsState,
+          unacknowledged_count: notificationsState.filter((n) => !n.acknowledged).length,
+          eval_trends: BASE_STATUS.system_health?.eval_trends ?? [],
+        };
+        return jsonResponse(res);
+      }
+
+      if (url.match(/^\/api\/notifications\/[^/]+\/acknowledge$/) && method === "POST") {
+        const notifId = decodeURIComponent(url.split("/")[3]);
+        const target = notificationsState.find((n) => n.id === notifId);
+        if (!target) return jsonResponse({ detail: "Not found" }, 404);
+        const updated: UserNotification = {
+          ...target,
+          acknowledged: true,
+          acknowledged_at: "2026-12-10T14:30:00Z",
+        };
+        notificationsState = notificationsState.filter((n) => n.id !== notifId);
+        return jsonResponse(updated);
+      }
+
+      if (url.match(/^\/api\/notifications\/[^/]+\/revert$/) && method === "POST") {
+        const notifId = decodeURIComponent(url.split("/")[3]);
+        const target = notificationsState.find((n) => n.id === notifId);
+        if (!target) return jsonResponse({ detail: "Not found" }, 404);
+        const updated: UserNotification = {
+          ...target,
+          acknowledged: true,
+          acknowledged_at: "2026-12-10T14:35:00Z",
+          reverted: true,
+          reverted_at: "2026-12-10T14:35:00Z",
+        };
+        notificationsState = notificationsState.filter((n) => n.id !== notifId);
+        let revertedRule: AddendumRule | null = null;
+        if (target.addendum_id) {
+          for (const key of Object.keys(addendumsState)) {
+            addendumsState[key] = addendumsState[key].map((rule) => {
+              if (rule.id === target.addendum_id) {
+                revertedRule = { ...rule, active: false, retired_reason: "reverted_by_owner" };
+                return revertedRule;
+              }
+              return rule;
+            });
+          }
+        }
+        const res: RevertNotificationResponse = {
+          notification: updated,
+          reverted_rule: revertedRule,
+        };
+        return jsonResponse(res);
       }
 
       if (url.startsWith("/api/articles?")) {
@@ -700,23 +920,7 @@ describe("Outside-in Insights Web App", () => {
       }
 
       if (url === "/api/addendums" && method === "GET") {
-        return jsonResponse({
-          agents: {
-            news_scout: [],
-            trusted_site_scout: [],
-            research_author: [
-              {
-                id: "add-1",
-                agent: "research_author",
-                rule_text: "Include quantitative loss-ratio impact whenever cited.",
-                source_feedback_id: "fb-1",
-                created_at: "2026-12-10T12:00:00Z",
-                active: true,
-              },
-            ],
-            feedback_provider: [],
-          },
-        });
+        return jsonResponse({ agents: addendumsState });
       }
 
       if (url.startsWith("/api/workflows/runs") && method === "GET") {
@@ -882,8 +1086,10 @@ describe("Outside-in Insights Web App", () => {
       "aria-selected",
       "true",
     );
-    expect(within(drawer).getByText("Scheduled • Daily 06:00 UTC")).toBeInTheDocument();
-    expect(within(drawer).getByText("Scheduled • Daily 06:30 UTC")).toBeInTheDocument();
+    expect(
+      within(drawer).getAllByText("Every 1 min • max 1 item (* * * * *)").length,
+    ).toBeGreaterThanOrEqual(3);
+    expect(within(drawer).getByText("Weekly Sun 08:00 UTC (0 8 * * 0)")).toBeInTheDocument();
   });
 
   it("supports blog-style pagination controls across pages", async () => {
@@ -1063,15 +1269,34 @@ describe("Outside-in Insights Web App", () => {
     expect(
       within(drawer).getByText("Include quantitative loss-ratio impact whenever cited."),
     ).toBeInTheDocument();
+    expect(within(drawer).getByText("Owner Feedback")).toBeInTheDocument();
+    expect(within(drawer).getByText("Eval Trend (11/20)")).toBeInTheDocument();
+    expect(
+      within(drawer).getByText(
+        /Decision-1\.1 flagged missing narrative transitions between podcast stories/,
+      ),
+    ).toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("tab", { name: /Foundry & Loops/i }));
     expect(within(drawer).getByText("gpt-6.2-sol")).toBeInTheDocument();
     expect(within(drawer).getByText("Microsoft-Decision-1.1")).toBeInTheDocument();
-    expect(within(drawer).getByText("Scheduled • Daily 06:00 UTC")).toBeInTheDocument();
-    expect(within(drawer).getByText("Scheduled • Daily 06:30 UTC")).toBeInTheDocument();
-    expect(within(drawer).getByText("Scheduled • Weekly Mon 07:00 UTC")).toBeInTheDocument();
-    expect(within(drawer).getByText("Scheduled • Weekly Sun 08:00 UTC")).toBeInTheDocument();
+    expect(
+      within(drawer).getAllByText("Every 1 min • max 1 item (* * * * *)"),
+    ).toHaveLength(3);
+    expect(within(drawer).getByText("Weekly Sun 08:00 UTC (0 8 * * 0)")).toBeInTheDocument();
     expect(within(drawer).getByText("Event-driven • On feedback submit")).toBeInTheDocument();
+
+    // Systems Health & Stocks readout
+    const healthCard = within(drawer).getByRole("region", {
+      name: "Systems Health and Stocks",
+    });
+    expect(within(healthCard).getByText("4 (12m old)")).toBeInTheDocument();
+    expect(within(healthCard).getByText("3 / 7")).toBeInTheDocument();
+    expect(within(healthCard).getByText("45% pass (20/20)")).toBeInTheDocument();
+    expect(
+      within(healthCard).getByText(/story transitions 11\/20 \(trigger 11\)/),
+    ).toBeInTheDocument();
+    expect(within(healthCard).getByText("1 auto-refined")).toBeInTheDocument();
 
     const runButtons = within(drawer).getAllByRole("button", { name: "Run" });
     await user.click(runButtons[0]);
@@ -1318,5 +1543,113 @@ describe("Outside-in Insights Web App", () => {
         name: "Trust sites to which this site links",
       }),
     ).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("renders eval-trend instruction refinement and quarantine notifications with Acknowledge and Revert Rule actions", async () => {
+    const user = userEvent.setup();
+    notificationsState = [EVAL_TREND_NOTIFICATION, QUARANTINE_NOTIFICATION];
+
+    render(<App />);
+
+    const banner = await screen.findByRole("region", {
+      name: "System and instruction refinement notifications",
+    });
+    expect(within(banner).getByText("Instruction Auto-Refined")).toBeInTheDocument();
+    expect(within(banner).getByText("Item Quarantined")).toBeInTheDocument();
+    expect(within(banner).getByText("Podcast Producer")).toBeInTheDocument();
+    expect(within(banner).getByText("11 / 20 runs")).toBeInTheDocument();
+    expect(
+      within(banner).getByText(
+        "Open each subsequent story with a concise spoken transition segue sentence.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(banner).getByText(
+        /Decision-1\.1 flagged missing narrative transitions between podcast stories/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(banner).getByText(/Repeated evaluator format rejections after 3 attempts\./),
+    ).toBeInTheDocument();
+
+    // Header pill reflects unacknowledged system notification count
+    expect(
+      screen.getByLabelText("2 unacknowledged system notifications"),
+    ).toBeInTheDocument();
+
+    // Revert Rule calls POST /api/notifications/{id}/revert and removes the instruction notification
+    await user.click(within(banner).getByRole("button", { name: "Revert Rule" }));
+    await waitFor(() => {
+      const revertCall = fetchMock.mock.calls.find(
+        ([callUrl, callInit]) =>
+          String(callUrl) === "/api/notifications/notif-trend-pod-1/revert" &&
+          String((callInit as RequestInit | undefined)?.method ?? "").toUpperCase() === "POST",
+      );
+      expect(revertCall).toBeTruthy();
+    });
+    expect(
+      await screen.findByText(/Reverted auto-refined instruction rule/),
+    ).toBeInTheDocument();
+
+    // Acknowledge the remaining quarantine alert clears the banner completely
+    await user.click(within(banner).getByRole("button", { name: "Acknowledge" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", {
+          name: "System and instruction refinement notifications",
+        }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("renders quarantine reason fallback when backend notification provides details.reason", async () => {
+    notificationsState = [
+      {
+        ...QUARANTINE_NOTIFICATION,
+        id: "notif-quar-reason-fallback",
+        details: {
+          item_id: "crawl-bad-100",
+          reason: "Exceeded max research retries via details.reason fallback.",
+        },
+      },
+    ];
+
+    render(<App />);
+
+    const banner = await screen.findByRole("region", {
+      name: "System and instruction refinement notifications",
+    });
+    expect(within(banner).getByText("Item Quarantined")).toBeInTheDocument();
+    expect(
+      within(banner).getByText(/Exceeded max research retries via details\.reason fallback\./),
+    ).toBeInTheDocument();
+  });
+
+  it("renders podcast story transition_in segue cues in both chapter list and expanded transcript view", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText("Parametric Wildfire Reinsurance Accelerates Payout Cycles");
+    await user.click(screen.getByRole("button", { name: /Weekly Podcast/ }));
+
+    const leadCard = (await screen.findByText("Weekly Intelligence Briefing — Dec 10, 2026")).closest(
+      "article",
+    ) as HTMLElement;
+    const expectedSegue =
+      /Shifting from catastrophe reinsurance to personal lines operations, here is how multimodal triage is reshaping auto claims\./;
+
+    // Rendered in story chapter list before transcript is even expanded
+    expect(within(leadCard).getByText(expectedSegue)).toBeInTheDocument();
+
+    // Expanding Full Script / Transcript also shows the transition_in segue cue inside the transcript panel
+    const transcriptBtn = within(leadCard).getByRole("button", {
+      name: /Full Script \/ Transcript/,
+    });
+    await user.click(transcriptBtn);
+    const transcriptPanel = document.getElementById(
+      transcriptBtn.getAttribute("aria-controls") ?? "",
+    ) as HTMLElement;
+    expect(transcriptPanel).toBeTruthy();
+    expect(within(transcriptPanel).getByText(expectedSegue)).toBeInTheDocument();
   });
 });

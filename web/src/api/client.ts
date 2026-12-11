@@ -8,12 +8,15 @@ import type {
   GoalUpdateRequest,
   NotificationAction,
   NotificationActionResponse,
+  NotificationsResponse,
   PodcastsResponse,
   ResearchArticle,
+  RevertNotificationResponse,
   SiteMutationResponse,
   SitesResponse,
   SiteTrustLinksResponse,
   SystemStatusResponse,
+  UserNotification,
   WorkflowRun,
   WorkflowRunsResponse,
 } from "../types/api";
@@ -139,6 +142,30 @@ export const apiClient = {
     );
   },
 
+  fetchNotifications(includeAcknowledged = false): Promise<NotificationsResponse> {
+    const query = new URLSearchParams();
+    query.set("include_acknowledged", String(includeAcknowledged));
+    return requestJson<NotificationsResponse>(`/api/notifications?${query.toString()}`);
+  },
+
+  acknowledgeNotification(notificationId: string): Promise<UserNotification> {
+    return requestJson<UserNotification>(
+      `/api/notifications/${encodeURIComponent(notificationId)}/acknowledge`,
+      {
+        method: "POST",
+      },
+    );
+  },
+
+  revertNotification(notificationId: string): Promise<RevertNotificationResponse> {
+    return requestJson<RevertNotificationResponse>(
+      `/api/notifications/${encodeURIComponent(notificationId)}/revert`,
+      {
+        method: "POST",
+      },
+    );
+  },
+
   submitFeedback(payload: FeedbackSubmitRequest): Promise<FeedbackRecord> {
     return requestJson<FeedbackRecord>("/api/feedback", {
       method: "POST",
@@ -171,7 +198,7 @@ export const apiClient = {
 
   runWorkflow(
     workflow: AgentKey,
-    payload?: { message?: string; site_ids?: string[] },
+    payload?: { message?: string; site_ids?: string[]; max_items?: number },
   ): Promise<WorkflowRun> {
     return requestJson<WorkflowRun>(`/api/workflows/${encodeURIComponent(workflow)}/run`, {
       method: "POST",
@@ -179,3 +206,15 @@ export const apiClient = {
     });
   },
 };
+
+export function fetchNotifications(includeAcknowledged = false): Promise<NotificationsResponse> {
+  return apiClient.fetchNotifications(includeAcknowledged);
+}
+
+export function acknowledgeNotification(notificationId: string): Promise<UserNotification> {
+  return apiClient.acknowledgeNotification(notificationId);
+}
+
+export function revertNotification(notificationId: string): Promise<RevertNotificationResponse> {
+  return apiClient.revertNotification(notificationId);
+}

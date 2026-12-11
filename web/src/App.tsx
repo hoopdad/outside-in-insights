@@ -70,6 +70,7 @@ export function App() {
   const [podcastsCount, setPodcastsCount] = useState(0);
   const [suggestedSitesCount, setSuggestedSitesCount] = useState(0);
   const [unreachableCount, setUnreachableCount] = useState(0);
+  const [unacknowledgedNotificationsCount, setUnacknowledgedNotificationsCount] = useState(0);
   const [agentModeLabel, setAgentModeLabel] = useState<string | undefined>(undefined);
   const [refreshToken, setRefreshToken] = useState(0);
 
@@ -92,6 +93,11 @@ export function App() {
       setPodcastsCount(status.counts.podcasts ?? 0);
       setSuggestedSitesCount(status.counts.suggested_sites);
       setUnreachableCount(status.counts.unreachable_alerts);
+      setUnacknowledgedNotificationsCount(
+        status.unacknowledged_notifications ??
+          status.system_health?.unacknowledged_notifications ??
+          0,
+      );
       setAgentModeLabel(
         status.agent_mode === "real" ? "Foundry Live" : "Deterministic Local Mode",
       );
@@ -129,6 +135,7 @@ export function App() {
         podcastsCount={podcastsCount}
         suggestedSitesCount={suggestedSitesCount}
         unreachableCount={unreachableCount}
+        unacknowledgedNotificationsCount={unacknowledgedNotificationsCount}
         agentModeLabel={agentModeLabel}
         preferences={preferences}
         onChangePreferences={setPreferences}
@@ -144,6 +151,7 @@ export function App() {
             <TodaysNewsPage
               refreshToken={refreshToken}
               onUnreachableCountChange={setUnreachableCount}
+              onSystemNotificationsCountChange={setUnacknowledgedNotificationsCount}
               onDataMutated={triggerRefresh}
               onOpenGoalsAndLoops={() => {
                 setDrawerInitialTab("loops");

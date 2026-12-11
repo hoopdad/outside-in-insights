@@ -284,41 +284,41 @@ variable "allow_direct_internet" {
 # ---------------------------------------------------------------------------
 
 variable "enable_scheduled_jobs" {
-  description = "Provision scheduled Azure Container Apps Jobs for News Scout, Research Author, Trusted Source Scout, and Weekly Podcast Producer once api_image is set to a real application image."
+  description = "Provision scheduled Azure Container Apps Jobs for News Scout, Research Author, Trusted Source Scout (1-minute continuous single-item flow), and Weekly Podcast Producer (weekly Sundays) once api_image is set to a real application image."
   type        = bool
   default     = true
 }
 
 variable "news_scout_cron" {
-  description = "UTC 5-field cron expression for the scheduled News Scout Container Apps Job (default: daily at 06:00 UTC)."
+  description = "UTC 5-field cron expression for the scheduled News Scout Container Apps Job (default: every minute '* * * * *' for continuous single-item flow — max 1 item per run, idle/nothing-to-work-on exits cleanly as success, guarded by a storage single-flight lease)."
   type        = string
-  default     = "0 6 * * *"
+  default     = "* * * * *"
 
   validation {
     condition     = length(regexall("\\S+", var.news_scout_cron)) == 5
-    error_message = "news_scout_cron must be a standard 5-field UTC cron expression (for example, \"0 6 * * *\")."
+    error_message = "news_scout_cron must be a standard 5-field UTC cron expression (for example, \"* * * * *\")."
   }
 }
 
 variable "research_author_cron" {
-  description = "UTC 5-field cron expression for the scheduled Research Author Container Apps Job (default: daily at 06:30 UTC, after News Scout)."
+  description = "UTC 5-field cron expression for the scheduled Research Author Container Apps Job (default: every minute '* * * * *' for continuous single-item flow — max 1 item per run, idle/nothing-to-work-on exits cleanly as success, guarded by a storage single-flight lease)."
   type        = string
-  default     = "30 6 * * *"
+  default     = "* * * * *"
 
   validation {
     condition     = length(regexall("\\S+", var.research_author_cron)) == 5
-    error_message = "research_author_cron must be a standard 5-field UTC cron expression (for example, \"30 6 * * *\")."
+    error_message = "research_author_cron must be a standard 5-field UTC cron expression (for example, \"* * * * *\")."
   }
 }
 
 variable "trusted_site_scout_cron" {
-  description = "UTC 5-field cron expression for the scheduled Trusted Source Scout Container Apps Job (default: weekly Mondays at 07:00 UTC)."
+  description = "UTC 5-field cron expression for the scheduled Trusted Source Scout Container Apps Job (default: every minute '* * * * *' for continuous single-item flow — max 1 item per run, idle/nothing-to-work-on exits cleanly as success, guarded by a storage single-flight lease)."
   type        = string
-  default     = "0 7 * * 1"
+  default     = "* * * * *"
 
   validation {
     condition     = length(regexall("\\S+", var.trusted_site_scout_cron)) == 5
-    error_message = "trusted_site_scout_cron must be a standard 5-field UTC cron expression (for example, \"0 7 * * 1\")."
+    error_message = "trusted_site_scout_cron must be a standard 5-field UTC cron expression (for example, \"* * * * *\")."
   }
 }
 

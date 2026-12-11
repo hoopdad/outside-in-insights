@@ -15,6 +15,7 @@ from ..deps import (
     ContainerDep,
     compute_domain_lists,
     compute_unreachable_alerts,
+    utc_now,
     utc_now_iso,
 )
 from ..security import UnsafeURLError, validate_public_url
@@ -108,15 +109,17 @@ class SiteTrustLinksResponse(BaseModel):
     auto_trusted_children: list[SiteRecord]
     web_iq_synced: bool
     message: str
+    capped_count: int = 0
+    max_linked_sites_per_parent: int | None = None
 
 
 class NotificationActionPayload(BaseModel):
-    action: Literal["retry_now", "keep_paused", "exclude"]
+    action: Literal["retry_now", "retry", "keep_paused", "exclude"]
 
 
 class NotificationActionResponse(BaseModel):
     site: SiteRecord
-    action: Literal["retry_now", "keep_paused", "exclude"]
+    action: Literal["retry_now", "retry", "keep_paused", "exclude"]
     acknowledged: bool
     message: str
     web_iq_synced: bool
@@ -184,6 +187,8 @@ async def create_site(
                 "status": "trusted",
                 "in_web_iq": True,
                 "paused": False,
+                "alert_acknowledged": False,
+                "alert_acknowledged_at": None,
                 "consecutive_error_days": 0,
                 "first_failed_at": None,
                 "last_error": None,
@@ -230,6 +235,8 @@ async def _apply_site_decision(
                 "status": "trusted",
                 "in_web_iq": True,
                 "paused": False,
+                "alert_acknowledged": False,
+                "alert_acknowledged_at": None,
                 "consecutive_error_days": 0,
                 "first_failed_at": None,
                 "last_error": None,
@@ -242,6 +249,8 @@ async def _apply_site_decision(
                 "status": "excluded",
                 "in_web_iq": False,
                 "paused": False,
+                "alert_acknowledged": False,
+                "alert_acknowledged_at": None,
                 "consecutive_error_days": 0,
                 "first_failed_at": None,
                 "notes": f"Excluded by owner on {timestamp}.{note_suffix}",
@@ -298,6 +307,17 @@ async def update_site_trust_links(
     if site is None:
         raise HTTPException(status_code=404, detail=f"Site '{site_id}' not found.")
 
+    max_depth = container.settings.max_trust_propagation_depth
+    if payload.trust_linked_sites and site.trust_depth >= max_depth:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Cannot enable 'Trust sites linked by this site' on '{site.name}' "
+                f"(trust_depth={site.trust_depth}): trust propagation is bounded to "
+                f"depth {max_depth} to prevent runaway reinforcing loops."
+            ),
+        )
+
     timestamp = utc_now_iso()
     updated_parent = site.model_copy(
         update={
@@ -313,12 +333,24 @@ async def update_site_trust_links(
 
     auto_trusted_children: list[SiteRecord] = []
     web_iq_synced = False
+    cap = container.settings.max_linked_sites_per_parent
+    capped_count = 0
 
     if payload.trust_linked_sites and saved_parent.status == "trusted":
         all_sites = await container.storage.list_sites()
         parent_crawls = await container.storage.list_crawl_items(
             site_id=saved_parent.id
         )
+
+        # Count sites already promoted via this parent so total promotions stay within cap.
+        existing_promoted_count = sum(
+            1
+            for existing in all_sites
+            if existing.status == "trusted"
+            and existing.trusted_via_parent_site_id == saved_parent.id
+        )
+        remaining_slots = max(0, cap - existing_promoted_count)
+        child_depth = saved_parent.trust_depth + 1
 
         # Collect public HTTPS outbound links tracked from this parent site's crawled pages.
         outbound_by_domain: dict[str, str] = {}
@@ -342,13 +374,18 @@ async def update_site_trust_links(
                 )
 
         promoted_domains: set[str] = set()
+        capped_domains: set[str] = set()
 
         # 1. Promote matching existing "suggested" sites discovered from this parent.
         for candidate in all_sites:
             if candidate.status != "suggested":
                 continue
             cand_bare = candidate.domain.lower().removeprefix("www.")
-            if cand_bare in known_trusted_or_excluded or cand_bare in promoted_domains:
+            if (
+                cand_bare in known_trusted_or_excluded
+                or cand_bare in promoted_domains
+                or cand_bare in capped_domains
+            ):
                 continue
 
             matches_parent = (
@@ -372,15 +409,24 @@ async def update_site_trust_links(
             if not norm_url.startswith("https://"):
                 continue
 
+            if len(auto_trusted_children) >= remaining_slots:
+                capped_domains.add(cand_bare)
+                capped_count += 1
+                continue
+
             promoted = candidate.model_copy(
                 update={
                     "status": "trusted",
                     "in_web_iq": True,
                     "health_status": "healthy",
                     "paused": False,
+                    "alert_acknowledged": False,
+                    "alert_acknowledged_at": None,
                     "consecutive_error_days": 0,
                     "first_failed_at": None,
                     "last_error": None,
+                    "trust_linked_sites": False,
+                    "trust_depth": child_depth,
                     "auto_approved": True,
                     "auto_approval_rule": "linked_from_trusted_parent",
                     "auto_approval_reason": (
@@ -401,7 +447,12 @@ async def update_site_trust_links(
             if (
                 out_domain in known_trusted_or_excluded
                 or out_domain in promoted_domains
+                or out_domain in capped_domains
             ):
+                continue
+            if len(auto_trusted_children) >= remaining_slots:
+                capped_domains.add(out_domain)
+                capped_count += 1
                 continue
             new_child = SiteRecord(
                 id=_make_site_id(out_domain),
@@ -419,6 +470,8 @@ async def update_site_trust_links(
                 plagiarism_risk="low",
                 discovered_from=saved_parent.name,
                 discovered_from_site_id=saved_parent.id,
+                trust_linked_sites=False,
+                trust_depth=child_depth,
                 auto_approved=True,
                 auto_approval_rule="linked_from_trusted_parent",
                 auto_approval_reason=(
@@ -440,10 +493,22 @@ async def update_site_trust_links(
             )
 
     if payload.trust_linked_sites:
-        if auto_trusted_children:
+        if auto_trusted_children and capped_count > 0:
+            message = (
+                f"Enabled 'Trust sites linked by this site' for '{saved_parent.name}', "
+                f"auto-trusted {len(auto_trusted_children)} linked site(s), synced Web IQ, "
+                f"and skipped {capped_count} additional domain(s) due to the per-parent cap of {cap}."
+            )
+        elif auto_trusted_children:
             message = (
                 f"Enabled 'Trust sites linked by this site' for '{saved_parent.name}', "
                 f"auto-trusted {len(auto_trusted_children)} linked site(s), and synced Web IQ."
+            )
+        elif capped_count > 0:
+            message = (
+                f"Enabled 'Trust sites linked by this site' for '{saved_parent.name}', "
+                f"but skipped {capped_count} linked domain(s) because the per-parent cap of {cap} "
+                "linked sites is already reached."
             )
         else:
             message = (
@@ -460,6 +525,8 @@ async def update_site_trust_links(
         auto_trusted_children=auto_trusted_children,
         web_iq_synced=web_iq_synced,
         message=message,
+        capped_count=capped_count,
+        max_linked_sites_per_parent=cap,
     )
 
 
@@ -475,15 +542,18 @@ async def handle_notification_action(
     if site is None:
         raise HTTPException(status_code=404, detail=f"Site '{site_id}' not found.")
 
+    now_dt = utc_now()
     now = utc_now_iso()
     web_iq_synced = False
     web_iq_detail: dict[str, Any] | None = None
 
-    if payload.action == "retry_now":
+    if payload.action in {"retry_now", "retry"}:
         updated = site.model_copy(
             update={
                 "consecutive_error_days": 0,
                 "paused": False,
+                "alert_acknowledged": False,
+                "alert_acknowledged_at": None,
                 "health_status": "healthy",
                 "first_failed_at": None,
                 "last_error": None,
@@ -497,6 +567,8 @@ async def handle_notification_action(
         updated = site.model_copy(
             update={
                 "paused": True,
+                "alert_acknowledged": True,
+                "alert_acknowledged_at": now_dt,
                 "health_status": "paused",
                 "notes": f"Owner acknowledged unreachable alert and kept '{site.name}' paused on {now}.",
             }
@@ -509,6 +581,8 @@ async def handle_notification_action(
                 "status": "excluded",
                 "in_web_iq": False,
                 "paused": False,
+                "alert_acknowledged": False,
+                "alert_acknowledged_at": None,
                 "consecutive_error_days": 0,
                 "first_failed_at": None,
                 "notes": f"Excluded from Trusted Sites via unreachable alert on {now}.",

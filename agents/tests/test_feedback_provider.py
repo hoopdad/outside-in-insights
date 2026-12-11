@@ -112,3 +112,9 @@ async def test_feedback_provider_rejects_redundant_conflict_and_goal_deviation(
     ra_addendums = await seeded_storage.get_addendums("research_author")
     assert all("celebrity" not in r.rule_text.lower() for r in ra_addendums)
     assert all("never include combined-ratio" not in r.rule_text.lower() for r in ra_addendums)
+
+    # Verify eval outcomes were recorded into the feedback_provider eval trend state.
+    trend_state = await seeded_storage.get_eval_trend_state("feedback_provider")
+    assert trend_state.total_runs_recorded == 3
+    assert len(trend_state.recent_runs) == 3
+    assert all(r.passed for r in trend_state.recent_runs)

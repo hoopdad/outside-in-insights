@@ -23,6 +23,7 @@ import ipaddress
 import json
 import re
 import socket
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -105,6 +106,7 @@ class AutoApprovalCheck:
     gov_filing_reference: str | None = None
     trusted_via_parent_site_id: str | None = None
     trusted_via_parent_name: str | None = None
+    trust_depth: int = 0
 
 
 FORTUNE_500_COMPANIES: tuple[Fortune500Entry, ...] = (
@@ -500,6 +502,20 @@ async def verify_fortune500_ssl_against_gov_filing(
     )
 
 
+def count_parent_linked_trusted_sites(
+    parent_site_id: str,
+    existing_sites: Iterable[SiteRecord] | None,
+) -> int:
+    """Count existing trusted sites that were auto-approved via `parent_site_id`."""
+    if not parent_site_id or existing_sites is None:
+        return 0
+    return sum(
+        1
+        for site in existing_sites
+        if site.status == "trusted" and site.trusted_via_parent_site_id == parent_site_id
+    )
+
+
 async def evaluate_site_auto_approval(
     url: str,
     *,
@@ -508,6 +524,9 @@ async def evaluate_site_auto_approval(
     web_tools: Any = None,
     cert_info: TLSCertificateInfo | None = None,
     filing_evidence: list[dict[str, Any]] | None = None,
+    existing_sites: list[SiteRecord] | None = None,
+    max_trust_propagation_depth: int | None = None,
+    max_linked_sites_per_parent: int | None = None,
 ) -> AutoApprovalCheck:
     """Evaluate all three auto-approval rules in priority order (.gov -> Fortune 500 -> Trusted Parent)."""
     try:
@@ -522,6 +541,7 @@ async def evaluate_site_auto_approval(
             eligible=True,
             rule="gov_domain",
             reason=f"Verified official U.S. government (.gov) domain '{host}'.",
+            trust_depth=0,
         )
 
     # Rule 2: Fortune 500 TLS certificate Organization matched against a `.gov` corporate filing.
@@ -535,24 +555,57 @@ async def evaluate_site_auto_approval(
     if f500_check.eligible:
         return f500_check
 
-    # Rule 3: Outbound link discovered from a trusted parent with `trust_linked_sites=True`.
+    # Rule 3: Outbound link discovered from a trusted parent with `trust_linked_sites=True`,
+    # strictly bounded by trust propagation depth and per-parent fan-out cap.
+    depth_limit = (
+        max_trust_propagation_depth
+        if max_trust_propagation_depth is not None
+        else (settings.max_trust_propagation_depth if settings is not None else 1)
+    )
+    fanout_limit = (
+        max_linked_sites_per_parent
+        if max_linked_sites_per_parent is not None
+        else (settings.max_linked_sites_per_parent if settings is not None else 10)
+    )
+
+    parent_downgrade_reason: str | None = None
     if parent_site is not None and parent_site.status == "trusted" and parent_site.trust_linked_sites:
         parsed = urlparse(safe_url)
         if parsed.scheme.lower() == "https":
-            return AutoApprovalCheck(
-                eligible=True,
-                rule="linked_from_trusted_parent",
-                reason=(
-                    f"Auto-approved because trusted parent '{parent_site.name}' has "
-                    "'Trust sites linked by this site' enabled."
-                ),
-                trusted_via_parent_site_id=parent_site.id,
-                trusted_via_parent_name=parent_site.name,
-            )
+            if parent_site.trust_depth >= depth_limit:
+                parent_downgrade_reason = (
+                    f"Parent '{parent_site.name}' is at trust depth {parent_site.trust_depth} "
+                    f"(max_trust_propagation_depth={depth_limit}); "
+                    "downgraded from auto-approval to owner review."
+                )
+            else:
+                linked_count = count_parent_linked_trusted_sites(parent_site.id, existing_sites)
+                if linked_count >= fanout_limit:
+                    parent_downgrade_reason = (
+                        f"Parent '{parent_site.name}' already has {linked_count} parent-linked trusted "
+                        f"site(s) (max_linked_sites_per_parent={fanout_limit}); "
+                        "downgraded from auto-approval to owner review."
+                    )
+                else:
+                    return AutoApprovalCheck(
+                        eligible=True,
+                        rule="linked_from_trusted_parent",
+                        reason=(
+                            f"Auto-approved because trusted parent '{parent_site.name}' has "
+                            "'Trust sites linked by this site' enabled "
+                            f"(trust_depth={parent_site.trust_depth + 1})."
+                        ),
+                        trusted_via_parent_site_id=parent_site.id,
+                        trusted_via_parent_name=parent_site.name,
+                        trust_depth=parent_site.trust_depth + 1,
+                    )
 
     return AutoApprovalCheck(
         eligible=False,
         ssl_cert_org=f500_check.ssl_cert_org,
         gov_filing_reference=f500_check.gov_filing_reference,
-        reason="Candidate does not match an automatic trust rule; surfaced for owner review.",
+        reason=(
+            parent_downgrade_reason
+            or "Candidate does not match an automatic trust rule; surfaced for owner review."
+        ),
     )

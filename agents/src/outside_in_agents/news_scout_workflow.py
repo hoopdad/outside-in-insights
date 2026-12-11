@@ -22,6 +22,7 @@ from outside_in_agents.eval import (
 )
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.crawl_support import clean_summary, poll_trusted_sites
+from outside_in_agents.helpers.eval_trends import record_eval_run_and_check_trends
 from outside_in_agents.helpers.foundry_iq import FoundryIQClient
 from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
 from outside_in_agents.helpers.models import CrawlItem, WorkflowRun, utc_now_iso
@@ -30,7 +31,7 @@ from outside_in_agents.helpers.storage_tools import build_news_scout_storage_too
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
 from outside_in_agents.helpers.web_crawler import WebCrawler
 from outside_in_agents.helpers.web_iq_tools import build_news_scout_web_tools
-from outside_in_agents.news_scout_agent import NewsScoutAgent
+from outside_in_agents.news_scout_agent import NEWS_SCOUT_INSTRUCTIONS, NewsScoutAgent
 
 EVAL_INSTRUCTIONS = (
     "Evaluate the News Scout capture manifest stored on disk. Verify that: "
@@ -89,29 +90,111 @@ async def run_news_scout(
     storage: StorageRepository,
     *,
     site_ids: list[str] | None = None,
+    max_items: int = 1,
+    force: bool = False,
     foundry_iq: FoundryIQClient | None = None,
     llm: FoundryLLMClient | None = None,
     decision_client: SystemOneDecisionClient | None = None,
     crawler: WebCrawler | None = None,
     now: datetime | None = None,
 ) -> WorkflowRun:
-    """Poll active trusted sites, run the MAF `NewsScoutAgent -> EvalAgent` workflow, and save items."""
+    """Poll eligible trusted sites (single-flight, max 1 item/run by default) and run MAF evaluation."""
     started_at = utc_now_iso()
     run_id = f"run-news-{uuid.uuid4().hex[:10]}"
     current_dt = now or datetime.now(UTC)
 
+    lease_acquired = await storage.acquire_workflow_lease(
+        "news_scout",
+        run_id,
+        settings.workflow_lease_ttl_seconds,
+        now=now,
+    )
+    if not lease_acquired:
+        skipped_run = WorkflowRun(
+            id=run_id,
+            workflow="news_scout",
+            status="succeeded",
+            started_at=started_at,
+            completed_at=utc_now_iso(),
+            revisions=0,
+            evaluation=None,
+            summary="Skipped: another news_scout run is active",
+            artifacts_created=0,
+            details={
+                "skipped": True,
+                "reason": "lease_held",
+                "idle": True,
+                "nothing_to_do": True,
+                "captured_count": 0,
+            },
+        )
+        await storage.save_workflow_heartbeat(skipped_run)
+        return skipped_run
+
     owns_fiq = foundry_iq is None
-    owns_llm = llm is None
-    owns_decision = decision_client is None
+    owns_llm = False
+    owns_decision = False
     fiq = foundry_iq or FoundryIQClient(settings, storage=storage)
-    llm_client = llm or FoundryLLMClient(settings)
-    decision = decision_client or SystemOneDecisionClient(settings)
+    llm_client: FoundryLLMClient | None = llm
+    decision: SystemOneDecisionClient | None = decision_client
     web_crawler = crawler or (WebCrawler() if settings.allow_direct_internet else None)
 
     try:
-        # STAGE 1: Poll trusted sites via Web IQ / safe-crawler tools and stage context on disk.
+        # STAGE 1: Poll eligible trusted sites fairly (cooldown + round-robin) and persist site health state.
         goals = await storage.get_goals()
-        workflow, agent, _evaluator = build_news_scout_workflow(
+        web_tools = build_news_scout_web_tools(fiq, web_crawler, settings)
+        poll_result = await poll_trusted_sites(
+            settings=settings,
+            storage=storage,
+            goals=goals,
+            web_tools=web_tools,
+            foundry_iq=fiq,
+            crawler=web_crawler,
+            site_ids=site_ids,
+            now=current_dt,
+            max_items=max_items,
+            force=force,
+        )
+
+        # Clean non-error idle short-circuit before invoking MAF/LLM/Eval when 0 new items were captured.
+        if not poll_result.captured_items:
+            alerts = await storage.list_unreachable_alerts(threshold_days=settings.unreachable_pause_days)
+            idle_run = WorkflowRun(
+                id=run_id,
+                workflow="news_scout",
+                status="succeeded",
+                started_at=started_at,
+                completed_at=utc_now_iso(),
+                revisions=0,
+                evaluation=None,
+                summary="No new items to process (idle)",
+                artifacts_created=0,
+                details={
+                    "idle": True,
+                    "nothing_to_do": True,
+                    "reason": ("no_eligible_sites" if poll_result.target_site_count == 0 else "no_new_items"),
+                    "captured_count": 0,
+                    "new_items": 0,
+                    "sites_checked": poll_result.target_site_count,
+                    "polled_site_ids": poll_result.polled_site_ids,
+                    "skipped_paused": poll_result.skipped_paused,
+                    "skipped_cooldown": poll_result.skipped_cooldown,
+                    "errors": poll_result.errors,
+                    "newly_paused_site_ids": poll_result.newly_paused,
+                    "active_unreachable_alerts": len(alerts),
+                },
+            )
+            await storage.save_workflow_heartbeat(idle_run)
+            return idle_run
+
+        if llm_client is None:
+            llm_client = FoundryLLMClient(settings)
+            owns_llm = True
+        if decision is None:
+            decision = SystemOneDecisionClient(settings)
+            owns_decision = True
+
+        workflow, _agent, eval_agent = build_news_scout_workflow(
             llm=llm_client,
             decision_client=decision,
             storage=storage,
@@ -119,22 +202,14 @@ async def run_news_scout(
             settings=settings,
             crawler=web_crawler,
         )
-        poll_result = await poll_trusted_sites(
-            settings=settings,
-            storage=storage,
-            goals=goals,
-            web_tools=agent.web_tools,
-            foundry_iq=fiq,
-            crawler=web_crawler,
-            site_ids=site_ids,
-            now=current_dt,
-        )
         input_path = await storage.write_artifact(
             f"contexts/news_scout/{run_id}/input.json",
             {
                 "run_id": run_id,
                 "sites_checked": poll_result.target_site_count,
+                "polled_site_ids": poll_result.polled_site_ids,
                 "skipped_paused": poll_result.skipped_paused,
+                "skipped_cooldown": poll_result.skipped_cooldown,
                 "errors": poll_result.errors,
                 "newly_paused_site_ids": poll_result.newly_paused,
                 "captured_items": [
@@ -179,7 +254,21 @@ async def run_news_scout(
                 await storage.save_crawl_item(to_save)
                 saved_count += 1
 
-        # STAGE 4: Save durable WorkflowRun audit record.
+        # STAGE 4: Record evaluation outcome and check recurring eval trends.
+        eval_trend_summary: dict[str, Any] | None = None
+        if eval_agent.evaluations:
+            eval_trend_summary = await record_eval_run_and_check_trends(
+                storage,
+                llm_client,
+                settings,
+                workflow_name="news_scout",
+                agent_name="news_scout",
+                run_id=run_id,
+                evaluations=eval_agent.evaluations,
+                base_instructions=NEWS_SCOUT_INSTRUCTIONS,
+            )
+
+        # STAGE 5: Save durable WorkflowRun audit record.
         alerts = await storage.list_unreachable_alerts(threshold_days=settings.unreachable_pause_days)
         run = WorkflowRun(
             id=run_id,
@@ -194,8 +283,13 @@ async def run_news_scout(
             ),
             artifacts_created=saved_count,
             details={
+                "idle": False,
+                "nothing_to_do": False,
+                "captured_count": saved_count,
                 "sites_checked": poll_result.target_site_count,
+                "polled_site_ids": poll_result.polled_site_ids,
                 "skipped_paused": poll_result.skipped_paused,
+                "skipped_cooldown": poll_result.skipped_cooldown,
                 "new_items": saved_count,
                 "errors": poll_result.errors,
                 "newly_paused_site_ids": poll_result.newly_paused,
@@ -204,14 +298,18 @@ async def run_news_scout(
                 "draft_path": outcome.draft_path,
                 "eval_path": outcome.eval_path,
                 "trace": outcome.trace,
+                "eval_trend": eval_trend_summary,
             },
         )
-        await storage.save_workflow_run(run)
+        await storage.save_workflow_run(run, max_retained=settings.max_workflow_runs_retained)
         return run
     finally:
-        if owns_fiq:
-            await fiq.close()
-        if owns_llm:
-            await llm_client.close()
-        if owns_decision:
-            await decision.close()
+        try:
+            if owns_fiq:
+                await fiq.close()
+            if owns_llm and llm_client is not None:
+                await llm_client.close()
+            if owns_decision and decision is not None:
+                await decision.close()
+        finally:
+            await storage.release_workflow_lease("news_scout", run_id, now=now)

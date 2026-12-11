@@ -19,10 +19,12 @@ AGENT_INSTRUCTIONS = (
     "(`search_web_iq`, `inspect_candidate_site`, `verify_site_auto_approval`) to evaluate candidate "
     "public websites discovered from trusted-site outbound links. Recommend only goal-relevant, "
     "original, low-AI-slop sources; candidates passing `.gov`, Fortune 500 SSL-vs-.gov corporate "
-    "filing, or trusted-parent `trust_linked_sites` verification are automatically promoted to "
+    "filing, or bounded trusted-parent `trust_linked_sites` verification are automatically promoted to "
     "`trusted`, while other legitimate sources are surfaced as `suggested` for owner review. "
     "Write the JSON manifest to the requested draft storage path."
 )
+
+TRUSTED_SITE_SCOUT_INSTRUCTIONS = AGENT_INSTRUCTIONS
 
 
 def build_trusted_site_scout_prompt(

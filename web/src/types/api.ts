@@ -78,6 +78,9 @@ export interface SiteRecord {
   discovered_from: string | null;
   notes: string;
   trust_linked_sites?: boolean;
+  trust_depth?: number;
+  alert_acknowledged?: boolean;
+  alert_acknowledged_at?: string | null;
   auto_approved?: boolean;
   auto_approval_rule?: string | null;
   auto_approval_reason?: string | null;
@@ -92,15 +95,23 @@ export interface SiteTrustLinksResponse {
   auto_trusted_children: SiteRecord[];
   web_iq_synced: boolean;
   message: string;
+  capped_count?: number;
+  max_linked_sites_per_parent?: number | null;
 }
 
-export interface PodcastStoryItem {
+export interface PodcastStorySegment {
   article_id: string;
   title: string;
   published_at: string;
   topics: string[];
   importance_score: number;
+  script_text?: string;
+  transition_in?: string;
+  segment_blob_path?: string | null;
+  duration_seconds?: number;
 }
+
+export type PodcastStoryItem = PodcastStorySegment;
 
 export interface PodcastVoiceInfo {
   voice_name: string;
@@ -211,6 +222,8 @@ export interface GoalUpdateRequest {
   language: string;
 }
 
+export type AddendumSource = "owner_feedback" | "eval_trend";
+
 export interface AddendumRule {
   id: string;
   agent: string;
@@ -218,6 +231,89 @@ export interface AddendumRule {
   source_feedback_id: string;
   created_at: string;
   active: boolean;
+  source?: AddendumSource;
+  source_trend_id?: string | null;
+  rationale?: string | null;
+  trigger_theme?: string | null;
+  trigger_count?: number | null;
+  trigger_window?: number | null;
+  retired_at?: string | null;
+  retired_reason?: string | null;
+}
+
+export type NotificationKind =
+  | "instruction_updated"
+  | "site_unreachable"
+  | "quarantine_alert"
+  | "system_health";
+
+export type NotificationSeverity = "info" | "warning" | "action_required";
+
+export interface UserNotification {
+  id: string;
+  kind: NotificationKind;
+  severity: NotificationSeverity;
+  agent_name?: string | null;
+  title: string;
+  message: string;
+  details: Record<string, unknown>;
+  addendum_id?: string | null;
+  created_at: string;
+  acknowledged: boolean;
+  acknowledged_at?: string | null;
+  reverted: boolean;
+  reverted_at?: string | null;
+}
+
+export interface EvalTrendThemeStat {
+  theme: string;
+  count: number;
+  window_size: number;
+  threshold: number;
+  triggered: boolean;
+}
+
+export interface AgentEvalTrendSummary {
+  agent_name: string;
+  total_runs: number;
+  window_size: number;
+  threshold: number;
+  window_runs: number;
+  pass_rate: number;
+  top_themes: EvalTrendThemeStat[];
+  auto_refinements_count: number;
+}
+
+export interface NotificationsResponse {
+  notifications: UserNotification[];
+  unacknowledged_count: number;
+  eval_trends: AgentEvalTrendSummary[];
+}
+
+export interface RevertNotificationResponse {
+  notification: UserNotification;
+  reverted_rule: AddendumRule | null;
+}
+
+export interface SystemHealthMetrics {
+  active_trusted_sites: number;
+  paused_sites: number;
+  unprocessed_crawl_items: number;
+  oldest_unprocessed_age_minutes?: number | null;
+  quarantined_crawl_items: number;
+  top_story_stock_count: number;
+  top_story_stock_capacity: number;
+  podcast_episodes_retained: number;
+  active_addendums_by_agent: Record<string, number>;
+  unacknowledged_notifications: number;
+  active_leases: string[];
+  eval_trends: AgentEvalTrendSummary[];
+}
+
+export interface WorkflowScheduleInfo {
+  cron: string;
+  timezone: string;
+  label: string;
 }
 
 export type AgentKey =
@@ -320,6 +416,9 @@ export interface SystemStatusResponse {
     configured: boolean;
     detail: string;
   };
+  schedules?: Record<string, WorkflowScheduleInfo>;
+  system_health?: SystemHealthMetrics;
+  unacknowledged_notifications?: number;
   counts: {
     articles: number;
     trusted_sites: number;
@@ -332,6 +431,8 @@ export interface SystemStatusResponse {
     top_story_stock?: number;
   };
 }
+
+export type StatusResponse = SystemStatusResponse;
 
 export interface WorkflowRunsResponse {
   items: WorkflowRun[];
