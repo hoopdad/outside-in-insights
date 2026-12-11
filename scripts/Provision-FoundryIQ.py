@@ -1,4 +1,13 @@
-"""Idempotent Foundry IQ (azureBlob) and Web IQ (web) Knowledge Source/Base provisioner.
+"""Idempotent Foundry IQ (azureBlob) Knowledge Source and Research Knowledge Base provisioner.
+
+Provisions ONLY the offline Research Author Blob Knowledge Source (`outside-in-blob-ks`)
+and Research Knowledge Base (`outside-in-research-kb`) in Azure AI Search.
+
+Scout Web IQ Knowledge Source/Base (`outside-in-web-iq` and `outside-in-web-kb`)
+provisioning is retired because News Scout and Trusted Source Scout now use
+Microsoft Foundry Responses API `web_search` directly over the Foundry private
+endpoint. Pre-existing web KS/KB resources are intentionally left untouched
+(never destructively deleted).
 
 Uses Entra ID authentication (ManagedIdentityCredential or explicit local-cli AzureCliCredential).
 Never embeds keys, subscription IDs, or resource names.
@@ -14,6 +23,15 @@ import sys
 from typing import Any
 
 import httpx
+
+RETIREMENT_NOTE = (
+    "Note: Scout Web IQ Knowledge Source/Base provisioning "
+    "(outside-in-web-iq / outside-in-web-kb) is retired because scouts now use "
+    "Microsoft Foundry Responses API web_search directly. Any pre-existing web "
+    "KS/KB resources in Azure AI Search are left untouched (not deleted). "
+    "Provisioning only the offline Research Author Blob Knowledge Source and "
+    "Research Knowledge Base."
+)
 
 
 def _build_ssl_context():
@@ -85,12 +103,12 @@ async def provision(args: argparse.Namespace) -> int:
     api_version = args.api_version or os.environ.get(
         "OUTSIDE_IN_FOUNDRY_IQ_API_VERSION", "2025-11-01-preview"
     )
-    blob_ks = os.environ.get("OUTSIDE_IN_FOUNDRY_IQ_BLOB_KS", "outside-in-blob-ks")
-    web_ks = os.environ.get("OUTSIDE_IN_FOUNDRY_IQ_WEB_KS", "outside-in-web-iq")
-    research_kb = os.environ.get(
+    blob_ks = args.blob_ks or os.environ.get(
+        "OUTSIDE_IN_FOUNDRY_IQ_BLOB_KS", "outside-in-blob-ks"
+    )
+    research_kb = args.research_kb or os.environ.get(
         "OUTSIDE_IN_FOUNDRY_IQ_RESEARCH_KB", "outside-in-research-kb"
     )
-    web_kb = os.environ.get("OUTSIDE_IN_FOUNDRY_IQ_WEB_KB", "outside-in-web-kb")
 
     if not search_endpoint or not storage_resource_id:
         print(
@@ -104,19 +122,13 @@ async def provision(args: argparse.Namespace) -> int:
         )
         return 2
 
-    default_domains = [
-        "www.iii.org",
-        "content.naic.org",
-        "www.swissre.com",
-        "www.munichre.com",
-        "www.insurancejournal.com",
-        "www.carriermanagement.com",
-    ]
-    domains = (
-        [d.strip() for d in args.domains.split(",") if d.strip()]
-        if args.domains
-        else default_domains
-    )
+    print(RETIREMENT_NOTE, file=sys.stderr)
+    if args.domains:
+        print(
+            "Note: --domains is deprecated and ignored; trusted domains are now "
+            "passed per sweep via Foundry Responses API web_search filters.allowed_domains.",
+            file=sys.stderr,
+        )
 
     token = await _get_search_token(
         args.auth_mode, os.environ.get("AZURE_CLIENT_ID") or None
@@ -155,7 +167,7 @@ async def provision(args: argparse.Namespace) -> int:
 
         blob_ks_payload = {
             "name": blob_ks,
-            "description": "Outside-in Insights crawled content and research corpus in Azure Blob Storage",
+            "description": "Outside-in Insights evidence ledger, developments, and research corpus in Azure Blob Storage",
             "kind": "azureBlob",
             "azureBlobParameters": {
                 "connectionString": f"ResourceId={storage_resource_id};",
@@ -172,29 +184,6 @@ async def provision(args: argparse.Namespace) -> int:
                 blob_ks_payload,
                 token,
                 blob_ks,
-            )
-        )
-
-        web_ks_payload = {
-            "name": web_ks,
-            "description": "Outside-in Insights Microsoft Web IQ trusted public domains",
-            "kind": "web",
-            "webParameters": {
-                "domains": {
-                    "allowedDomains": [
-                        {"address": domain, "includeSubpages": True}
-                        for domain in domains
-                    ],
-                }
-            },
-        }
-        results.append(
-            await _put_resource(
-                client,
-                f"{search_endpoint}/knowledgesources('{web_ks}')?api-version={api_version}",
-                web_ks_payload,
-                token,
-                web_ks,
             )
         )
 
@@ -232,29 +221,17 @@ async def provision(args: argparse.Namespace) -> int:
             )
         )
 
-        web_kb_payload: dict[str, Any] = {
-            "name": web_kb,
-            "description": "Web IQ knowledge base for News Scout and Trusted Source Scout",
-            "outputMode": "answerSynthesis",
-            "retrievalReasoningEffort": {"kind": "low"},
-            "knowledgeSources": [{"name": web_ks}],
-        }
-        if kb_models:
-            web_kb_payload["models"] = kb_models
-        results.append(
-            await _put_resource(
-                client,
-                f"{search_endpoint}/knowledgebases('{web_kb}')?api-version={api_version}",
-                web_kb_payload,
-                token,
-                web_kb,
-            )
-        )
-
     all_ok = all(item["ok"] for item in results)
     print(
         json.dumps(
-            {"ok": all_ok, "api_version": api_version, "results": results}, indent=2
+            {
+                "ok": all_ok,
+                "api_version": api_version,
+                "note": RETIREMENT_NOTE,
+                "retired_resources": ["outside-in-web-iq", "outside-in-web-kb"],
+                "results": results,
+            },
+            indent=2,
         )
     )
     return 0 if all_ok else 1
@@ -262,19 +239,71 @@ async def provision(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Provision Foundry IQ and Web IQ resources."
+        description=(
+            "Provision the offline Research Author Foundry IQ Blob Knowledge Source "
+            "and Research Knowledge Base (legacy scout web KS/KB provisioning is retired)."
+        )
     )
-    parser.add_argument("--search-endpoint", default="")
-    parser.add_argument("--storage-resource-id", default="")
-    parser.add_argument("--storage-container", default="")
-    parser.add_argument("--api-version", default="")
-    parser.add_argument("--domains", default="")
-    parser.add_argument("--search-uami-id", default="")
-    parser.add_argument("--openai-endpoint", default="")
-    parser.add_argument("--embedding-deployment", default="text-embedding-3-large")
-    parser.add_argument("--kb-model-deployment", default="gpt-4.1")
     parser.add_argument(
-        "--auth-mode", choices=["local-cli", "managed-identity"], default="local-cli"
+        "--search-endpoint",
+        default="",
+        help="Azure AI Search endpoint URL (defaults to OUTSIDE_IN_SEARCH_ENDPOINT).",
+    )
+    parser.add_argument(
+        "--storage-resource-id",
+        default="",
+        help="Azure Storage Account ARM resource ID (defaults to OUTSIDE_IN_STORAGE_RESOURCE_ID).",
+    )
+    parser.add_argument(
+        "--storage-container",
+        default="",
+        help="Blob container name (defaults to OUTSIDE_IN_STORAGE_CONTAINER or 'outside-in-insights').",
+    )
+    parser.add_argument(
+        "--api-version",
+        default="",
+        help="Azure AI Search Foundry IQ REST API version (defaults to OUTSIDE_IN_FOUNDRY_IQ_API_VERSION).",
+    )
+    parser.add_argument(
+        "--blob-ks",
+        default="",
+        help="Blob Knowledge Source name (defaults to OUTSIDE_IN_FOUNDRY_IQ_BLOB_KS or 'outside-in-blob-ks').",
+    )
+    parser.add_argument(
+        "--research-kb",
+        default="",
+        help="Research Knowledge Base name (defaults to OUTSIDE_IN_FOUNDRY_IQ_RESEARCH_KB or 'outside-in-research-kb').",
+    )
+    parser.add_argument(
+        "--domains",
+        default="",
+        help="[Deprecated - ignored] Scout web KS/KB provisioning is retired; scouts use Foundry Responses API web_search.",
+    )
+    parser.add_argument(
+        "--search-uami-id",
+        default="",
+        help="Optional User-Assigned Managed Identity resource ID for AI Search blob ingestion.",
+    )
+    parser.add_argument(
+        "--openai-endpoint",
+        default="",
+        help="Optional Microsoft Foundry OpenAI endpoint for embedding/KB models.",
+    )
+    parser.add_argument(
+        "--embedding-deployment",
+        default="text-embedding-3-large",
+        help="Embedding deployment name for Blob Knowledge Source vectorization.",
+    )
+    parser.add_argument(
+        "--kb-model-deployment",
+        default="gpt-4.1",
+        help="Model deployment name attached to the Research Knowledge Base.",
+    )
+    parser.add_argument(
+        "--auth-mode",
+        choices=["local-cli", "managed-identity"],
+        default="local-cli",
+        help="Entra ID credential mode.",
     )
     parser.add_argument(
         "--proxy",

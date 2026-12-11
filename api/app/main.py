@@ -15,7 +15,13 @@ from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.models import LastUserProfile
 
 from . import APP_VERSION, SERVICE_NAME
-from .deps import AppContainer, ContainerDep, compute_unreachable_alerts, utc_now_iso
+from .deps import (
+    AppContainer,
+    ContainerDep,
+    compute_domain_lists,
+    compute_unreachable_alerts,
+    utc_now_iso,
+)
 from .routers import (
     articles,
     feedback,
@@ -214,9 +220,15 @@ def create_app(
         all_runs = await dep.storage.list_workflow_runs(limit=100)
         all_podcasts = await dep.storage.list_podcast_episodes(limit=20)
         top_story_stock = await dep.storage.get_top_story_stock()
+        trusted_domains, _excluded_domains = compute_domain_lists(all_sites)
         alerts = compute_unreachable_alerts(all_sites, s.unreachable_pause_days)
         iq_health = await dep.check_foundry_iq_health()
         system_health = await dep.storage.get_system_health_metrics(s)
+        total_developments = (
+            system_health.developments_pending
+            + system_health.developments_drafted
+            + system_health.developments_quarantined
+        )
 
         return {
             "status": "ok",
@@ -238,8 +250,24 @@ def create_app(
                 ),
                 "storage_configured": bool((s.storage_account_url or "").strip()),
                 "foundry_iq_configured": bool((s.search_endpoint or "").strip()),
-                "web_iq_knowledge_source": s.foundry_iq_web_ks,
                 "research_knowledge_base": s.foundry_iq_research_kb,
+                "research_blob_knowledge_source": s.foundry_iq_blob_ks,
+                "web_search": {
+                    "enabled": True,
+                    "provider": "Foundry Responses API (Web IQ)",
+                    "model": s.gpt_deployment,
+                    "reasoning_effort": s.web_search_reasoning_effort,
+                    "max_allowed_domains": s.web_search_max_allowed_domains,
+                    "active_allowed_domains_count": len(trusted_domains),
+                    "facet_sweep_cooldown_hours": s.facet_sweep_cooldown_hours,
+                    "last_sweep_web_search_requests": (
+                        system_health.last_sweep_web_search_requests
+                    ),
+                    "total_web_search_requests_7d": (
+                        system_health.total_web_search_requests_7d
+                    ),
+                },
+                "foundry_iq": iq_health,
                 "hosted_agents": {
                     "news_scout": s.hosted_news_scout,
                     "trusted_site_scout": s.hosted_trusted_site_scout,
@@ -252,22 +280,34 @@ def create_app(
                 "news_scout": {
                     "cron": "* * * * *",
                     "timezone": "UTC",
-                    "label": "Every 1 min • max 1 item",
+                    "label": (
+                        "Every 1 min tick (max 1 due goal facet/run, 24h facet cooldown "
+                        "across allowed_domains + open companion search)"
+                    ),
                 },
                 "research_author": {
                     "cron": "* * * * *",
                     "timezone": "UTC",
-                    "label": "Every 1 min • max 1 item",
+                    "label": (
+                        "Every 1 min tick (offline clustering per sweep or drafting "
+                        "1 development/run via Storage + Foundry IQ Research KB)"
+                    ),
                 },
                 "trusted_site_scout": {
                     "cron": "* * * * *",
                     "timezone": "UTC",
-                    "label": "Every 1 min • max 1 item",
+                    "label": (
+                        "Every 1 min tick (max 1 companion/outbound candidate "
+                        "domain/run, 24h cooldown)"
+                    ),
                 },
                 "podcast_producer": {
                     "cron": "0 8 * * 0",
                     "timezone": "UTC",
-                    "label": "Weekly Sun 08:00 UTC",
+                    "label": (
+                        "Weekly Sun 08:00 UTC (re-rank week's developments to top 7 "
+                        "+ citation-validated Trends to Watch)"
+                    ),
                 },
             },
             "foundry_iq_health": iq_health,
@@ -275,6 +315,8 @@ def create_app(
             "unacknowledged_notifications": system_health.unacknowledged_notifications,
             "counts": {
                 "articles": len(all_articles),
+                "developments": total_developments,
+                "evidence": system_health.evidence_count,
                 "trusted_sites": sum(
                     1 for item in all_sites if item.status == "trusted"
                 ),
@@ -293,6 +335,7 @@ def create_app(
         }
 
     application.include_router(articles.router)
+    application.include_router(articles.developments_router)
     application.include_router(feedback.router)
     application.include_router(sites.router)
     application.include_router(goals.router)

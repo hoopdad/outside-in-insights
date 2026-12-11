@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from test_doubles import make_decision_client, make_test_llm
 
@@ -321,33 +323,39 @@ async def test_trusted_site_scout_auto_approves_gov_fortune500_and_trusted_paren
     assert run.status == "succeeded"
     assert run.details["auto_approved_count"] == 3
     assert run.details["suggestions_saved"] == 1
+    assert run.details["web_iq_mode"] == "foundry_responses_web_search"
+    assert run.details["allowed_domains_updated"] is True
     assert run.details["web_iq_synced"] is True
-    assert len(spy_fiq.sync_calls) == 1
+    # Retired Azure AI Search Web KS sync is NO LONGER called; trusted sites with in_web_iq=True
+    # automatically feed News Scout's Web IQ `filters.allowed_domains`!
+    assert len(spy_fiq.sync_calls) == 0
 
     trusted_by_domain = {s.domain: s for s in await seeded_storage.list_sites(status="trusted")}
     suggested_by_domain = {s.domain: s for s in await seeded_storage.list_sites(status="suggested")}
 
-    # 1. .gov auto-approved & synced to Web IQ
+    # 1. .gov auto-approved & included in Web IQ allowed_domains
     assert "www.ready.gov" in trusted_by_domain
     assert trusted_by_domain["www.ready.gov"].auto_approved is True
     assert trusted_by_domain["www.ready.gov"].auto_approval_rule == "gov_domain"
     assert trusted_by_domain["www.ready.gov"].in_web_iq is True
     assert trusted_by_domain["www.ready.gov"].trust_depth == 0
 
-    # 2. Fortune 500 SSL <-> .gov filing auto-approved & synced to Web IQ
+    # 2. Fortune 500 SSL <-> .gov filing auto-approved & included in Web IQ allowed_domains
     assert "newsroom.travelers.com" in trusted_by_domain
     assert trusted_by_domain["newsroom.travelers.com"].auto_approved is True
     assert trusted_by_domain["newsroom.travelers.com"].auto_approval_rule == "fortune500_ssl_gov_filing"
+    assert trusted_by_domain["newsroom.travelers.com"].in_web_iq is True
     assert trusted_by_domain["newsroom.travelers.com"].ssl_cert_org == "The Travelers Companies, Inc."
     assert trusted_by_domain["newsroom.travelers.com"].gov_filing_reference == (
         "https://www.sec.gov/edgar/browse/?CIK=0000086312"
     )
 
-    # 3. Parent trust_linked_sites=True auto-approved & synced to Web IQ with trust_depth=1
+    # 3. Parent trust_linked_sites=True auto-approved & included in Web IQ allowed_domains with trust_depth=1
     assert "ibhs-linked.example.org" in trusted_by_domain
     parent_child = trusted_by_domain["ibhs-linked.example.org"]
     assert parent_child.auto_approved is True
     assert parent_child.auto_approval_rule == "linked_from_trusted_parent"
+    assert parent_child.in_web_iq is True
     assert parent_child.trusted_via_parent_site_id == "site-swissre"
     assert parent_child.trusted_via_parent_name == "Swiss Re Institute"
     assert parent_child.trust_depth == 1
@@ -360,12 +368,6 @@ async def test_trusted_site_scout_auto_approves_gov_fortune500_and_trusted_paren
     # 5. AI-slop site STILL rejected even though parent has trust_linked_sites=True!
     assert "slop-linked.example.net" not in trusted_by_domain
     assert "slop-linked.example.net" not in suggested_by_domain
-
-    # 6. All three auto-approved domains were passed to Web IQ sync
-    synced_allowed, _synced_blocked = spy_fiq.sync_calls[0]
-    assert "www.ready.gov" in synced_allowed
-    assert "newsroom.travelers.com" in synced_allowed
-    assert "ibhs-linked.example.org" in synced_allowed
 
 
 @pytest.mark.asyncio
@@ -594,3 +596,102 @@ async def test_trust_propagation_enforces_max_linked_sites_per_parent_cap(
     assert "linked-three.example.org" in suggested
     assert suggested["linked-three.example.org"].auto_approved is False
     assert suggested["linked-three.example.org"].trust_depth == 0
+
+
+@pytest.mark.asyncio
+async def test_trusted_site_scout_consumes_companion_candidates_via_web_search_client(
+    test_settings: Settings,
+    work_dir: Path,
+) -> None:
+    import json
+    from datetime import UTC, datetime
+
+    from test_doubles import make_responses_web_search_payload, make_test_web_search_client
+
+    from outside_in_agents.helpers.models import CompanionCandidateRecord
+
+    repo = LocalFileStorageRepository(work_dir, settings=test_settings)
+    try:
+        await repo.ensure_seeded()
+        test_settings.allow_direct_internet = False
+        now = datetime(2026, 12, 11, 16, 0, tzinfo=UTC)
+
+        await repo.enqueue_companion_candidates(
+            [
+                CompanionCandidateRecord(
+                    domain="www.nist.gov",
+                    url="https://www.nist.gov/itl/ai-risk-management-framework",
+                    title="NIST AI Risk Management Framework",
+                    facet="Stay informed on major regulatory shifts and AI governance standards.",
+                    sweep_run_id="sweep-comp-001",
+                    discovered_at=now,
+                )
+            ]
+        )
+
+        inspect_payload = make_responses_web_search_payload(
+            output_text=(
+                "- NIST publishes AI Risk Management Framework standards (https://www.nist.gov/itl/ai-risk-management-framework).\n"
+                "```json\n"
+                + json.dumps(
+                    {
+                        "title": "NIST AI Risk Management Framework",
+                        "summary": "Official federal AI governance and actuarial model risk guidelines for insurance underwriters.",
+                        "sample_excerpt": (
+                            "NIST's AI Risk Management Framework guides insurance underwriting, claims modeling, "
+                            "catastrophe analytics, and regulatory AI governance audits across regulated carriers."
+                        ),
+                        "editorial_assessment": "Authoritative federal primary standards body.",
+                    }
+                )
+                + "\n```"
+            ),
+            url_citations=[
+                {
+                    "url": "https://www.nist.gov/itl/ai-risk-management-framework",
+                    "title": "NIST AI Risk Management Framework",
+                }
+            ],
+            num_requests=1,
+        )
+        ws_client, fake_resp = make_test_web_search_client(test_settings, responses=[inspect_payload])
+        llm, _ = make_test_llm(test_settings)
+        decision = make_decision_client(test_settings, always_pass=True)
+
+        run = await run_trusted_site_scout(
+            test_settings,
+            repo,
+            max_items=1,
+            web_search_client=ws_client,
+            llm=llm,
+            decision_client=decision,
+            now=now,
+        )
+        assert run.status == "succeeded"
+        assert run.artifacts_created == 1
+        assert run.details["auto_approved_count"] == 1
+        assert run.details["companion_candidates_inspected"] == 1
+        assert "www.nist.gov" in run.details["companion_candidates_consumed"]
+        assert fake_resp.allowed_domains_calls == [["nist.gov"]]
+
+        # Approved .gov companion site is persisted as trusted + in_web_iq=True (allowed_domains).
+        trusted = {s.domain: s for s in await repo.list_sites(status="trusted")}
+        assert "www.nist.gov" in trusted
+        assert trusted["www.nist.gov"].in_web_iq is True
+        assert trusted["www.nist.gov"].auto_approved is True
+        assert trusted["www.nist.gov"].auto_approval_rule == "gov_domain"
+
+        # Companion candidate is now marked consumed!
+        assert await repo.list_companion_candidates(unconsumed_only=True) == []
+        all_comp = await repo.list_companion_candidates(unconsumed_only=False)
+        assert len(all_comp) == 1 and all_comp[0].consumed_at is not None
+
+        # CandidateInspectionRecord preserves source_kind="companion_search" and discovered_from_facet.
+        inspections = await repo.get_candidate_inspections()
+        assert "www.nist.gov" in inspections
+        assert inspections["www.nist.gov"].source_kind == "companion_search"
+        assert inspections["www.nist.gov"].discovered_from_facet == (
+            "Stay informed on major regulatory shifts and AI governance standards."
+        )
+    finally:
+        await repo.close()

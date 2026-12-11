@@ -1199,3 +1199,206 @@ async def test_podcast_producer_lease_ttl_900s_renewal_and_injected_now(
         assert await repo.list_active_leases(now=t_run) == []
     finally:
         await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_podcast_producer_weekly_rerank_top_7_and_trends_to_watch_citation_validation(
+    test_settings: Settings,
+    work_dir: Path,
+) -> None:
+    from outside_in_agents.helpers.models import Development, EvidenceRecord
+
+    repo = LocalFileStorageRepository(work_dir, settings=test_settings)
+    await repo.ensure_seeded()
+    try:
+        now = datetime(2026, 12, 13, 8, 0, tzinfo=UTC)
+
+        # Seed 10 drafted developments inside the last 7 days + 2 older (>7 days) developments.
+        # Highest 7 within window should be selected by (importance_score, novelty * breadth)!
+        seeded_ev_ids: list[str] = []
+        for idx in range(1, 13):
+            is_old = idx >= 11
+            ts = now - timedelta(days=10 if is_old else (idx % 6) + 1)
+            ts_iso = ts.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            ev_id = f"ev-week-{idx:02d}"
+            ev = EvidenceRecord(
+                id=ev_id,
+                facet="Catastrophe trends",
+                claim=f"Verified development #{idx} shifted underwriting retentions by {idx} percent.",
+                quote=f"Underwriting retention shifted by {idx}% in Q4.",
+                url=f"https://www.swissre.com/institute/dev-{idx:02d}.html",
+                title=f"Swiss Re Report #{idx}",
+                domain="www.swissre.com",
+                site_id="site-swissre",
+                reported_published_at="2026-12-10",
+                first_seen_at=ts,
+                sweep_run_id="sweep-week",
+            )
+            await repo.upsert_evidence_records([ev])
+            seeded_ev_ids.append(ev_id)
+
+            # Give idx=11,12 very high importance (99) to prove >7-day developments are EXCLUDED!
+            # Give idx=1..10 scores 71..80 so top 7 are idx=10,9,8,7,6,5,4!
+            breadth = 99 if is_old else (70 + idx)
+            novelty = 99 if is_old else (70 + idx)
+            importance = round(0.6 * breadth + 0.4 * novelty, 1)
+
+            art = _make_article(idx, is_top=True, importance=importance).model_copy(
+                update={
+                    "id": f"art-dev-{idx:02d}",
+                    "title": f"Weekly Development #{idx}",
+                    "published_at": ts_iso,
+                    "breadth_of_impact_score": breadth,
+                    "novelty_score": novelty,
+                    "importance_score": importance,
+                    "development_id": f"dev-week-{idx:02d}",
+                }
+            )
+            await repo.save_article(art)
+            await repo.save_development(
+                Development(
+                    id=f"dev-week-{idx:02d}",
+                    facets=["Catastrophe trends"],
+                    title=art.title,
+                    evidence_ids=[ev_id],
+                    status="drafted",
+                    article_id=art.id,
+                    first_seen_at=ts,
+                    last_updated_at=ts,
+                    importance_score=importance,
+                    breadth_score=float(breadth),
+                    novelty_score=float(novelty),
+                )
+            )
+
+        # Case 1 (Fail-then-fix Trends to Watch citations):
+        # Attempt 1 emits an unmapped sentence -> deterministic validator rejects BEFORE Decision-1.1!
+        # Attempt 2 provides valid citations -> passes deterministic validator + Decision-1.1!
+        def _trends_fail_then_fix(
+            system_text: str,
+            data: dict[str, Any],
+            attempt: int,
+        ) -> dict[str, Any]:
+            from test_doubles import _build_default_draft
+
+            draft = _build_default_draft(
+                system_text,
+                data["context"],
+                data["crawl_docs"],
+                data["fiq_hits"],
+                data["goals"],
+                article_docs=data["article_docs"],
+                evidence_docs=data["evidence_docs"],
+            )
+            if attempt == 1:
+                draft["trends_to_watch"] = {
+                    "title": "Trends to Watch",
+                    "transition_in": "Before we wrap up, here are our Trends to Watch.",
+                    "spoken_script": "Retentions are rising fast. Uncited speculation with no evidence.",
+                    "claims": [
+                        {
+                            "sentence": "Retentions are rising fast.",
+                            "evidence_ids": [data["context"]["evidence_ids"][0]],
+                            "section": "trends_to_watch",
+                        }
+                    ],
+                }
+            else:
+                assert "Trends to Watch citation validation failed" in data["prompt"]
+            return draft
+
+        decision_reqs: list[dict[str, Any]] = []
+        llm_fix, chat_fix = make_test_llm(test_settings, custom_draft_builder=_trends_fail_then_fix)
+        decision = make_decision_client(test_settings, always_pass=True, recorded_requests=decision_reqs)
+        tts_reqs: list[dict[str, Any]] = []
+        tts = make_test_tts_client(test_settings, recorded_requests=tts_reqs)
+
+        run = await run_podcast_producer(
+            test_settings,
+            repo,
+            llm=llm_fix,
+            decision_client=decision,
+            tts_client=tts,
+            now=now,
+        )
+        assert run.status == "succeeded"
+        assert run.revisions == 1
+        assert run.details["selection_mode"] == "weekly_rerank"
+        assert run.details["stories_drained"] == 7
+        assert run.details["has_trends_to_watch"] is True
+        assert run.details["trends_claims_count"] >= 2
+        # Decision-1.1 was NOT called on attempt 1 (deterministic citation failure), called ONCE on attempt 2!
+        assert len(decision_reqs) == 1
+        assert "read_evidence_records" in [name for name, _ in chat_fix.tool_calls_made]
+
+        ep = await repo.get_podcast_episode(run.details["episode_id"])
+        assert ep is not None
+        assert ep.selection_mode == "weekly_rerank"
+        assert len(ep.stories) == 7
+        # Exact top 7 from last 7 days (idx=10 down to idx=4; older idx=11,12 excluded!).
+        assert [s.article_id for s in ep.stories] == [f"art-dev-{i:02d}" for i in range(10, 3, -1)]
+        assert [s.development_id for s in ep.stories] == [f"dev-week-{i:02d}" for i in range(10, 3, -1)]
+        assert ep.trends_to_watch is not None
+        assert ep.trends_to_watch.title == "Trends to Watch"
+        assert len(ep.trends_to_watch.claims) >= 2
+        assert len(ep.trends_to_watch.evidence_refs) >= 1
+        assert all(
+            ref.quote_source_label == "quoted by agent from source"
+            for ref in ep.trends_to_watch.evidence_refs
+        )
+        assert "### Trends to Watch" in ep.script_markdown
+        # TTS synthesized: 1 intro + 7 stories + 1 Trends to Watch + 1 closing = 10 segments!
+        assert len(tts_reqs) == 10
+        assert "Trends to Watch" in tts_reqs[8]["ssml"]
+        assert '<break time="450ms"/>' in tts_reqs[8]["ssml"]
+
+        # Case 2 (Persistent citation failure across all 4 cycles):
+        # Stops bounded at 4 cycles, 0 Decision-1.1 calls, 0 TTS calls, returns needs_review!
+        def _always_bad_trends(system_text: str, data: dict[str, Any], _attempt: int) -> dict[str, Any]:
+            from test_doubles import _build_default_draft
+
+            draft = _build_default_draft(
+                system_text,
+                data["context"],
+                data["crawl_docs"],
+                data["fiq_hits"],
+                data["goals"],
+                article_docs=data["article_docs"],
+                evidence_docs=data["evidence_docs"],
+            )
+            draft["trends_to_watch"] = {
+                "title": "Trends to Watch",
+                "spoken_script": "Completely fabricated trend with bad id.",
+                "claims": [
+                    {
+                        "sentence": "Completely fabricated trend with bad id.",
+                        "evidence_ids": ["ev-does-not-exist"],
+                        "section": "trends_to_watch",
+                    }
+                ],
+            }
+            return draft
+
+        bad_decision_reqs: list[dict[str, Any]] = []
+        bad_tts_reqs: list[dict[str, Any]] = []
+        llm_bad, _ = make_test_llm(test_settings, custom_draft_builder=_always_bad_trends)
+        bad_decision = make_decision_client(
+            test_settings, always_pass=True, recorded_requests=bad_decision_reqs
+        )
+        bad_tts = make_test_tts_client(test_settings, recorded_requests=bad_tts_reqs)
+
+        failed_run = await run_podcast_producer(
+            test_settings,
+            repo,
+            llm=llm_bad,
+            decision_client=bad_decision,
+            tts_client=bad_tts,
+            now=now + timedelta(minutes=10),
+        )
+        assert failed_run.status == "needs_review"
+        assert failed_run.revisions == 3  # 4 total cycles!
+        assert failed_run.artifacts_created == 0
+        assert bad_decision_reqs == []
+        assert bad_tts_reqs == []
+    finally:
+        await repo.close()

@@ -159,6 +159,8 @@ class HostedAgentClient:
         payload: dict[str, Any],
         *,
         max_items: int | None = None,
+        facets: list[str] | None = None,
+        force: bool | None = None,
         correlation_id: str | None = None,
     ) -> dict[str, Any]:
         """Invoke a deployed Foundry Hosted Agent and return the decoded JSON payload."""
@@ -166,9 +168,13 @@ class HostedAgentClient:
         token = await self._get_token()
         client = await self._get_http_client()
         request_id = correlation_id or str(uuid.uuid4())
-        outbound_payload = (
-            {**payload, "max_items": max_items} if max_items is not None else payload
-        )
+        outbound_payload = dict(payload)
+        if max_items is not None:
+            outbound_payload["max_items"] = max_items
+        if facets is not None:
+            outbound_payload["facets"] = facets
+        if force is not None:
+            outbound_payload["force"] = force
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",

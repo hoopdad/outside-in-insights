@@ -66,7 +66,7 @@ function getAutoApprovalProvenance(site: SiteRecord): AutoApprovalProvenance | n
 
   if (isParentRule) {
     const parentName = site.trusted_via_parent_name?.trim() || "trusted parent site";
-    const suffix = site.in_web_iq ? " · Synced to Web IQ" : "";
+    const suffix = site.in_web_iq ? " · In allowed_domains" : "";
     if (reason) details.push(reason);
     return {
       kind: "parent",
@@ -195,7 +195,7 @@ export function SiteCard({
             {site.in_web_iq && (
               <span className="badge badge-teal">
                 <ShieldCheck size={12} aria-hidden="true" />
-                Web IQ Active
+                In allowed_domains
               </span>
             )}
             {isUnreachable ? (
@@ -212,7 +212,7 @@ export function SiteCard({
             <span className="badge badge-neutral">
               <FileSearch size={12} aria-hidden="true" />
               {site.pages_visited_count}{" "}
-              {site.pages_visited_count === 1 ? "page" : "pages"} crawled
+              {site.pages_visited_count === 1 ? "page" : "pages"} visited
             </span>
           </div>
         )}
@@ -230,7 +230,7 @@ export function SiteCard({
 
             {site.discovered_from && (
               <div className="site-provenance">
-                Discovered via link from <span className="mono">{site.discovered_from}</span>
+                Discovered via <span className="mono">{site.discovered_from}</span>
               </div>
             )}
           </>
@@ -238,7 +238,7 @@ export function SiteCard({
 
         {isExcluded && (
           <div className="site-metrics-row">
-            <span className="badge badge-neutral">Excluded from Web IQ</span>
+            <span className="badge badge-neutral">Excluded from allowed_domains</span>
           </div>
         )}
 
@@ -279,7 +279,8 @@ export function SiteCard({
                 Trust sites to which this site links
               </label>
               <span id={trustSwitchHelpId} className="site-trust-links-help">
-                Automatically trusts outbound links from this site and syncs them into Web IQ
+                Auto-approved linked domains are added directly to allowed_domains for Foundry
+                web_search sweeps
                 {trustLinksBusy ? " — Saving…" : ""}
               </span>
             </div>
@@ -314,7 +315,7 @@ export function SiteCard({
                   onClick={() => onInclude?.(site)}
                 >
                   <PlusCircle size={14} aria-hidden="true" />
-                  <span>Include in Web IQ</span>
+                  <span>Include in allowed_domains</span>
                 </button>
                 <button
                   type="button"
@@ -323,7 +324,7 @@ export function SiteCard({
                   onClick={() => onExclude?.(site)}
                 >
                   <XCircle size={14} aria-hidden="true" />
-                  <span>Exclude</span>
+                  <span>Exclude from allowed_domains</span>
                 </button>
               </>
             )}
@@ -336,7 +337,7 @@ export function SiteCard({
                 onClick={() => onExclude?.(site)}
               >
                 <XCircle size={14} aria-hidden="true" />
-                <span>Exclude</span>
+                <span>Exclude from allowed_domains</span>
               </button>
             )}
 
@@ -348,7 +349,7 @@ export function SiteCard({
                 onClick={() => onInclude?.(site)}
               >
                 <PlusCircle size={14} aria-hidden="true" />
-                <span>Re-include in Web IQ</span>
+                <span>Include in allowed_domains</span>
               </button>
             )}
           </div>

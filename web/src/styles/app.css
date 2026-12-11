@@ -957,11 +957,14 @@ html[data-motion="reduced"] .hero-orbit-mote {
   gap: 0.6rem;
 }
 
-.system-notification-item--quarantine_alert {
+.system-notification-item--quarantine_alert,
+.system-notification-item--crawl_quarantined,
+.system-notification-item--development_quarantined {
   border-left: 3px solid var(--accent-amber);
 }
 
-.system-notification-item--instruction_updated {
+.system-notification-item--instruction_updated,
+.system-notification-item--eval_trend_rule_applied {
   border-left: 3px solid var(--accent-primary);
 }
 
@@ -1141,6 +1144,59 @@ html[data-motion="reduced"] .hero-orbit-mote {
 
 .meta-flag-new {
   color: var(--accent-primary);
+}
+
+/* Clickable Story Update Badge (Links to Earlier Development) */
+.story-update-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.32rem;
+  padding: 0.22rem 0.62rem;
+  border-radius: var(--radius-sm);
+  border: var(--border-width) solid var(--accent-cobalt-border);
+  background: var(--accent-cobalt-soft);
+  color: var(--accent-cobalt);
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.story-update-badge:hover {
+  border-color: var(--accent-cobalt);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  transform: translateY(-1px);
+}
+
+.story-update-label {
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+}
+
+.story-update-parent {
+  font-weight: 600;
+  color: var(--ink-secondary);
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+[data-theme="high-contrast"] .story-update-badge {
+  border-width: 2px;
+  border-color: var(--accent-cobalt);
+  background: var(--accent-cobalt-soft);
+  color: var(--accent-cobalt);
+}
+
+[data-theme="high-contrast"] .story-update-parent {
+  color: var(--ink-primary);
 }
 
 .meta-verify-btn {
@@ -1590,6 +1646,120 @@ html[data-motion="reduced"] .hero-orbit-mote {
   color: var(--ink-muted);
   word-break: break-all;
   overflow-wrap: anywhere;
+}
+
+/* Claim-Level Provenance Citations & Agent Quote Blocks */
+.claim-citation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.claim-citation-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: var(--border-width) solid var(--border-subtle);
+}
+
+.claim-citation-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+
+.claim-citation-sentence {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 0.94rem;
+  font-weight: 600;
+  line-height: 1.54;
+  color: var(--ink-primary);
+}
+
+.claim-evidence-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.claim-evidence-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  padding-top: 0.45rem;
+  border-top: var(--border-width) solid var(--border-subtle);
+}
+
+.claim-quote-block {
+  margin: 0;
+  padding: 0.58rem 0.82rem;
+  border: var(--border-width) solid var(--border-subtle);
+  border-left: 3px solid var(--accent-brass);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.claim-quote-text {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 0.9rem;
+  line-height: 1.58;
+  color: var(--ink-primary);
+}
+
+.claim-quote-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.quote-provenance-label {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.48rem;
+  border-radius: var(--radius-sm);
+  border: var(--border-width) solid var(--accent-amber-border);
+  background: var(--accent-amber-soft);
+  color: var(--accent-amber);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.claim-source-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+}
+
+[data-theme="high-contrast"] .claim-quote-block {
+  border-left-width: 4px;
+  border-left-color: var(--accent-primary);
+}
+
+[data-theme="high-contrast"] .quote-provenance-label {
+  border-width: 2px;
+  border-color: var(--accent-amber);
+  background: var(--accent-amber-soft);
+  color: var(--accent-amber);
 }
 
 /* Research Provenance & Evaluation Audit */
@@ -2634,6 +2804,68 @@ html[data-motion="reduced"] .hero-orbit-mote {
   border-top: var(--border-width) solid var(--border-subtle);
 }
 
+/* Podcast Closing "Trends to Watch" Segment */
+.podcast-trends-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem 1.15rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-subtle);
+  border: var(--border-width) solid var(--accent-primary-border);
+  border-left: 3.5px solid var(--accent-primary);
+}
+
+.podcast-trends-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.podcast-trends-title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-family: var(--font-display);
+  font-optical-sizing: auto;
+  font-size: 1.06rem;
+  font-weight: 700;
+  letter-spacing: var(--display-tracking);
+  color: var(--ink-primary);
+}
+
+.podcast-trends-script {
+  font-size: 0.94rem;
+  line-height: 1.65;
+  color: var(--ink-primary);
+}
+
+.podcast-trends-script p {
+  margin: 0 0 0.65rem;
+}
+
+.podcast-trends-script p:last-child {
+  margin-bottom: 0;
+}
+
+.podcast-trends-citations {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding-top: 0.5rem;
+  border-top: var(--border-width) solid var(--border-subtle);
+}
+
+[data-theme="high-contrast"] .podcast-trends-section {
+  border-width: 2px;
+  border-left-width: 4px;
+  border-color: var(--accent-primary);
+  background: var(--bg-surface);
+}
+
 .podcast-disclosure-btn {
   display: inline-flex;
   align-items: center;
@@ -2875,6 +3107,62 @@ html[data-motion="reduced"] .hero-orbit-mote {
 .status-kv-warn {
   background: var(--accent-amber-soft);
   border-color: var(--accent-amber-border);
+}
+
+/* Development Stock Health Chips */
+.dev-stock-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  padding-top: 0.35rem;
+  border-top: var(--border-width) solid var(--border-subtle);
+}
+
+.dev-stock-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+}
+
+.dev-stock-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.24rem 0.6rem;
+  border-radius: var(--radius-sm);
+  border: var(--border-width) solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dev-stock-chip--pending {
+  border-color: var(--accent-cobalt-border);
+  background: var(--accent-cobalt-soft);
+  color: var(--accent-cobalt);
+}
+
+.dev-stock-chip--drafted {
+  border-color: var(--accent-success-border);
+  background: var(--accent-success-soft);
+  color: var(--accent-success);
+}
+
+.dev-stock-chip--quarantined {
+  border-color: var(--accent-amber-border);
+  background: var(--accent-amber-soft);
+  color: var(--accent-amber);
+}
+
+.dev-stock-chip--sweeps {
+  border-color: var(--accent-primary-border);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+}
+
+[data-theme="high-contrast"] .dev-stock-chip {
+  border-width: 2px;
 }
 
 .health-trends-block {

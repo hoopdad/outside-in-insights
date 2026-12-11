@@ -144,15 +144,15 @@ variable "foundry_iq_api_version" {
 }
 
 variable "foundry_iq_blob_ks_name" {
-  description = "Foundry IQ Azure Blob Knowledge Source name."
+  description = "Foundry IQ Azure Blob Knowledge Source name for the strictly offline Research Author corpus."
   type        = string
   default     = "outside-in-blob-ks"
 }
 
 variable "foundry_iq_web_ks_name" {
-  description = "Foundry IQ Web IQ Knowledge Source name."
+  description = "[DEPRECATED - unused; scouts now use Foundry Responses API web_search directly over the Foundry private endpoint] Legacy Foundry IQ Web IQ Knowledge Source name kept only for external tfvars backwards compatibility."
   type        = string
-  default     = "outside-in-web-iq"
+  default     = ""
 }
 
 variable "foundry_iq_research_kb_name" {
@@ -162,9 +162,42 @@ variable "foundry_iq_research_kb_name" {
 }
 
 variable "foundry_iq_web_kb_name" {
-  description = "Foundry IQ Knowledge Base name for News Scout and Trusted Source Scout (Web IQ over Private Link)."
+  description = "[DEPRECATED - unused; scouts now use Foundry Responses API web_search directly over the Foundry private endpoint] Legacy Foundry IQ Web IQ Knowledge Base name kept only for external tfvars backwards compatibility."
   type        = string
-  default     = "outside-in-web-kb"
+  default     = ""
+}
+
+variable "web_search_reasoning_effort" {
+  description = "Reasoning effort passed to Microsoft Foundry Responses API web_search (gpt-6.2-sol) during News Scout facet sweeps ('low', 'medium', or 'high')."
+  type        = string
+  default     = "medium"
+
+  validation {
+    condition     = contains(["low", "medium", "high"], var.web_search_reasoning_effort)
+    error_message = "web_search_reasoning_effort must be one of 'low', 'medium', or 'high'."
+  }
+}
+
+variable "facet_sweep_cooldown_hours" {
+  description = "Per-goal-facet cooldown window in hours between News Scout Web IQ sweeps (default: 24 hours)."
+  type        = number
+  default     = 24
+
+  validation {
+    condition     = var.facet_sweep_cooldown_hours >= 0 && floor(var.facet_sweep_cooldown_hours) == var.facet_sweep_cooldown_hours
+    error_message = "facet_sweep_cooldown_hours must be a non-negative integer."
+  }
+}
+
+variable "web_search_max_allowed_domains" {
+  description = "Maximum trusted domains per Foundry Responses API web_search filters.allowed_domains chunk (verified API hard limit is 100; larger trusted lists are chunked across requests)."
+  type        = number
+  default     = 100
+
+  validation {
+    condition     = var.web_search_max_allowed_domains >= 1 && var.web_search_max_allowed_domains <= 100 && floor(var.web_search_max_allowed_domains) == var.web_search_max_allowed_domains
+    error_message = "web_search_max_allowed_domains must be an integer between 1 and 100."
+  }
 }
 
 variable "hosted_news_scout_name" {
@@ -274,7 +307,7 @@ variable "workflow_backend" {
 }
 
 variable "allow_direct_internet" {
-  description = "Whether agents may attempt direct outbound HTTP fetches. Keep false in deny-internet-outbound private subnets so retrieval flows exclusively through Web IQ over Private Link."
+  description = "Whether agents may attempt direct outbound HTTP fetches. Keep false in deny-internet-outbound private subnets so web discovery flows exclusively through Foundry Responses API web_search (Web IQ) over the Foundry Private Endpoint."
   type        = bool
   default     = false
 }
@@ -284,13 +317,13 @@ variable "allow_direct_internet" {
 # ---------------------------------------------------------------------------
 
 variable "enable_scheduled_jobs" {
-  description = "Provision scheduled Azure Container Apps Jobs for News Scout, Research Author, Trusted Source Scout (1-minute continuous single-item flow), and Weekly Podcast Producer (weekly Sundays) once api_image is set to a real application image."
+  description = "Provision scheduled Azure Container Apps Jobs for News Scout (1-minute tick, max 1 due goal facet/run), Research Author (1-minute tick, offline clustering or drafting max 1 development/run), Trusted Source Scout (1-minute tick, max 1 candidate domain/run), and Weekly Podcast Producer (weekly Sundays top-7 re-rank + Trends to Watch) once api_image is set to a real application image."
   type        = bool
   default     = true
 }
 
 variable "news_scout_cron" {
-  description = "UTC 5-field cron expression for the scheduled News Scout Container Apps Job (default: every minute '* * * * *' for continuous single-item flow — max 1 item per run, idle/nothing-to-work-on exits cleanly as success, guarded by a storage single-flight lease)."
+  description = "UTC 5-field cron expression for the scheduled News Scout Container Apps Job (default: every minute '* * * * *', executing at most 1 due owner goal facet per run with a 24h per-facet cooldown via Foundry Responses API web_search + open companion search, exiting cleanly when idle and guarded by a storage single-flight lease)."
   type        = string
   default     = "* * * * *"
 
@@ -301,7 +334,7 @@ variable "news_scout_cron" {
 }
 
 variable "research_author_cron" {
-  description = "UTC 5-field cron expression for the scheduled Research Author Container Apps Job (default: every minute '* * * * *' for continuous single-item flow — max 1 item per run, idle/nothing-to-work-on exits cleanly as success, guarded by a storage single-flight lease)."
+  description = "UTC 5-field cron expression for the scheduled Research Author Container Apps Job (default: every minute '* * * * *', executing strictly offline clustering of a completed sweep or drafting at most 1 development per run from the Evidence Ledger + Foundry IQ Research KB, exiting cleanly when idle and guarded by a storage single-flight lease)."
   type        = string
   default     = "* * * * *"
 
@@ -312,7 +345,7 @@ variable "research_author_cron" {
 }
 
 variable "trusted_site_scout_cron" {
-  description = "UTC 5-field cron expression for the scheduled Trusted Source Scout Container Apps Job (default: every minute '* * * * *' for continuous single-item flow — max 1 item per run, idle/nothing-to-work-on exits cleanly as success, guarded by a storage single-flight lease)."
+  description = "UTC 5-field cron expression for the scheduled Trusted Source Scout Container Apps Job (default: every minute '* * * * *', vetting at most 1 candidate domain per run from open companion search results and trusted outbound links with a 24h candidate cooldown, exiting cleanly when idle and guarded by a storage single-flight lease)."
   type        = string
   default     = "* * * * *"
 
@@ -323,7 +356,7 @@ variable "trusted_site_scout_cron" {
 }
 
 variable "podcast_producer_cron" {
-  description = "UTC 5-field cron expression for the scheduled Weekly Podcast Producer Container Apps Job (default: weekly Sundays at 08:00 UTC)."
+  description = "UTC 5-field cron expression for the scheduled Weekly Podcast Producer Container Apps Job (default: weekly Sundays at 08:00 UTC '0 8 * * 0', re-ranking the week's developments to the top 7 by novelty x breadth plus a citation-validated Trends to Watch closing segment)."
   type        = string
   default     = "0 8 * * 0"
 

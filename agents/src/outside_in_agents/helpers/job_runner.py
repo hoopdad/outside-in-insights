@@ -1,11 +1,14 @@
 """Scheduled Azure Container Apps Job runner for Outside-in Insights workflows.
 
 Invokes internal API endpoints (`POST {OUTSIDE_IN_API_BASE_URL}/api/workflows/{workflow}/run`)
-with a bounded timeout (<= 600s for standard workflows, <= 900s for `podcast_producer`),
-forwards optional `OUTSIDE_IN_JOB_MAX_ITEMS` / `--max-items` single-item flow caps, emits
-structured single-line JSON logs, treats idle / nothing-to-do / single-flight lease-skipped
-runs as clean exit code 0, returns a non-zero exit code on any configuration, HTTP, or
-workflow execution error, and never logs credentials, bearer tokens, cookies, or secrets.
+for continuous single-unit ticks (`news_scout` daily per-facet Web IQ sweep, `research_author`
+offline clustering/drafting, `trusted_site_scout` single-candidate vetting, and weekly
+`podcast_producer` top-7 re-ranking) with a bounded timeout (<= 600s for standard workflows,
+<= 900s for `podcast_producer`), forwards optional `OUTSIDE_IN_JOB_MAX_ITEMS` / `--max-items`
+single-item flow caps, emits structured single-line JSON logs, treats idle / nothing-to-do /
+single-flight lease-skipped runs as clean exit code 0, returns a non-zero exit code on any
+configuration, HTTP, or workflow execution error, and never logs credentials, bearer tokens,
+cookies, or secrets.
 
 Usage:
     python -m outside_in_agents.helpers.job_runner --workflow news_scout

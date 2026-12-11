@@ -67,10 +67,12 @@ export function TrustedSitesPage({
     setBusySiteId(site.id);
     setError(null);
     try {
-      const result = await apiClient.decideSite(site.id, action);
-      const verb = action === "include" ? "included in Web IQ" : "excluded from Web IQ";
-      const syncNote = result.web_iq_synced ? " (Web IQ synced)" : "";
-      setStatusMessage(`${site.name} has been ${verb}${syncNote}.`);
+      await apiClient.decideSite(site.id, action);
+      setStatusMessage(
+        action === "include"
+          ? `${site.name} — Site included in allowed_domains for Web IQ search.`
+          : `${site.name} — Site excluded from allowed_domains.`,
+      );
       await loadSites();
       onDataMutated?.();
     } catch (err) {
@@ -93,7 +95,7 @@ export function TrustedSitesPage({
       const baseMessage =
         result.message?.trim() ||
         (trustLinkedSites
-          ? `Enabled outbound link trust for ${site.name}.`
+          ? `Enabled outbound link trust for ${site.name} — auto-approved linked domains will be added directly to allowed_domains.`
           : `Disabled outbound link trust for ${site.name}.`);
       const extraParts: string[] = [];
       if (autoCount > 0 && !baseMessage.includes(String(autoCount))) {
@@ -101,8 +103,11 @@ export function TrustedSitesPage({
           `${autoCount} linked ${autoCount === 1 ? "site" : "sites"} auto-trusted`,
         );
       }
-      if (result.web_iq_synced && !/web iq/i.test(baseMessage)) {
-        extraParts.push("synced to Web IQ");
+      if (
+        result.web_iq_synced &&
+        !/allowed_domains|web iq/i.test(baseMessage)
+      ) {
+        extraParts.push("updated allowed_domains");
       }
       setStatusMessage(
         extraParts.length > 0 ? `${baseMessage} (${extraParts.join(" · ")})` : baseMessage,
@@ -132,7 +137,7 @@ export function TrustedSitesPage({
         description: newDescription.trim() || undefined,
       });
       setStatusMessage(
-        `Added ${result.site.name} to active Trusted Sites${result.web_iq_synced ? " and synced Web IQ" : ""}.`,
+        `${result.site.name} — Site included in allowed_domains for Web IQ search.`,
       );
       setNewName("");
       setNewUrl("");
@@ -174,8 +179,9 @@ export function TrustedSitesPage({
         <div>
           <h2 className="section-title">Trusted Sites</h2>
           <p className="section-lead">
-            Manage the public domains crawled by News Scout and review new high-signal sources
-            evaluated for relevance, originality, and plagiarism risk.
+            Manage the trusted domains passed to Foundry <code>web_search</code> (
+            <code>allowed_domains</code>) for News Scout sweeps, and review candidate sources
+            discovered via open companion search and outbound links.
           </p>
         </div>
 
@@ -183,10 +189,10 @@ export function TrustedSitesPage({
           {syncStatus && (
             <span
               className={`badge ${syncStatus.synced ? "badge-success" : "badge-amber"}`}
-              title={syncStatus.detail}
+              title={syncStatus.message || syncStatus.detail}
             >
               <ShieldCheck size={13} aria-hidden="true" />
-              Web IQ {syncStatus.synced ? "Synced" : "Pending"} • {trustedCount} active{" "}
+              Web IQ allowed_domains • {trustedCount} active{" "}
               {trustedCount === 1 ? "domain" : "domains"}
             </span>
           )}
@@ -276,7 +282,7 @@ export function TrustedSitesPage({
 
           <div style={{ display: "flex", gap: "0.45rem" }}>
             <button type="submit" className="btn btn-primary" disabled={addingSite}>
-              {addingSite ? "Adding…" : "Save to Web IQ"}
+              {addingSite ? "Adding…" : "Add to allowed_domains"}
             </button>
             <button
               type="button"
@@ -298,21 +304,22 @@ export function TrustedSitesPage({
 
       {loading && !data ? (
         <div className="state-card" role="status">
-          Loading Web IQ trusted sites and candidate discoveries…
+          Loading Web IQ allowed_domains trusted sites and candidate discoveries…
         </div>
       ) : (
         <>
           <section aria-labelledby="active-sites-heading" className="page-stack" style={{ gap: "0.95rem" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem" }}>
               <h3 id="active-sites-heading" className="drawer-title">
-                Active Trusted Sites (Web IQ)
+                Active Trusted Sites (allowed_domains)
               </h3>
-              <span className="badge badge-teal">{trustedCount} configured</span>
+              <span className="badge badge-teal">{trustedCount} in allowed_domains</span>
             </div>
 
             {trustedCount === 0 ? (
               <div className="state-card">
-                No active trusted sites yet. Add a public site above or include a suggested source below.
+                No active trusted sites yet. Add a public site above or include a suggested source
+                in allowed_domains below.
               </div>
             ) : (
               <div className="sites-grid">
@@ -345,7 +352,8 @@ export function TrustedSitesPage({
 
             {suggestedCount === 0 ? (
               <div className="state-card">
-                All discovered sites have been reviewed. Run the Trusted Source Scout workflow to evaluate new outbound links.
+                All discovered sites have been reviewed. Run News Scout or Trusted Source Scout to
+                evaluate new companion search and outbound-link candidates.
               </div>
             ) : (
               <div className="sites-grid">

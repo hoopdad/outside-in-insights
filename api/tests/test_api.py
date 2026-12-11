@@ -13,19 +13,38 @@ from typing import Any
 import httpx
 import pytest
 from app import APP_VERSION, SERVICE_NAME
-from app.deps import AppContainer
+from app.deps import AppContainer, create_container
 from app.hosted_client import HostedAgentClient, HostedAgentError
 from app.main import create_app
 from fastapi.testclient import TestClient
 from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.foundry_iq import FoundryIQClient
 from outside_in_agents.helpers.models import (
     AddendumRule,
+    ClaimCitation,
     CrawlItem,
+    Development,
+    EvaluationCheck,
+    EvaluationResult,
+    EvidenceRecord,
+    EvidenceSummaryRef,
+    FacetSweepRecord,
+    PodcastEpisode,
+    PodcastStorySegment,
+    PodcastTrendsSegment,
+    ResearchArticle,
     SiteRecord,
+    SourceRef,
+    TopStoryRef,
+    TopStoryStock,
     UserNotification,
     WorkflowRun,
 )
-from outside_in_agents.helpers.storage import LocalFileStorageRepository
+from outside_in_agents.helpers.storage import (
+    LocalFileStorageRepository,
+    facet_key_for,
+)
+from outside_in_agents.helpers.web_search_client import WebSearchClient
 
 _AGENTS_TESTS = Path(__file__).resolve().parents[2] / "agents" / "tests"
 if str(_AGENTS_TESTS) not in sys.path:
@@ -37,6 +56,77 @@ from test_doubles import (
     make_test_tts_client,
     seed_test_corpus,
 )
+
+
+class _FakeResponsesAPI:
+    """Minimal fake Responses API client for WebSearchClient DI in API tests."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.closed = False
+
+    async def create(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(kwargs)
+        evidence_json = json.dumps(
+            {
+                "evidence": [
+                    {
+                        "claim": "State insurance regulators updated AI underwriting governance guidance.",
+                        "quote": "Carriers must maintain documented governance controls for predictive models.",
+                        "url": "https://content.naic.org/newsroom/ai-bulletin-2026",
+                        "title": "NAIC AI Governance Model Bulletin Update",
+                        "reported_published_at": "2026-12-10",
+                        "development_hint": "NAIC AI underwriting governance",
+                    }
+                ]
+            }
+        )
+        return {
+            "output": [
+                {
+                    "type": "web_search_call",
+                    "action": {
+                        "queries": ["insurance AI governance bulletin"],
+                        "sources": [
+                            {
+                                "url": "https://content.naic.org/newsroom/ai-bulletin-2026"
+                            }
+                        ],
+                    },
+                },
+                {
+                    "type": "message",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": f"- NAIC updated guidance.\n```json\n{evidence_json}\n```",
+                            "annotations": [
+                                {
+                                    "type": "url_citation",
+                                    "url": "https://content.naic.org/newsroom/ai-bulletin-2026",
+                                    "title": "NAIC AI Governance Model Bulletin Update",
+                                }
+                            ],
+                        }
+                    ],
+                },
+            ],
+            "tool_usage": {"web_search": {"num_requests": 2}},
+            "usage": {"input_tokens": 200, "output_tokens": 120},
+        }
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class _FakeOpenAIClient:
+    def __init__(self) -> None:
+        self.responses = _FakeResponsesAPI()
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+        await self.responses.close()
 
 
 @pytest.fixture()
@@ -57,9 +147,11 @@ def client(tmp_path: Path) -> TestClient:
     llm, _chat = make_test_llm(settings)
     decision = make_decision_client(settings, always_pass=True)
     tts = make_test_tts_client(settings)
-    container = AppContainer(
+    web_search_client = WebSearchClient(settings, responses_client=_FakeOpenAIClient())
+    container = create_container(
         settings=settings,
         storage=storage,
+        web_search_client=web_search_client,
         llm=llm,
         decision_client=decision,
         tts_client=tts,
@@ -97,12 +189,44 @@ def test_health_version_and_status(client: TestClient) -> None:
     assert "gpt_deployment" in body["models"]
     assert "decision_deployment" in body["models"]
     assert "foundry_iq_health" in body
+    assert "web_iq_knowledge_source" not in body["integrations"]
+    ws = body["integrations"]["web_search"]
+    assert ws["enabled"] is True
+    assert ws["provider"] == "Foundry Responses API (Web IQ)"
+    assert ws["model"] == "gpt-6.2-sol"
+    assert ws["reasoning_effort"] == "medium"
+    assert ws["max_allowed_domains"] == 100
+    assert ws["active_allowed_domains_count"] >= 1
+    assert ws["facet_sweep_cooldown_hours"] == 24
+    assert ws["last_sweep_web_search_requests"] == 0
+    assert ws["total_web_search_requests_7d"] == 0
+
+    fiq = body["integrations"]["foundry_iq"]
+    assert fiq["healthy"] is True
+    assert fiq["research_kb"] == "outside-in-research-kb"
+    assert fiq["blob_ks"] == "outside-in-blob-ks"
+    assert fiq["scope"] == "offline_research_author"
+
     assert body["schedules"]["news_scout"]["cron"] == "* * * * *"
+    assert "24h facet cooldown" in body["schedules"]["news_scout"]["label"]
     assert body["schedules"]["trusted_site_scout"]["cron"] == "* * * * *"
+    assert "companion/outbound" in body["schedules"]["trusted_site_scout"]["label"]
     assert body["schedules"]["research_author"]["cron"] == "* * * * *"
+    assert "offline clustering" in body["schedules"]["research_author"]["label"]
     assert body["schedules"]["podcast_producer"]["cron"] == "0 8 * * 0"
+    assert "Trends to Watch" in body["schedules"]["podcast_producer"]["label"]
     assert "system_health" in body
     assert isinstance(body["system_health"]["eval_trends"], list)
+    for metric_key in (
+        "evidence_count",
+        "developments_pending",
+        "developments_drafted",
+        "developments_quarantined",
+        "unclustered_sweeps",
+        "last_sweep_web_search_requests",
+        "total_web_search_requests_7d",
+    ):
+        assert metric_key in body["system_health"]
     assert body["unacknowledged_notifications"] == 0
     assert body["counts"]["articles"] >= 1
     assert body["counts"]["trusted_sites"] >= 1
@@ -282,6 +406,11 @@ def test_sites_list_add_and_decisions(client: TestClient) -> None:
     assert "excluded" in data
     assert "unreachable_alerts" in data
     assert "web_iq_sync_status" in data
+    assert data["web_iq_sync_status"]["mode"] == "allowed_domains"
+    assert data["web_iq_sync_status"]["synced"] is True
+    assert data["web_iq_sync_status"]["active_domains_count"] == len(
+        data["web_iq_sync_status"]["active_domains"]
+    )
 
     # Add a valid public HTTPS site
     add_res = client.post(
@@ -298,9 +427,19 @@ def test_sites_list_add_and_decisions(client: TestClient) -> None:
     assert added["site"]["in_web_iq"] is True
     assert added["site"]["domain"] == "actuarial-review.example.org"
     assert added["web_iq_synced"] is True
+    assert added["web_iq_detail"]["mode"] == "allowed_domains"
+    assert (
+        added["web_iq_detail"]["message"]
+        == "Trusted sites updated for Foundry web_search allowed_domains."
+    )
+    assert "actuarial-review.example.org" in added["web_iq_detail"].get(
+        "active_domains", []
+    )
     assert "actuarial-review.example.org" in added["web_iq_detail"].get(
         "allowed_domains", []
     )
+    assert added["web_iq_sync_status"]["mode"] == "allowed_domains"
+    assert added["web_iq_sync_status"]["synced"] is True
 
     # Duplicate trusted domain returns 409 Conflict
     dup_res = client.post(
@@ -492,6 +631,17 @@ def test_workflows_run_and_history(client: TestClient) -> None:
         if body["details"].get("idle") or body["details"].get("nothing_to_do"):
             assert body["artifacts_created"] == 0
             idle_workflows.add(wf)
+        elif wf == "research_author" and body["details"].get("pass") == "clustering":
+            assert body["artifacts_created"] >= 1
+            assert body["details"].get("pass") == "clustering"
+            draft_res = client.post("/api/workflows/research_author/run", json={})
+            assert draft_res.status_code == 200
+            draft_body = draft_res.json()
+            assert draft_body["workflow"] == "research_author"
+            assert draft_body["status"] in {"succeeded", "needs_review"}
+            assert draft_body["details"].get("pass") == "drafting"
+            assert draft_body["evaluation"] is not None
+            evaluated_workflows.add(wf)
         else:
             assert body["evaluation"] is not None
             evaluated_workflows.add(wf)
@@ -721,9 +871,13 @@ def test_entra_listener_capture_and_podcasts_range_streaming(
     body = initial.json()
     assert body["episodes"] == []
     assert body["last_listener_name"] == "friend"
+    assert body["current_listener"] == "friend"
+    assert body["selection_mode"] == "weekly_rerank"
     assert body["retention_limit"] == 4
     assert body["next_voice"]["voice_name"] == "Andrew"
     assert body["next_voice"]["voice_region"] == "US"
+    assert body["top_story_stock"] == body["stock"]
+    assert body["top_story_stock"]["count"] == 2
 
     # Machine / empty principal headers must be ignored and keep "friend".
     client.get(
@@ -750,6 +904,7 @@ def test_entra_listener_capture_and_podcasts_range_streaming(
     )
     assert authed_res.status_code == 200
     assert authed_res.json()["last_listener_name"] == "Mike"
+    assert authed_res.json()["current_listener"] == "Mike"
 
     # Verify stored state/last_user.json contains ONLY display_name/first_name/updated_at (zero raw claims).
     container: AppContainer = client.app.state.container
@@ -768,7 +923,7 @@ def test_entra_listener_capture_and_podcasts_range_streaming(
     episode_id = run_body["details"]["episode_id"]
     assert episode_id
 
-    # 4. GET /api/podcasts lists the new episode, empty drained stock, and next UK voice (Sonia).
+    # 4. GET /api/podcasts lists the new episode, empty drained stock (never refilled on GET), and next UK voice (Sonia).
     after = client.get("/api/podcasts").json()
     assert len(after["episodes"]) == 1
     ep = after["episodes"][0]
@@ -780,8 +935,12 @@ def test_entra_listener_capture_and_podcasts_range_streaming(
     assert "### Closing" in ep["script_markdown"]
     assert after["next_voice"]["voice_name"] == "Sonia"
     assert after["next_voice"]["voice_region"] == "UK"
+    assert after["selection_mode"] == "weekly_rerank"
+    assert after["current_listener"] == "Mike"
+    assert after["top_story_stock"] == after["stock"]
     assert after["stock"]["entries"] == []
     assert after["stock"]["count"] == 0
+    assert after["stock"]["inflow_total"] == 2
     assert after["stock"]["drained_total"] >= 2
 
     # 5. Full audio download (200 OK)
@@ -1362,3 +1521,986 @@ def test_hosted_workflow_skips_duplicate_and_idle_save_workflow_run(
         )
 
     assert storage.saved_run_ids == ["run-hosted-fresh-new"]
+
+
+# ---------------------------------------------------------------------------
+# Wave 2B: Web IQ Discovery Redesign API Contracts
+# ---------------------------------------------------------------------------
+
+
+def _make_passed_eval() -> EvaluationResult:
+    return EvaluationResult(
+        passed=True,
+        revisions=0,
+        model="microsoft-decision-1.1",
+        checks={
+            "format_match": EvaluationCheck(
+                passed=True, confidence=0.96, probabilities={"yes": 0.98, "no": 0.02}
+            ),
+            "goal_alignment": EvaluationCheck(
+                passed=True, confidence=0.95, probabilities={"yes": 0.97, "no": 0.03}
+            ),
+            "language_match": EvaluationCheck(
+                passed=True,
+                confidence=0.99,
+                probabilities={"yes": 0.995, "no": 0.005},
+            ),
+            "instruction_compliance": EvaluationCheck(
+                passed=True, confidence=0.94, probabilities={"yes": 0.97, "no": 0.03}
+            ),
+        },
+    )
+
+
+def test_articles_claim_level_provenance_and_legacy_readability(
+    client: TestClient,
+) -> None:
+    container: AppContainer = client.app.state.container
+    ev_ref = EvidenceSummaryRef(
+        id="ev-naic-claim-001",
+        claim="Twenty-four states have adopted the NAIC AI governance model bulletin.",
+        quote="Twenty-four state insurance departments have formally adopted the bulletin.",
+        quote_source_label="quoted by agent from source",
+        url="https://content.naic.org/newsroom/ai-bulletin-adoption-update",
+        title="NAIC AI Governance Adoption Tracker",
+        domain="content.naic.org",
+        reported_published_at="2026-12-10",
+        facet="Regulatory shifts & AI governance",
+    )
+    claim_cit = ClaimCitation(
+        sentence="Twenty-four states now enforce the NAIC AI governance bulletin across underwriting.",
+        evidence_ids=[ev_ref.id],
+        section="two_sentences",
+    )
+    dev_article = ResearchArticle(
+        id="art-dev-naic-followup-2026",
+        title="NAIC AI Governance Bulletin Reaches 24-State Adoption Milestone",
+        published_at="2026-12-11T10:00:00Z",
+        two_sentences=claim_cit.sentence,
+        two_paragraphs=(
+            "Twenty-four states now enforce the NAIC AI governance bulletin across underwriting.\n\n"
+            "Carriers must maintain documented third-party model audit trails."
+        ),
+        two_pages="## Regulatory Adoption\n\nDetailed state-by-state underwriting compliance analysis.",
+        breadth_of_impact_score=94,
+        novelty_score=85,
+        importance_score=90.4,
+        is_top_story_of_day=True,
+        is_new_highlight=True,
+        topics=["AI Governance", "Regulatory"],
+        source_site_ids=["site-naic"],
+        source_urls=[
+            SourceRef(
+                title=ev_ref.title,
+                url=ev_ref.url,
+                site_name="NAIC Newsroom",
+                published_at=ev_ref.reported_published_at,
+                excerpt=ev_ref.quote,
+            )
+        ],
+        related_articles=[],
+        evaluation=_make_passed_eval(),
+        development_id="dev-naic-2026-01",
+        claims=[claim_cit],
+        evidence_refs=[ev_ref],
+        story_parent_id="dev-naic-2026-00",
+        story_parent_title="NAIC AI Governance Model Bulletin Reshapes Underwriting Model Audits",
+        story_parent_article_id="art-naic-ai-governance-2026",
+    )
+    asyncio.run(container.storage.save_article(dev_article))
+
+    # 1. Detail view preserves all new claim-level & story-parent fields
+    detail_res = client.get("/api/articles/art-dev-naic-followup-2026")
+    assert detail_res.status_code == 200
+    body = detail_res.json()
+    assert body["development_id"] == "dev-naic-2026-01"
+    assert body["story_parent_id"] == "dev-naic-2026-00"
+    assert (
+        body["story_parent_title"]
+        == "NAIC AI Governance Model Bulletin Reshapes Underwriting Model Audits"
+    )
+    assert body["story_parent_article_id"] == "art-naic-ai-governance-2026"
+    assert len(body["claims"]) == 1
+    assert body["claims"][0]["evidence_ids"] == ["ev-naic-claim-001"]
+    assert body["claims"][0]["section"] == "two_sentences"
+    assert len(body["evidence_refs"]) == 1
+    assert (
+        body["evidence_refs"][0]["quote_source_label"] == "quoted by agent from source"
+    )
+
+    # 2. Legacy CrawlItem-based article remains 100% readable with clean defaults
+    legacy_res = client.get("/api/articles/art-naic-ai-governance-2026")
+    assert legacy_res.status_code == 200
+    legacy = legacy_res.json()
+    assert legacy["development_id"] is None
+    assert legacy["claims"] == []
+    assert legacy["evidence_refs"] == []
+    assert legacy["story_parent_id"] is None
+    assert legacy["story_parent_article_id"] is None
+
+    # 3. Feed list includes both new development-backed and legacy articles cleanly
+    feed_res = client.get("/api/articles", params={"page": 1, "page_size": 10})
+    assert feed_res.status_code == 200
+    ids = {item["id"] for item in feed_res.json()["items"]}
+    assert "art-dev-naic-followup-2026" in ids
+    assert "art-naic-ai-governance-2026" in ids
+
+
+def test_developments_list_filter_detail_and_requeue(client: TestClient) -> None:
+    container: AppContainer = client.app.state.container
+    now_dt = datetime.now(UTC)
+
+    dev_drafted = Development(
+        id="dev-drafted-01",
+        facets=["Regulatory shifts"],
+        title="State AI Model Audits Expand",
+        evidence_ids=["ev-1"],
+        status="drafted",
+        article_id="art-naic-ai-governance-2026",
+        first_seen_at=now_dt - timedelta(hours=6),
+        last_updated_at=now_dt - timedelta(hours=5),
+        importance_score=89.0,
+        breadth_score=91.0,
+        novelty_score=86.0,
+    )
+    dev_pending = Development(
+        id="dev-pending-01",
+        facets=["Catastrophe loss trends"],
+        title="Mid-Year Reinsurance Attachment Points Tighten",
+        evidence_ids=["ev-2"],
+        status="pending_draft",
+        first_seen_at=now_dt - timedelta(hours=3),
+        last_updated_at=now_dt - timedelta(hours=2),
+    )
+    dev_quarantined = Development(
+        id="dev-quarantined-01",
+        facets=["Actuarial AI discoveries"],
+        title="Parametric Wildfire Trigger Formula Standardized",
+        evidence_ids=["ev-3"],
+        status="quarantined",
+        first_seen_at=now_dt - timedelta(hours=4),
+        last_updated_at=now_dt - timedelta(hours=1),
+        attempt_count=3,
+        last_error="Citation validation failed 3 times",
+        next_retry_after=now_dt + timedelta(hours=1),
+        quarantined_at=now_dt - timedelta(minutes=20),
+        quarantine_reason="Exceeded max research failures",
+    )
+    for dev in (dev_drafted, dev_pending, dev_quarantined):
+        asyncio.run(container.storage.save_development(dev))
+
+    matching_notif = UserNotification(
+        id="notif-dev-quar-01",
+        kind="development_quarantined",
+        severity="action_required",
+        agent_name="research_author",
+        title="Development quarantined after repeated drafting failures",
+        message="Development dev-quarantined-01 was quarantined.",
+        development_id="dev-quarantined-01",
+        details={"development_id": "dev-quarantined-01"},
+    )
+    unrelated_notif = UserNotification(
+        id="notif-dev-quar-other",
+        kind="development_quarantined",
+        severity="action_required",
+        agent_name="research_author",
+        title="Other quarantined development",
+        message="Development dev-other was quarantined.",
+        development_id="dev-other",
+        details={"development_id": "dev-other"},
+    )
+    asyncio.run(container.storage.save_notification(matching_notif))
+    asyncio.run(container.storage.save_notification(unrelated_notif))
+
+    # 1. GET /api/developments returns all developments
+    all_res = client.get("/api/developments")
+    assert all_res.status_code == 200
+    all_body = all_res.json()
+    assert all_body["total"] == 3
+    assert {item["id"] for item in all_body["items"]} == {
+        "dev-drafted-01",
+        "dev-pending-01",
+        "dev-quarantined-01",
+    }
+
+    # 2. Optional ?status= filter + invalid status 422
+    quar_res = client.get("/api/developments", params={"status": "quarantined"})
+    assert quar_res.status_code == 200
+    assert quar_res.json()["total"] == 1
+    assert quar_res.json()["items"][0]["id"] == "dev-quarantined-01"
+
+    assert (
+        client.get("/api/developments", params={"status": "invalid_status"}).status_code
+        == 422
+    )
+
+    # 3. GET /api/developments/{id} and 404
+    detail_res = client.get("/api/developments/dev-drafted-01")
+    assert detail_res.status_code == 200
+    assert detail_res.json()["article_id"] == "art-naic-ai-governance-2026"
+    assert client.get("/api/developments/dev-missing").status_code == 404
+
+    # 4. POST /api/developments/{id}/requeue resets development and auto-acknowledges matching notification
+    requeue_res = client.post("/api/developments/dev-quarantined-01/requeue")
+    assert requeue_res.status_code == 200
+    req_body = requeue_res.json()
+    assert req_body["message"] == "Development requeued for drafting."
+    assert req_body["development"]["id"] == "dev-quarantined-01"
+    assert req_body["development"]["status"] == "pending_draft"
+    assert req_body["development"]["attempt_count"] == 0
+    assert req_body["development"]["quarantined_at"] is None
+    assert req_body["development"]["quarantine_reason"] is None
+    assert req_body["development"]["last_error"] is None
+    assert req_body["development"]["next_retry_after"] is None
+
+    # Matching notification is acknowledged; unrelated notification stays unacknowledged
+    unack = client.get("/api/notifications").json()["notifications"]
+    assert [n["id"] for n in unack] == ["notif-dev-quar-other"]
+
+    # 5. Missing development returns 404
+    assert (
+        client.post("/api/developments/dev-does-not-exist/requeue").status_code == 404
+    )
+
+
+def test_sites_include_exclude_updates_allowed_domains_without_external_web_ks_call(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "no-web-ks"
+    settings = Settings(
+        storage_mode="local",
+        local_data_dir=str(data_dir),
+        workflow_backend="local",
+        auth_mode="local-cli",
+        foundry_openai_endpoint="https://example-foundry.openai.azure.com",
+        foundry_services_endpoint="https://example-foundry.services.ai.azure.com",
+        search_endpoint="https://example-search.search.windows.net",
+        allow_direct_internet=False,
+    )
+    storage = LocalFileStorageRepository(data_dir, settings=settings)
+    asyncio.run(storage.ensure_seeded())
+
+    class _NoWebKSSyncFoundryIQ(FoundryIQClient):
+        async def sync_web_iq_domains(
+            self,
+            allowed_domains: list[str],
+            blocked_domains: list[str] | None = None,
+        ) -> dict[str, Any]:
+            raise AssertionError(
+                "Retired Azure AI Search Web KS sync must never be called!"
+            )
+
+        async def health_check(self) -> dict[str, Any]:
+            return {
+                "status": "healthy",
+                "mode": "azure_foundry_iq",
+                "configured": True,
+                "research_kb": settings.foundry_iq_research_kb,
+                "blob_ks": settings.foundry_iq_blob_ks,
+            }
+
+    suggested_site = SiteRecord(
+        id="site-suggested-actuary",
+        name="Actuarial Research Quarterly",
+        domain="www.actuarial-quarterly.example.org",
+        url="https://www.actuarial-quarterly.example.org/",
+        status="suggested",
+        in_web_iq=False,
+        goal_relevance_score=88,
+        ai_slop_risk="low",
+        plagiarism_risk="low",
+    )
+    trusted_not_in_web_iq = SiteRecord(
+        id="site-trusted-local-only",
+        name="Archived Reference Only",
+        domain="archived-ref.example.org",
+        url="https://archived-ref.example.org/",
+        status="trusted",
+        in_web_iq=False,
+    )
+    asyncio.run(storage.save_site(suggested_site))
+    asyncio.run(storage.save_site(trusted_not_in_web_iq))
+
+    container = create_container(
+        settings=settings,
+        storage=storage,
+        foundry_iq=_NoWebKSSyncFoundryIQ(settings, storage),
+        web_search_client=WebSearchClient(
+            settings, responses_client=_FakeOpenAIClient()
+        ),
+    )
+    app = create_app(settings=settings, container=container)
+    with TestClient(app) as api_client:
+        # Include suggested site -> updates allowed_domains with normalized domain, zero Web KS calls
+        inc_res = api_client.post(
+            "/api/sites/site-suggested-actuary/include",
+            json={"reason": "High-authority actuarial papers"},
+        )
+        assert inc_res.status_code == 200
+        inc_body = inc_res.json()
+        assert inc_body["web_iq_synced"] is True
+        assert inc_body["web_iq_sync_status"]["mode"] == "allowed_domains"
+        assert inc_body["web_iq_sync_status"]["synced"] is True
+        assert (
+            inc_body["web_iq_sync_status"]["message"]
+            == "Trusted sites updated for Foundry web_search allowed_domains."
+        )
+        assert (
+            "actuarial-quarterly.example.org"
+            in inc_body["web_iq_sync_status"]["active_domains"]
+        )
+        # Trusted site with in_web_iq=False must NOT appear in active_domains
+        assert (
+            "archived-ref.example.org"
+            not in inc_body["web_iq_sync_status"]["active_domains"]
+        )
+        assert (
+            "allowed_domains" in inc_body["site"]["notes"]
+            and "web_search" in inc_body["site"]["notes"]
+        )
+
+        # Exclude site -> removes from active_domains and increments excluded_domains_count
+        exc_res = api_client.post(
+            "/api/sites/site-suggested-actuary/exclude",
+            json={"reason": "Paused subscription"},
+        )
+        assert exc_res.status_code == 200
+        exc_body = exc_res.json()
+        assert exc_body["web_iq_synced"] is True
+        assert exc_body["web_iq_sync_status"]["mode"] == "allowed_domains"
+        assert (
+            "actuarial-quarterly.example.org"
+            not in exc_body["web_iq_sync_status"]["active_domains"]
+        )
+        assert exc_body["web_iq_sync_status"]["excluded_domains_count"] == 1
+        assert (
+            "actuarial-quarterly.example.org"
+            in exc_body["web_iq_sync_status"]["blocked_domains"]
+        )
+
+
+def test_podcasts_weekly_rerank_top7_and_trends_to_watch_citations(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "podcast-rerank"
+    settings = Settings(
+        storage_mode="local",
+        local_data_dir=str(data_dir),
+        workflow_backend="local",
+        auth_mode="local-cli",
+        foundry_openai_endpoint="https://example-foundry.openai.azure.com",
+        foundry_services_endpoint="https://example-foundry.services.ai.azure.com",
+        allow_direct_internet=False,
+    )
+    storage = LocalFileStorageRepository(data_dir, settings=settings)
+    asyncio.run(storage.ensure_seeded())
+
+    now_dt = datetime.now(UTC)
+    passed_eval = _make_passed_eval()
+
+    # Seed 9 drafted developments from the last 7 days + 1 stale development from 14 days ago.
+    scores = [62, 95, 78, 88, 71, 91, 84, 67, 80]
+    for idx, score in enumerate(scores):
+        art_id = f"art-week-{idx}"
+        dev_id = f"dev-week-{idx}"
+        pub_dt = now_dt - timedelta(days=idx % 6, hours=1)
+        pub_iso = pub_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        asyncio.run(
+            storage.save_article(
+                ResearchArticle(
+                    id=art_id,
+                    title=f"Weekly Insurance Development #{idx}",
+                    published_at=pub_iso,
+                    two_sentences=f"Summary for development {idx}.",
+                    two_paragraphs=f"Paragraphs for development {idx}.",
+                    two_pages=f"Pages for development {idx}.",
+                    breadth_of_impact_score=score,
+                    novelty_score=score,
+                    importance_score=float(score),
+                    topics=["Insurance"],
+                    evaluation=passed_eval,
+                    development_id=dev_id,
+                )
+            )
+        )
+        asyncio.run(
+            storage.save_development(
+                Development(
+                    id=dev_id,
+                    facets=["Insurance"],
+                    title=f"Weekly Insurance Development #{idx}",
+                    evidence_ids=[f"ev-week-{idx}"],
+                    status="drafted",
+                    article_id=art_id,
+                    first_seen_at=pub_dt,
+                    last_updated_at=pub_dt,
+                    importance_score=float(score),
+                    breadth_score=float(score),
+                    novelty_score=float(score),
+                )
+            )
+        )
+
+    old_dt = now_dt - timedelta(days=14)
+    old_iso = old_dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    asyncio.run(
+        storage.save_article(
+            ResearchArticle(
+                id="art-too-old",
+                title="Stale High-Score Development Outside 7-Day Window",
+                published_at=old_iso,
+                two_sentences="Old summary.",
+                two_paragraphs="Old paragraphs.",
+                two_pages="Old pages.",
+                breadth_of_impact_score=99,
+                novelty_score=99,
+                importance_score=99.0,
+                topics=["Insurance"],
+                evaluation=passed_eval,
+                development_id="dev-too-old",
+            )
+        )
+    )
+    asyncio.run(
+        storage.save_development(
+            Development(
+                id="dev-too-old",
+                facets=["Insurance"],
+                title="Stale High-Score Development Outside 7-Day Window",
+                evidence_ids=["ev-old"],
+                status="drafted",
+                article_id="art-too-old",
+                first_seen_at=old_dt,
+                last_updated_at=old_dt,
+                importance_score=99.0,
+                breadth_score=99.0,
+                novelty_score=99.0,
+            )
+        )
+    )
+
+    trend_ev = EvidenceSummaryRef(
+        id="ev-week-1",
+        claim="Parametric reinsurance structures grew 28% year over year.",
+        quote="Parametric risk transfer volume expanded by 28 percent across catastrophe treaties.",
+        url="https://www.swissre.com/institute/research/parametric-2026.html",
+        title="Swiss Re Parametric Outlook",
+        domain="www.swissre.com",
+        reported_published_at="2026-12-10",
+        facet="Catastrophe loss trends",
+    )
+    trend_claim = ClaimCitation(
+        sentence="Parametric risk transfer is emerging as a core reinsurance capacity layer.",
+        evidence_ids=[trend_ev.id],
+        section="trends_to_watch",
+    )
+    episode = PodcastEpisode(
+        id="ep-weekly-rerank-01",
+        title="Outside-in Insights Weekly — Top 7 Developments",
+        week_label="Dec 5 – Dec 11, 2026",
+        listener_name="friend",
+        voice_name="Andrew",
+        voice_id="en-US-Andrew:DragonHDV3Neural",
+        voice_region="US",
+        voice_locale="en-US",
+        voice_family="DragonHDV3Neural",
+        greeting_text="Hi friend, this is Andrew.",
+        closing_text="See you next week!",
+        script_markdown="### Opening\n\n### Trends to Watch\n\n### Closing",
+        summary="Top 7 weekly developments and citation-validated trends.",
+        story_count=1,
+        stories=[
+            PodcastStorySegment(
+                article_id="art-week-1",
+                title="Weekly Insurance Development #1",
+                published_at=now_dt.isoformat().replace("+00:00", "Z"),
+                importance_score=95.0,
+                script_text="Leading development script.",
+                development_id="dev-week-1",
+            )
+        ],
+        audio_blob_path="podcasts/audio/ep-weekly-rerank-01.mp3",
+        audio_url="/api/podcasts/ep-weekly-rerank-01/audio",
+        audio_size_bytes=512,
+        duration_seconds=30.0,
+        trends_to_watch=PodcastTrendsSegment(
+            title="Trends to Watch",
+            spoken_script=trend_claim.sentence,
+            transition_in="Before we wrap up, here are the Trends to Watch.",
+            claims=[trend_claim],
+            evidence_refs=[trend_ev],
+            development_ids=["dev-week-1", "dev-week-5"],
+        ),
+        selection_mode="weekly_rerank",
+    )
+    asyncio.run(storage.save_podcast_episode_with_retention(episode, b"\xff\xfb" * 256))
+
+    container = create_container(
+        settings=settings,
+        storage=storage,
+        web_search_client=WebSearchClient(
+            settings, responses_client=_FakeOpenAIClient()
+        ),
+    )
+    app = create_app(settings=settings, container=container)
+    with TestClient(app) as api_client:
+        res = api_client.get("/api/podcasts")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["selection_mode"] == "weekly_rerank"
+        assert body["current_listener"] == "friend"
+        assert body["top_story_stock"]["count"] == 7
+        entries = body["top_story_stock"]["entries"]
+        assert len(entries) == 7
+        # Must exclude stale 14-day-old development and the 2 lowest-ranked recent developments (62, 67)
+        returned_scores = [e["importance_score"] for e in entries]
+        assert returned_scores == [95.0, 91.0, 88.0, 84.0, 80.0, 78.0, 71.0]
+        assert all(e["article_id"] != "art-too-old" for e in entries)
+
+        assert len(body["episodes"]) == 1
+        ep = body["episodes"][0]
+        assert ep["selection_mode"] == "weekly_rerank"
+        trends = ep["trends_to_watch"]
+        assert trends is not None
+        assert trends["title"] == "Trends to Watch"
+        assert len(trends["claims"]) == 1
+        assert trends["claims"][0]["evidence_ids"] == ["ev-week-1"]
+        assert trends["claims"][0]["section"] == "trends_to_watch"
+        assert len(trends["evidence_refs"]) == 1
+        assert trends["evidence_refs"][0]["domain"] == "www.swissre.com"
+
+
+def test_podcasts_get_is_strictly_read_only_and_never_refills_drained_stock(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container: AppContainer = client.app.state.container
+    storage = container.storage
+
+    write_calls: list[str] = []
+    orig_update = storage.update_top_story_stock
+    orig_save = storage.save_top_story_stock
+
+    async def _spy_update(mutator: Any) -> TopStoryStock:
+        write_calls.append("update_top_story_stock")
+        return await orig_update(mutator)
+
+    async def _spy_save(stock: TopStoryStock) -> TopStoryStock:
+        write_calls.append("save_top_story_stock")
+        return await orig_save(stock)
+
+    monkeypatch.setattr(storage, "update_top_story_stock", _spy_update)
+    monkeypatch.setattr(storage, "save_top_story_stock", _spy_save)
+
+    # 1. Before any episode runs, repeated GET /api/podcasts returns an in-memory weekly preview
+    # without creating or mutating podcast/top_story_stock.json.
+    for _ in range(2):
+        preview_res = client.get("/api/podcasts")
+        assert preview_res.status_code == 200
+        preview_body = preview_res.json()
+        assert preview_body["top_story_stock"]["count"] == 2
+        assert preview_body["top_story_stock"]["inflow_total"] == 0
+        assert preview_body["top_story_stock"]["drained_total"] == 0
+
+    assert write_calls == []
+    assert asyncio.run(storage.read_artifact("podcast/top_story_stock.json")) is None
+
+    # 2. Run podcast_producer, which syncs and drains the weekly stock into a published episode.
+    run_res = client.post("/api/workflows/podcast_producer/run", json={})
+    assert run_res.status_code == 200
+    assert run_res.json()["status"] == "succeeded"
+    assert len(write_calls) >= 1
+
+    raw_after_run = asyncio.run(storage.read_artifact("podcast/top_story_stock.json"))
+    assert raw_after_run is not None
+    assert raw_after_run["entries"] == []
+    assert raw_after_run["inflow_total"] == 2
+    assert raw_after_run["drained_total"] == 2
+
+    # 3. Repeated GET /api/podcasts after production must NEVER write to storage, increment
+    # inflow_total, or refill drained stories.
+    write_calls.clear()
+    for _ in range(3):
+        after_res = client.get("/api/podcasts")
+        assert after_res.status_code == 200
+        after_body = after_res.json()
+        assert after_body["stock"]["entries"] == []
+        assert after_body["stock"]["count"] == 0
+        assert after_body["stock"]["inflow_total"] == 2
+        assert after_body["stock"]["drained_total"] == 2
+        assert after_body["top_story_stock"] == after_body["stock"]
+
+    assert write_calls == []
+    assert (
+        asyncio.run(storage.read_artifact("podcast/top_story_stock.json"))
+        == raw_after_run
+    )
+
+    # 4. When persisted stock holds in-progress entries (e.g., active podcast_producer drain),
+    # GET /api/podcasts returns those exact entries without mutating storage.
+    in_progress = TopStoryStock(
+        max_size=7,
+        entries=[
+            TopStoryRef(
+                article_id="art-catastrophe-reinsurance-2026",
+                title="In-Progress Drain Entry",
+                published_at="2026-12-10T09:00:00Z",
+                importance_score=88.0,
+            )
+        ],
+        inflow_total=2,
+        drained_total=1,
+    )
+    asyncio.run(orig_save(in_progress))
+    raw_in_progress = asyncio.run(storage.read_artifact("podcast/top_story_stock.json"))
+
+    write_calls.clear()
+    mid_res = client.get("/api/podcasts")
+    assert mid_res.status_code == 200
+    mid_body = mid_res.json()
+    assert mid_body["stock"]["count"] == 1
+    assert [e["article_id"] for e in mid_body["stock"]["entries"]] == [
+        "art-catastrophe-reinsurance-2026"
+    ]
+    assert mid_body["stock"]["inflow_total"] == 2
+    assert mid_body["stock"]["drained_total"] == 1
+    assert write_calls == []
+    assert (
+        asyncio.run(storage.read_artifact("podcast/top_story_stock.json"))
+        == raw_in_progress
+    )
+
+
+def test_status_web_search_offline_foundry_iq_and_evidence_development_metrics(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "status-metrics"
+    settings = Settings(
+        storage_mode="local",
+        local_data_dir=str(data_dir),
+        workflow_backend="local",
+        auth_mode="local-cli",
+        foundry_openai_endpoint="https://example-foundry.openai.azure.com",
+        foundry_services_endpoint="https://example-foundry.services.ai.azure.com",
+        search_endpoint="https://example-search.search.windows.net",
+        allow_direct_internet=False,
+    )
+    storage = LocalFileStorageRepository(data_dir, settings=settings)
+    asyncio.run(storage.ensure_seeded())
+
+    now_dt = datetime.now(UTC)
+    ev = EvidenceRecord(
+        id="ev-status-01",
+        facet="Catastrophe loss trends",
+        claim="Insured convective storm losses reached $58B.",
+        quote="Convective storms produced $58 billion in insured losses.",
+        url="https://www.swissre.com/institute/research/sigma-2026.html",
+        title="Sigma 2026",
+        domain="www.swissre.com",
+        site_id="site-swissre",
+        reported_published_at="2026-12-10",
+        first_seen_at=now_dt - timedelta(hours=2),
+        sweep_run_id="sweep-status-02",
+    )
+    asyncio.run(storage.upsert_evidence_records([ev]))
+    asyncio.run(
+        storage.save_sweep_run(
+            FacetSweepRecord(
+                id="sweep-status-01",
+                facet="Regulatory shifts",
+                facet_key=facet_key_for("Regulatory shifts"),
+                started_at=now_dt - timedelta(hours=12),
+                completed_at=now_dt - timedelta(hours=11),
+                window_start=now_dt - timedelta(hours=36),
+                allowed_domains=["iii.org", "content.naic.org"],
+                web_search_requests=3,
+                companion_web_search_requests=0,
+                clustered=True,
+                clustered_at=now_dt - timedelta(hours=10),
+            )
+        )
+    )
+    asyncio.run(
+        storage.save_sweep_run(
+            FacetSweepRecord(
+                id="sweep-status-02",
+                facet="Catastrophe loss trends",
+                facet_key=facet_key_for("Catastrophe loss trends"),
+                started_at=now_dt - timedelta(hours=2),
+                completed_at=now_dt - timedelta(hours=1),
+                window_start=now_dt - timedelta(hours=26),
+                allowed_domains=["iii.org", "swissre.com"],
+                web_search_requests=4,
+                companion_web_search_requests=1,
+                evidence_ids=[ev.id],
+                clustered=False,
+            )
+        )
+    )
+    for dev_id, st in (
+        ("dev-st-pending", "pending_draft"),
+        ("dev-st-drafted", "drafted"),
+        ("dev-st-quar", "quarantined"),
+    ):
+        asyncio.run(
+            storage.save_development(
+                Development(
+                    id=dev_id,
+                    facets=["Catastrophe loss trends"],
+                    title=f"Dev {st}",
+                    evidence_ids=[ev.id],
+                    status=st,
+                    first_seen_at=now_dt - timedelta(hours=2),
+                    last_updated_at=now_dt - timedelta(hours=1),
+                )
+            )
+        )
+
+    class _HealthyOfflineFoundryIQ(FoundryIQClient):
+        async def health_check(self) -> dict[str, Any]:
+            return {
+                "status": "healthy",
+                "mode": "azure_foundry_iq",
+                "configured": True,
+                "http_status": 200,
+                "research_kb": settings.foundry_iq_research_kb,
+                "blob_ks": settings.foundry_iq_blob_ks,
+            }
+
+    container = create_container(
+        settings=settings,
+        storage=storage,
+        foundry_iq=_HealthyOfflineFoundryIQ(settings, storage),
+        web_search_client=WebSearchClient(
+            settings, responses_client=_FakeOpenAIClient()
+        ),
+    )
+    app = create_app(settings=settings, container=container)
+    with TestClient(app) as api_client:
+        res = api_client.get("/api/status")
+        assert res.status_code == 200
+        body = res.json()
+
+        ws = body["integrations"]["web_search"]
+        assert ws["enabled"] is True
+        assert ws["provider"] == "Foundry Responses API (Web IQ)"
+        assert ws["active_allowed_domains_count"] == 10
+        assert ws["last_sweep_web_search_requests"] == 5
+        assert ws["total_web_search_requests_7d"] == 8
+
+        fiq = body["integrations"]["foundry_iq"]
+        assert fiq["status"] == "healthy"
+        assert fiq["healthy"] is True
+        assert fiq["research_kb"] == "outside-in-research-kb"
+        assert fiq["blob_ks"] == "outside-in-blob-ks"
+        assert "web_ks" not in fiq
+        assert "web_iq_knowledge_source" not in body["integrations"]
+
+        sh = body["system_health"]
+        assert sh["evidence_count"] == 1
+        assert sh["developments_pending"] == 1
+        assert sh["developments_drafted"] == 1
+        assert sh["developments_quarantined"] == 1
+        assert sh["unclustered_sweeps"] == 1
+        assert sh["last_sweep_web_search_requests"] == 5
+        assert sh["total_web_search_requests_7d"] == 8
+        assert body["counts"]["developments"] == 3
+        assert body["counts"]["evidence"] == 1
+
+
+def test_workflow_run_news_scout_accepts_facets_and_force_and_isolates_research_author(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data_dir = tmp_path / "wf-facets"
+    settings = Settings(
+        storage_mode="local",
+        local_data_dir=str(data_dir),
+        workflow_backend="local",
+        auth_mode="local-cli",
+        foundry_openai_endpoint="https://example-foundry.openai.azure.com",
+        foundry_services_endpoint="https://example-foundry.services.ai.azure.com",
+        allow_direct_internet=False,
+    )
+    storage = LocalFileStorageRepository(data_dir, settings=settings)
+    asyncio.run(storage.ensure_seeded())
+
+    class _ClosableWebSearchClient(WebSearchClient):
+        def __init__(self, cfg: Settings) -> None:
+            super().__init__(cfg, responses_client=_FakeOpenAIClient())
+            self.close_called = False
+
+        async def close(self) -> None:
+            self.close_called = True
+            await super().close()
+
+    ws_client = _ClosableWebSearchClient(settings)
+    captured_news: dict[str, Any] = {}
+    captured_research: dict[str, Any] = {}
+
+    async def _spy_news_scout(
+        cfg: Settings,
+        repo: LocalFileStorageRepository,
+        *,
+        site_ids: list[str] | None = None,
+        facets: list[str] | None = None,
+        max_items: int = 1,
+        force: bool = False,
+        foundry_iq: Any = None,
+        llm: Any = None,
+        decision_client: Any = None,
+        web_search_client: Any = None,
+        crawler: Any = None,
+        now: Any = None,
+    ) -> WorkflowRun:
+        captured_news.update(
+            {
+                "site_ids": site_ids,
+                "facets": facets,
+                "max_items": max_items,
+                "force": force,
+                "web_search_client": web_search_client,
+            }
+        )
+        return WorkflowRun(
+            id="run-news-spy-1",
+            workflow="news_scout",
+            status="succeeded",
+            started_at="2026-12-11T10:00:00Z",
+            completed_at="2026-12-11T10:00:05Z",
+            revisions=0,
+            summary="Swept requested facet.",
+            artifacts_created=1,
+            details={"facets": facets, "force": force},
+        )
+
+    async def _spy_research_author(
+        cfg: Settings,
+        repo: LocalFileStorageRepository,
+        *,
+        max_items: int = 1,
+        llm: Any = None,
+        decision_client: Any = None,
+        foundry_iq: Any = None,
+        now: Any = None,
+        **extra: Any,
+    ) -> WorkflowRun:
+        captured_research["extra_keys"] = sorted(extra.keys())
+        captured_research["max_items"] = max_items
+        return WorkflowRun(
+            id="run-research-spy-1",
+            workflow="research_author",
+            status="succeeded",
+            started_at="2026-12-11T10:01:00Z",
+            completed_at="2026-12-11T10:01:05Z",
+            revisions=0,
+            summary="Drafted 1 development offline.",
+            artifacts_created=1,
+            details={},
+        )
+
+    import app.deps as deps_mod
+
+    monkeypatch.setattr(deps_mod, "run_news_scout", _spy_news_scout)
+    monkeypatch.setattr(deps_mod, "run_research_author", _spy_research_author)
+
+    container = create_container(
+        settings=settings,
+        storage=storage,
+        web_search_client=ws_client,
+    )
+    app = create_app(settings=settings, container=container)
+    with TestClient(app) as api_client:
+        res = api_client.post(
+            "/api/workflows/news_scout/run",
+            json={
+                "facets": ["  Cyber underwriting  ", ""],
+                "force": True,
+                "max_items": 1,
+            },
+        )
+        assert res.status_code == 200
+        assert captured_news["facets"] == ["Cyber underwriting"]
+        assert captured_news["force"] is True
+        assert captured_news["max_items"] == 1
+        assert captured_news["web_search_client"] is ws_client
+
+        # Research Author is strictly offline and must NEVER receive web_search_client
+        ra_res = api_client.post(
+            "/api/workflows/research_author/run",
+            json={"max_items": 1},
+        )
+        assert ra_res.status_code == 200
+        assert "web_search_client" not in captured_research["extra_keys"]
+
+    # Shutdown cleanly closed web_search_client
+    assert ws_client.close_called is True
+
+
+def test_hosted_workflow_forwards_facets_and_force(tmp_path: Path) -> None:
+    data_dir = tmp_path / "hosted-facets"
+    settings = Settings(
+        storage_mode="local",
+        local_data_dir=str(data_dir),
+        workflow_backend="hosted",
+        auth_mode="local-cli",
+        foundry_openai_endpoint="https://example-foundry.openai.azure.com",
+        foundry_services_endpoint="https://example-foundry.services.ai.azure.com",
+        foundry_project_endpoint="https://example-foundry.services.ai.azure.com/api/projects/example-project",
+        allow_direct_internet=False,
+    )
+    storage = LocalFileStorageRepository(data_dir, settings=settings)
+    asyncio.run(storage.ensure_seeded())
+
+    captured_payloads: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured_payloads.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "id": "run-hosted-facet-1",
+                "workflow": "news_scout",
+                "status": "succeeded",
+                "started_at": "2026-12-11T10:00:00Z",
+                "completed_at": "2026-12-11T10:00:05Z",
+                "revisions": 0,
+                "summary": "Hosted facet sweep completed.",
+                "artifacts_created": 1,
+                "details": {"backend": "hosted"},
+            },
+        )
+
+    async def _fake_token(_scope: str) -> str:
+        return "synthetic-test-token"
+
+    hosted_client = HostedAgentClient(
+        settings,
+        transport=httpx.MockTransport(_handler),
+        token_provider=_fake_token,
+    )
+    container = create_container(
+        settings=settings,
+        storage=storage,
+        hosted_client=hosted_client,
+    )
+    app = create_app(settings=settings, container=container)
+    with TestClient(app) as hosted_api:
+        res = hosted_api.post(
+            "/api/workflows/news_scout/run",
+            json={
+                "facets": ["Catastrophe loss trends"],
+                "force": True,
+                "max_items": 1,
+            },
+        )
+        assert res.status_code == 200
+
+    assert captured_payloads == [
+        {
+            "workflow": "news_scout",
+            "facets": ["Catastrophe loss trends"],
+            "force": True,
+            "max_items": 1,
+        }
+    ]

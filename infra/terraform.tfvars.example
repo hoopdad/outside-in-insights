@@ -36,6 +36,13 @@ decision_deployment_name  = "Decision-1.1"
 decision_model_name       = "Microsoft-Decision-1.1"
 embedding_deployment_name = "text-embedding-3-large"
 
+# Web IQ Discovery via Foundry Responses API web_search (gpt-6.2-sol over Private Link)
+# Legacy Foundry IQ web KS/KB (outside-in-web-iq / outside-in-web-kb) are retired;
+# Foundry IQ Blob KS + Research KB remain active strictly for offline Research Author.
+web_search_reasoning_effort    = "medium" # Optional: "low", "medium", or "high"
+facet_sweep_cooldown_hours     = 24       # Optional: per-goal-facet sweep cooldown (hours)
+web_search_max_allowed_domains = 100      # Optional: filters.allowed_domains chunk cap (1..100)
+
 # Weekly Podcast Producer Hosted Agent & Foundry Speech TTS (Entra ID RBAC, Private Link)
 hosted_podcast_producer_name = "outside-in-podcast-producer"
 podcast_tts_output_format    = "audio-24khz-160kbitrate-mono-mp3"
@@ -51,17 +58,17 @@ app_memory = "1Gi"
 # Workflow execution mode
 agent_mode            = "real"
 workflow_backend      = "local" # Switch to "hosted" once Foundry Hosted Agents are deployed
-allow_direct_internet = false   # Keep false in deny-internet-outbound subnets (uses Web IQ over Private Link)
+allow_direct_internet = false   # Keep false in deny-internet-outbound subnets (uses Foundry web_search over Private Link)
 
 # Scheduled Azure Container Apps Jobs (UTC cron; deployed once api_image is set)
-# Continuous single-item flow jobs run every minute (max 1 item/run, idle/no-op
+# Continuous single-unit flow jobs run every minute (max 1 unit/run, idle/no-op
 # exits cleanly as success, guarded by a storage single-flight lease); Podcast
 # Producer remains weekly.
 enable_scheduled_jobs   = true
-news_scout_cron         = "* * * * *" # Every minute (continuous single-item flow; max 1 item/run, single-flight lease)
-research_author_cron    = "* * * * *" # Every minute (continuous single-item flow; max 1 item/run, single-flight lease)
-trusted_site_scout_cron = "* * * * *" # Every minute (continuous single-item flow; max 1 item/run, single-flight lease)
-podcast_producer_cron   = "0 8 * * 0" # Weekly Sundays at 08:00 UTC
+news_scout_cron         = "* * * * *" # Every minute (max 1 due goal facet/run, 24h facet cooldown, Foundry web_search + companion search)
+research_author_cron    = "* * * * *" # Every minute (strictly offline: clusters 1 sweep or drafts 1 development/run from Evidence Ledger + Research KB)
+trusted_site_scout_cron = "* * * * *" # Every minute (vets max 1 candidate domain/run from companion search + trusted outbound links, 24h cooldown)
+podcast_producer_cron   = "0 8 * * 0" # Weekly Sundays at 08:00 UTC (re-ranks week's developments to top 7 + Trends to Watch)
 
 # Microsoft Entra ID Authentication (REQUIRED — no unauthenticated web apps allowed)
 # Run `.\scripts\New-OutsideInEntraApp.ps1` before `terraform plan`/`apply` to register

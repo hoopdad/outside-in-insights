@@ -30,9 +30,144 @@ from outside_in_agents.helpers.models import (
 )
 from outside_in_agents.helpers.storage import LocalFileStorageRepository
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
+from outside_in_agents.helpers.web_search_client import WebSearchClient
 
 _PATH_RE = re.compile(r"read_storage_artifact\(path='([^']+)'\)")
 _DRAFT_PATH_RE = re.compile(r"write_storage_artifact\(path='([^']+)'")
+
+
+def make_responses_web_search_payload(
+    *,
+    output_text: str,
+    url_citations: list[dict[str, str]] | None = None,
+    consulted_sources: list[str] | None = None,
+    search_queries: list[str] | None = None,
+    num_requests: int = 2,
+    input_tokens: int = 850,
+    output_tokens: int = 320,
+    reasoning_tokens: int = 180,
+) -> dict[str, Any]:
+    """Build a wire-accurate Foundry Responses API `web_search` payload with annotations & telemetry."""
+    citations = list(url_citations or [])
+    sources = list(consulted_sources or [c["url"] for c in citations if c.get("url")])
+    queries = list(search_queries or ["insurance regulatory underwriting developments"])
+    annotations = [
+        {
+            "type": "url_citation",
+            "url": cit["url"],
+            "title": cit.get("title", ""),
+        }
+        for cit in citations
+        if cit.get("url")
+    ]
+    return {
+        "id": "resp-fake-001",
+        "model": "gpt-6.2-sol",
+        "output": [
+            {
+                "type": "web_search_call",
+                "status": "completed",
+                "action": {
+                    "type": "search",
+                    "queries": queries,
+                    "sources": [{"url": src} for src in sources],
+                },
+            },
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": output_text,
+                        "annotations": annotations,
+                    }
+                ],
+            },
+        ],
+        "output_text": output_text,
+        "tool_usage": {
+            "web_search": {
+                "num_requests": num_requests,
+            }
+        },
+        "usage": {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "output_tokens_details": {
+                "reasoning_tokens": reasoning_tokens,
+            },
+        },
+    }
+
+
+class _FakeResponsesNamespace:
+    def __init__(self, owner: FakeResponsesClient) -> None:
+        self._owner = owner
+
+    async def create(self, **kwargs: Any) -> dict[str, Any]:
+        return await self._owner._handle_create(kwargs)
+
+
+class FakeResponsesClient:
+    """Reusable test double simulating Foundry Responses API `client.responses.create(...)`."""
+
+    def __init__(
+        self,
+        *,
+        handler: Callable[[dict[str, Any], int], dict[str, Any]] | None = None,
+        responses: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self._handler = handler
+        self._responses = list(responses or [])
+        self.calls: list[dict[str, Any]] = []
+        self.responses = _FakeResponsesNamespace(self)
+
+    @property
+    def allowed_domains_calls(self) -> list[list[str] | None]:
+        """Extract `filters.allowed_domains` (or None for unrestricted calls) for each call."""
+        extracted: list[list[str] | None] = []
+        for call in self.calls:
+            tools = call.get("tools") or []
+            ws_tool = next(
+                (t for t in tools if isinstance(t, dict) and t.get("type") == "web_search"),
+                None,
+            )
+            filters = ws_tool.get("filters") if isinstance(ws_tool, dict) else None
+            if isinstance(filters, dict) and "allowed_domains" in filters:
+                extracted.append(list(filters["allowed_domains"]))
+            else:
+                extracted.append(None)
+        return extracted
+
+    async def _handle_create(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        call_index = len(self.calls)
+        self.calls.append(dict(kwargs))
+        if self._handler is not None:
+            return self._handler(kwargs, call_index)
+        if self._responses:
+            idx = min(call_index, len(self._responses) - 1)
+            return self._responses[idx]
+        return make_responses_web_search_payload(
+            output_text='No new developments found.\n```json\n{"evidence": []}\n```',
+            url_citations=[],
+            consulted_sources=[],
+            num_requests=1,
+        )
+
+    async def close(self) -> None:
+        return None
+
+
+def make_test_web_search_client(
+    settings: Settings,
+    *,
+    handler: Callable[[dict[str, Any], int], dict[str, Any]] | None = None,
+    responses: list[dict[str, Any]] | None = None,
+) -> tuple[WebSearchClient, FakeResponsesClient]:
+    """Build a real `WebSearchClient` backed by `FakeResponsesClient`."""
+    fake = FakeResponsesClient(handler=handler, responses=responses)
+    return WebSearchClient(settings, responses_client=fake), fake
 
 
 def make_systemone_choice_response(
@@ -227,22 +362,34 @@ class ToolDrivenFakeChatClient(FunctionInvocationLayer, BaseChatClient):
 
             context = tool_results.get("c-input") if isinstance(tool_results.get("c-input"), dict) else {}
 
-            # Step 2 (Research Author): Read every crawl item from disk & search Foundry IQ via tool!
+            # Step 2 (Research Author Cluster / Development / Legacy Crawl): Read evidence/crawls & search Foundry IQ!
+            is_cluster = "Research Author Clustering Agent" in system_text
             is_research = "Research Author Agent" in system_text
             if (
-                is_research
+                (is_research or is_cluster)
                 and not context.get("no_new_items")
                 and "search_foundry_iq_related_articles" not in called_names
             ):
                 calls = []
-                for idx, ref in enumerate(context.get("crawl_refs") or []):
+                if context.get("mode") == "development" and context.get("evidence_ids"):
                     calls.append(
                         Content.from_function_call(
-                            call_id=f"c-crawl-{idx}",
-                            name="read_crawled_item",
-                            arguments={"site_id": ref["site_id"], "item_id": ref["item_id"]},
+                            call_id="c-evidence",
+                            name="read_evidence_records",
+                            arguments={
+                                "evidence_ids_json": json.dumps(context["evidence_ids"], ensure_ascii=False)
+                            },
                         )
                     )
+                else:
+                    for idx, ref in enumerate(context.get("crawl_refs") or []):
+                        calls.append(
+                            Content.from_function_call(
+                                call_id=f"c-crawl-{idx}",
+                                name="read_crawled_item",
+                                arguments={"site_id": ref["site_id"], "item_id": ref["item_id"]},
+                            )
+                        )
                 calls.append(
                     Content.from_function_call(
                         call_id="c-fiq",
@@ -257,7 +404,7 @@ class ToolDrivenFakeChatClient(FunctionInvocationLayer, BaseChatClient):
                     self.tool_calls_made.append((c.name, dict(c.arguments or {})))
                 return ChatResponse(messages=[Message("assistant", calls)])
 
-            # Step 2b (Podcast Producer): Read every stocked ResearchArticle from disk via tool!
+            # Step 2b (Podcast Producer): Read every stocked ResearchArticle (and evidence when present) via tool!
             is_podcast = "Weekly Podcast Producer Agent" in system_text
             if is_podcast and not context.get("no_stories") and "read_research_article" not in called_names:
                 calls = [
@@ -268,6 +415,16 @@ class ToolDrivenFakeChatClient(FunctionInvocationLayer, BaseChatClient):
                     )
                     for idx, ref in enumerate(context.get("story_refs") or [])
                 ]
+                if context.get("has_evidence") and context.get("evidence_ids"):
+                    calls.append(
+                        Content.from_function_call(
+                            call_id="c-evidence",
+                            name="read_evidence_records",
+                            arguments={
+                                "evidence_ids_json": json.dumps(context["evidence_ids"], ensure_ascii=False)
+                            },
+                        )
+                    )
                 if calls:
                     for c in calls:
                         self.tool_calls_made.append((c.name, dict(c.arguments or {})))
@@ -285,6 +442,9 @@ class ToolDrivenFakeChatClient(FunctionInvocationLayer, BaseChatClient):
                     for key, val in sorted(tool_results.items())
                     if key.startswith("c-article-") and isinstance(val, dict)
                 ]
+                evidence_docs = (
+                    tool_results.get("c-evidence") if isinstance(tool_results.get("c-evidence"), list) else []
+                )
                 fiq_hits = tool_results.get("c-fiq") if isinstance(tool_results.get("c-fiq"), list) else []
                 goals = tool_results.get("c-goals") if isinstance(tool_results.get("c-goals"), dict) else {}
 
@@ -295,6 +455,7 @@ class ToolDrivenFakeChatClient(FunctionInvocationLayer, BaseChatClient):
                             "context": context,
                             "crawl_docs": crawl_docs,
                             "article_docs": article_docs,
+                            "evidence_docs": evidence_docs,
                             "fiq_hits": fiq_hits,
                             "goals": goals,
                             "prompt": user_prompt,
@@ -303,7 +464,13 @@ class ToolDrivenFakeChatClient(FunctionInvocationLayer, BaseChatClient):
                     )
                 else:
                     draft_obj = _build_default_draft(
-                        system_text, context, crawl_docs, fiq_hits, goals, article_docs=article_docs
+                        system_text,
+                        context,
+                        crawl_docs,
+                        fiq_hits,
+                        goals,
+                        article_docs=article_docs,
+                        evidence_docs=evidence_docs,
                     )
 
                 call = Content.from_function_call(
@@ -327,6 +494,7 @@ def _build_default_draft(
     goals: dict[str, Any],
     *,
     article_docs: list[dict[str, Any]] | None = None,
+    evidence_docs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     industry = str(goals.get("industry_focus") or "Insurance Industry")
 
@@ -372,7 +540,7 @@ def _build_default_draft(
                 }
             )
         week_label = str(context.get("week_label") or "Weekly Edition")
-        return {
+        podcast_draft: dict[str, Any] = {
             "no_stories": False,
             "title": f"Outside-in Insights Weekly — {week_label}",
             "summary": f"{voice_name} reviews {len(segments)} top {industry.lower()} stories for {listener}.",
@@ -384,6 +552,34 @@ def _build_default_draft(
             ),
             "used_internet": False,
         }
+        if context.get("has_evidence") and evidence_docs:
+            ev_list = [e for e in evidence_docs if isinstance(e, dict) and e.get("id")]
+            if ev_list:
+                sent_1 = (
+                    f"Across this week's reporting, {ev_list[0].get('claim', 'insurers are tightening underwriting controls')}."
+                ).replace("..", ".")
+                ev_2 = ev_list[1] if len(ev_list) > 1 else ev_list[0]
+                sent_2 = (
+                    f"Watch closely as {ev_2.get('claim', 'regulatory and reinsurance standards continue shifting across renewals')}."
+                ).replace("..", ".")
+                podcast_draft["trends_to_watch"] = {
+                    "title": "Trends to Watch",
+                    "transition_in": "Before we wrap up, let's look ahead with this week's Trends to Watch.",
+                    "spoken_script": f"{sent_1} {sent_2}",
+                    "claims": [
+                        {
+                            "sentence": sent_1,
+                            "evidence_ids": [str(ev_list[0]["id"])],
+                            "section": "trends_to_watch",
+                        },
+                        {
+                            "sentence": sent_2,
+                            "evidence_ids": [str(ev_2["id"])],
+                            "section": "trends_to_watch",
+                        },
+                    ],
+                }
+        return podcast_draft
 
     if "News Scout Agent" in system_text:
         items = list(context.get("captured_items") or [])
@@ -444,7 +640,101 @@ def _build_default_draft(
             "error_message": guard.get("error_message"),
         }
 
-    # Research Author
+    if "Research Author Clustering Agent" in system_text:
+        ev_records = list(context.get("evidence_records") or [])
+        existing_devs = list(context.get("existing_developments") or [])
+        grouped: dict[str, dict[str, Any]] = {}
+        top_parent = fiq_hits[0] if fiq_hits else None
+
+        for ev in ev_records:
+            hint = str(ev.get("development_hint") or ev.get("title") or "Insurance Development").strip()
+            hint_lower = " ".join(hint.lower().split())
+            matched_dev = next(
+                (
+                    d
+                    for d in existing_devs
+                    if hint_lower
+                    and (
+                        hint_lower == " ".join(str(d.get("title") or "").lower().split())
+                        or hint_lower in " ".join(str(d.get("title") or "").lower().split())
+                        or " ".join(str(d.get("title") or "").lower().split()) in hint_lower
+                    )
+                ),
+                None,
+            )
+            key = f"existing:{matched_dev['id']}" if matched_dev else f"new:{hint_lower}"
+            if key not in grouped:
+                grouped[key] = {
+                    "existing_development_id": matched_dev["id"] if matched_dev else None,
+                    "title": matched_dev["title"] if matched_dev else hint,
+                    "summary_hint": (
+                        matched_dev.get("summary_hint") if matched_dev else str(ev.get("claim") or "")
+                    ),
+                    "evidence_ids": [],
+                    "story_parent_id": None,
+                    "story_parent_title": str(top_parent["title"]) if top_parent else None,
+                    "story_parent_article_id": str(top_parent["id"]) if top_parent else None,
+                }
+            grouped[key]["evidence_ids"].append(str(ev["id"]))
+        return {"clusters": list(grouped.values()), "used_internet": False}
+
+    # Research Author — Development drafting mode with explicit claim-level citations.
+    if context.get("mode") == "development":
+        ev_list = [e for e in (evidence_docs or []) if isinstance(e, dict) and e.get("id")]
+        ev_ids = [str(e["id"]) for e in ev_list] or list(context.get("evidence_ids") or [])
+        dev_title = str(
+            context.get("title") or (ev_list[0].get("title") if ev_list else "Insurance Development")
+        )
+        first_claim = str(
+            ev_list[0].get("claim") if ev_list else "Insurers updated underwriting rules."
+        ).rstrip(".")
+        second_claim = str(ev_list[1].get("claim") if len(ev_list) > 1 else first_claim).rstrip(".")
+        ev1 = ev_ids[0] if ev_ids else "ev-missing"
+        ev2 = ev_ids[1] if len(ev_ids) > 1 else ev1
+
+        s1 = f"{first_claim}."
+        s2 = f"{second_claim}."
+        p1_s1 = f"Reporting across trusted insurance sources confirms that {first_claim[0].lower() + first_claim[1:] if len(first_claim) > 1 else first_claim}."
+        p1_s2 = f"Additional verified reporting shows that {second_claim[0].lower() + second_claim[1:] if len(second_claim) > 1 else second_claim}."
+        p2_s1 = f"Across the {industry.lower()}, these findings carry direct underwriting and reserving implications."
+        p2_s2 = "Foundry IQ offline retrieval connects this development to prior governance and catastrophe benchmarks."
+
+        related_refs = [
+            {
+                "id": str(h.get("id")),
+                "title": str(h.get("title")),
+                "connection": "Connects via shared insurance underwriting and risk dynamics surfaced by Foundry IQ.",
+            }
+            for h in fiq_hits[:3]
+            if h.get("id") and h.get("title")
+        ]
+        two_sentences = f"{s1} {s2}"
+        two_paragraphs = f"{p1_s1} {p1_s2}\n\n{p2_s1} {p2_s2}"
+        two_pages = f"## Executive Context\n\n{p1_s1} {p1_s2}\n\n## Portfolio Implications\n\n{p2_s1} {p2_s2}"
+        claims = [
+            {"sentence": s1, "evidence_ids": [ev1], "section": "two_sentences"},
+            {"sentence": s2, "evidence_ids": [ev2], "section": "two_sentences"},
+            {"sentence": p1_s1, "evidence_ids": [ev1], "section": "two_paragraphs"},
+            {"sentence": p1_s2, "evidence_ids": [ev2], "section": "two_paragraphs"},
+            {"sentence": p2_s1, "evidence_ids": ev_ids[:2] or [ev1], "section": "two_paragraphs"},
+            {"sentence": p2_s2, "evidence_ids": ev_ids[:2] or [ev1], "section": "two_paragraphs"},
+            {"sentence": p1_s1, "evidence_ids": [ev1], "section": "two_pages"},
+            {"sentence": p1_s2, "evidence_ids": [ev2], "section": "two_pages"},
+            {"sentence": p2_s1, "evidence_ids": ev_ids[:2] or [ev1], "section": "two_pages"},
+            {"sentence": p2_s2, "evidence_ids": ev_ids[:2] or [ev1], "section": "two_pages"},
+        ]
+        return {
+            "title": dev_title,
+            "two_sentences": two_sentences,
+            "two_paragraphs": two_paragraphs,
+            "two_pages": two_pages,
+            "claims": claims,
+            "topics": ["Insurance Industry", "Underwriting", "AI Governance"],
+            "related_articles": related_refs,
+            "used_internet": False,
+        }
+
+    # Research Author (legacy CrawlItem path)
     if context.get("no_new_items"):
         return {
             "no_new_items": True,

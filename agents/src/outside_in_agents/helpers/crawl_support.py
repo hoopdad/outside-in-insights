@@ -10,9 +10,10 @@ import hashlib
 import html
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 from outside_in_agents.helpers.config import Settings
@@ -20,11 +21,12 @@ from outside_in_agents.helpers.foundry_iq import FoundryIQClient
 from outside_in_agents.helpers.models import (
     CandidateInspectionRecord,
     CrawlItem,
+    FacetCooldownRecord,
     GoalConfig,
     SiteRecord,
 )
 from outside_in_agents.helpers.site_trust import TLSCertificateInfo, evaluate_site_auto_approval
-from outside_in_agents.helpers.storage import StorageRepository
+from outside_in_agents.helpers.storage import StorageRepository, facet_key_for
 from outside_in_agents.helpers.web_crawler import UnsafeUrlError, WebCrawler, validate_public_url
 from outside_in_agents.helpers.web_iq_tools import WebIQToolSet
 
@@ -149,6 +151,74 @@ def site_id_for_domain(domain: str) -> str:
     slug = "-".join(part for part in slug.split("-") if part)[:24]
     digest = hashlib.sha256(domain.encode()).hexdigest()[:6]
     return f"site-{slug}-{digest}"
+
+
+class DueFacet(NamedTuple):
+    """One owner goal facet eligible for a News Scout daily sweep."""
+
+    facet: str
+    facet_key: str
+    cooldown: FacetCooldownRecord | None
+
+
+def select_due_facets(
+    goals: GoalConfig | Sequence[str],
+    cooldowns: dict[str, FacetCooldownRecord],
+    *,
+    cooldown_hours: int = 24,
+    now: datetime | None = None,
+    force: bool = False,
+    target_facets: Sequence[str] | None = None,
+) -> list[DueFacet]:
+    """Select due owner goal facets in fair oldest-swept-first round-robin order.
+
+    Never-swept facets are prioritized first (preserving ``goals[]`` order),
+    followed by facets whose ``last_swept_at`` is older than ``cooldown_hours``
+    (oldest first). When ``force=True``, cooldown filtering is bypassed while
+    retaining oldest-swept-first ordering.
+    """
+    current_dt = _as_utc(now) or datetime.now(UTC)
+    cooldown_delta = timedelta(hours=max(0, int(cooldown_hours)))
+
+    raw_facets = goals.goals if isinstance(goals, GoalConfig) else goals
+    ordered: list[tuple[int, str, str]] = []
+    seen_keys: set[str] = set()
+    for idx, raw_facet in enumerate(raw_facets):
+        cleaned = str(raw_facet or "").strip()
+        if not cleaned:
+            continue
+        fk = facet_key_for(cleaned)
+        if fk in seen_keys:
+            continue
+        seen_keys.add(fk)
+        ordered.append((idx, cleaned, fk))
+
+    if target_facets:
+        requested_keys = {facet_key_for(t) for t in target_facets if str(t or "").strip()}
+        requested_raw = {str(t).strip() for t in target_facets if str(t or "").strip()}
+        ordered = [
+            item
+            for item in ordered
+            if item[2] in requested_keys or item[2] in requested_raw or item[1] in requested_raw
+        ]
+
+    due: list[tuple[int, datetime, int, DueFacet]] = []
+    for idx, facet_text, fk in ordered:
+        prior = cooldowns.get(fk)
+        last_swept = _as_utc(prior.last_swept_at) if prior is not None else None
+        if not force and last_swept is not None and (current_dt - last_swept) < cooldown_delta:
+            continue
+        due.append(
+            (
+                0 if last_swept is None else 1,
+                last_swept or datetime.min.replace(tzinfo=UTC),
+                idx,
+                DueFacet(facet=facet_text, facet_key=fk, cooldown=prior),
+            )
+        )
+
+    due.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+    return [entry[3] for entry in due]
 
 
 def record_site_failure(

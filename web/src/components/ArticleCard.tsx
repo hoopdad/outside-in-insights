@@ -8,13 +8,21 @@ import {
   ChevronUp,
   ExternalLink,
   FileText,
+  GitBranch,
   Globe,
   Link2,
+  Quote,
   ShieldCheck,
   Sparkles,
   XCircle,
 } from "lucide-react";
-import type { FeedbackRecord, ReadingDepth, ResearchArticle } from "../types/api";
+import type {
+  ClaimSection,
+  EvidenceSummaryRef,
+  FeedbackRecord,
+  ReadingDepth,
+  ResearchArticle,
+} from "../types/api";
 import {
   extractHostname,
   formatDateShort,
@@ -31,7 +39,38 @@ interface ArticleCardProps {
   variant?: "top-story" | "feed";
   highlighted?: boolean;
   onSelectRelatedArticle?: (articleId: string) => void;
+  onSelectStoryParent?: (articleId?: string | null, developmentId?: string | null) => void;
   onFeedbackRecorded?: (record: FeedbackRecord) => void;
+}
+
+interface UnifiedSourcePage {
+  url: string;
+  title: string;
+  domain: string | null;
+  siteName: string | null;
+  publishedAt: string | null;
+  reportedPublishedAt: string | null;
+  crawledAt: string | null;
+  excerpt: string | null;
+}
+
+const CLAIM_SECTION_LABELS: Record<ClaimSection, string> = {
+  two_sentences: "2 Sentences",
+  two_paragraphs: "2 Paragraphs",
+  two_pages: "2 Pages",
+  trends_to_watch: "Trends to Watch",
+};
+
+function formatReportedPublishedAt(raw?: string | null): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed || trimmed.toLowerCase() === "unknown") {
+    return "Date unknown";
+  }
+  return formatDateShort(trimmed);
+}
+
+function normalizeSourceUrlKey(rawUrl: string): string {
+  return rawUrl.trim().replace(/\/+$/, "").toLowerCase();
 }
 
 const DEPTH_OPTIONS: { value: ReadingDepth; label: string }[] = [
@@ -46,6 +85,7 @@ export function ArticleCard({
   variant = "feed",
   highlighted = false,
   onSelectRelatedArticle,
+  onSelectStoryParent,
   onFeedbackRecorded,
 }: ArticleCardProps) {
   const uid = useId();
@@ -109,11 +149,82 @@ export function ArticleCard({
     });
   };
 
-  const validSources = (article.source_urls ?? []).filter((src) => isSafeHttpUrl(src.url));
+  const claims = article.claims ?? [];
+  const evidenceRefs = article.evidence_refs ?? [];
+  const hasClaimProvenance = claims.length > 0 || evidenceRefs.length > 0;
+  const isDevelopmentBrief = hasClaimProvenance || Boolean(article.development_id?.trim());
+
+  const evidenceById = new Map<string, EvidenceSummaryRef>();
+  for (const ev of evidenceRefs) {
+    if (ev.id) {
+      evidenceById.set(ev.id, ev);
+    }
+  }
+
+  // Deduplicate all valid HTTP(S) source pages across both source_urls and evidence_refs
+  const sourcePageMap = new Map<string, UnifiedSourcePage>();
+  for (const src of article.source_urls ?? []) {
+    if (!isSafeHttpUrl(src.url)) continue;
+    const key = normalizeSourceUrlKey(src.url);
+    const domain = extractHostname(src.url);
+    sourcePageMap.set(key, {
+      url: src.url,
+      title: src.title?.trim() || src.site_name?.trim() || domain || src.url,
+      domain,
+      siteName: src.site_name?.trim() || null,
+      publishedAt: src.published_at?.trim() || null,
+      reportedPublishedAt: src.published_at?.trim() || null,
+      crawledAt: src.crawled_at?.trim() || null,
+      excerpt: src.excerpt?.trim() || null,
+    });
+  }
+  for (const ev of evidenceRefs) {
+    if (!isSafeHttpUrl(ev.url)) continue;
+    const key = normalizeSourceUrlKey(ev.url);
+    const domain = ev.domain?.trim() || extractHostname(ev.url);
+    const existing = sourcePageMap.get(key);
+    if (existing) {
+      if (!existing.title || existing.title === existing.url) {
+        existing.title = ev.title?.trim() || domain || ev.url;
+      }
+      if (!existing.domain && domain) {
+        existing.domain = domain;
+      }
+      if (!existing.reportedPublishedAt && ev.reported_published_at?.trim()) {
+        existing.reportedPublishedAt = ev.reported_published_at.trim();
+      }
+    } else {
+      sourcePageMap.set(key, {
+        url: ev.url,
+        title: ev.title?.trim() || domain || ev.url,
+        domain,
+        siteName: null,
+        publishedAt: null,
+        reportedPublishedAt: ev.reported_published_at?.trim() || "unknown",
+        crawledAt: null,
+        excerpt: null,
+      });
+    }
+  }
+  const allSourcePages = Array.from(sourcePageMap.values());
   const relatedArticles = article.related_articles ?? [];
-  const referencesCount = validSources.length + relatedArticles.length;
+  const referencesCount = allSourcePages.length + relatedArticles.length;
   const sourceSiteIds = article.source_site_ids ?? [];
   const visibleTopics = article.topics.slice(0, 3);
+  const storyParentId = article.story_parent_id?.trim() || null;
+  const storyParentTitle = article.story_parent_title?.trim() || null;
+  const storyParentArticleId = article.story_parent_article_id?.trim() || null;
+
+  const handleStoryUpdateClick = () => {
+    if (onSelectStoryParent) {
+      onSelectStoryParent(storyParentArticleId, storyParentId);
+      return;
+    }
+    const targetId = storyParentArticleId || storyParentId;
+    if (targetId && onSelectRelatedArticle) {
+      onSelectRelatedArticle(targetId);
+    }
+  };
 
   const renderCompassDots = (percent: number, tone: "spruce" | "brass") => {
     const totalDots = 20;
@@ -160,6 +271,32 @@ export function ArticleCard({
               <Sparkles size={12} aria-hidden="true" />
               <span>New</span>
             </span>
+          )}
+
+          {storyParentId && (
+            <button
+              type="button"
+              className="story-update-badge"
+              title={
+                storyParentTitle
+                  ? `Story update · Follows "${storyParentTitle}"`
+                  : "Story update · Jump to earlier development"
+              }
+              aria-label={
+                storyParentTitle
+                  ? `Story update — Follows ${storyParentTitle}`
+                  : "Story update — Jump to earlier development"
+              }
+              onClick={handleStoryUpdateClick}
+            >
+              <GitBranch size={12} aria-hidden="true" />
+              <span className="story-update-label">Story update</span>
+              {storyParentTitle && (
+                <span className="story-update-parent">
+                  · Follows &ldquo;{storyParentTitle}&rdquo;
+                </span>
+              )}
+            </button>
           )}
 
           {evaluation && (
@@ -363,35 +500,215 @@ export function ArticleCard({
             <div className="references-banner">
               <h4 className="references-panel-title">Attribution &amp; References</h4>
               <span className="badge badge-neutral mono">
-                {validSources.length} {validSources.length === 1 ? "source" : "sources"} •{" "}
+                {allSourcePages.length} {allSourcePages.length === 1 ? "source" : "sources"} •{" "}
                 {relatedArticles.length}{" "}
                 {relatedArticles.length === 1 ? "connection" : "connections"}
               </span>
             </div>
 
-            <section className="references-section" aria-label="Primary Web Sources">
+            {hasClaimProvenance && (
+              <section className="references-section" aria-label="Claim-Level Citations">
+                <h5 className="references-section-heading">
+                  <Quote size={14} aria-hidden="true" />
+                  <span>
+                    Claim-Level Citations ({claims.length > 0 ? claims.length : evidenceRefs.length})
+                  </span>
+                </h5>
+
+                <ol className="claim-citation-list">
+                  {claims.length > 0
+                    ? claims.map((claim, claimIdx) => {
+                        const seenIds = new Set<string>();
+                        const linkedRefs: EvidenceSummaryRef[] = [];
+                        for (const evId of claim.evidence_ids ?? []) {
+                          if (seenIds.has(evId)) continue;
+                          seenIds.add(evId);
+                          const found = evidenceById.get(evId);
+                          if (found) linkedRefs.push(found);
+                        }
+                        const sectionLabel = claim.section
+                          ? CLAIM_SECTION_LABELS[claim.section]
+                          : null;
+
+                        return (
+                          <li key={`claim-${claimIdx}`} className="claim-citation-card">
+                            <div className="claim-citation-header">
+                              <span className="citation-index mono" aria-hidden="true">
+                                C{claimIdx + 1}
+                              </span>
+                              <p className="claim-citation-sentence">{claim.sentence}</p>
+                              {sectionLabel && (
+                                <span className="badge badge-neutral">{sectionLabel}</span>
+                              )}
+                            </div>
+
+                            {linkedRefs.length > 0 ? (
+                              <ul className="claim-evidence-list">
+                                {linkedRefs.map((ev) => {
+                                  const evDomain = ev.domain?.trim() || extractHostname(ev.url);
+                                  const safeEvUrl = isSafeHttpUrl(ev.url) ? ev.url : null;
+                                  const reportedDate = formatReportedPublishedAt(
+                                    ev.reported_published_at,
+                                  );
+                                  const provenanceLabel =
+                                    ev.quote_source_label?.trim() || "quoted by agent from source";
+
+                                  return (
+                                    <li key={ev.id} className="claim-evidence-entry">
+                                      {ev.quote?.trim() && (
+                                        <blockquote className="claim-quote-block">
+                                          <p className="claim-quote-text">
+                                            &ldquo;{ev.quote.trim()}&rdquo;
+                                          </p>
+                                          <footer className="claim-quote-footer">
+                                            <span className="quote-provenance-label">
+                                              {provenanceLabel}
+                                            </span>
+                                          </footer>
+                                        </blockquote>
+                                      )}
+
+                                      <div className="claim-source-meta">
+                                        {safeEvUrl ? (
+                                          <a
+                                            href={safeEvUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="citation-link"
+                                          >
+                                            <span>{ev.title?.trim() || evDomain || ev.url}</span>
+                                            <ExternalLink size={13} aria-hidden="true" />
+                                          </a>
+                                        ) : (
+                                          <span className="citation-link">
+                                            {ev.title?.trim() || evDomain || ev.url}
+                                          </span>
+                                        )}
+
+                                        <div className="citation-meta-row">
+                                          {evDomain && (
+                                            <span className="badge badge-neutral mono">
+                                              {evDomain}
+                                            </span>
+                                          )}
+                                          <span className="citation-date">
+                                            <Calendar size={12} aria-hidden="true" />
+                                            <span>{reportedDate}</span>
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            ) : (
+                              <p className="references-empty mono">
+                                Evidence IDs: {(claim.evidence_ids ?? []).join(", ") || "none"}
+                              </p>
+                            )}
+                          </li>
+                        );
+                      })
+                    : evidenceRefs.map((ev, evIdx) => {
+                        const evDomain = ev.domain?.trim() || extractHostname(ev.url);
+                        const safeEvUrl = isSafeHttpUrl(ev.url) ? ev.url : null;
+                        const reportedDate = formatReportedPublishedAt(ev.reported_published_at);
+                        const provenanceLabel =
+                          ev.quote_source_label?.trim() || "quoted by agent from source";
+
+                        return (
+                          <li key={ev.id || `ev-${evIdx}`} className="claim-citation-card">
+                            <div className="claim-citation-header">
+                              <span className="citation-index mono" aria-hidden="true">
+                                C{evIdx + 1}
+                              </span>
+                              <p className="claim-citation-sentence">{ev.claim}</p>
+                            </div>
+
+                            <div className="claim-evidence-entry">
+                              {ev.quote?.trim() && (
+                                <blockquote className="claim-quote-block">
+                                  <p className="claim-quote-text">
+                                    &ldquo;{ev.quote.trim()}&rdquo;
+                                  </p>
+                                  <footer className="claim-quote-footer">
+                                    <span className="quote-provenance-label">
+                                      {provenanceLabel}
+                                    </span>
+                                  </footer>
+                                </blockquote>
+                              )}
+
+                              <div className="claim-source-meta">
+                                {safeEvUrl ? (
+                                  <a
+                                    href={safeEvUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="citation-link"
+                                  >
+                                    <span>{ev.title?.trim() || evDomain || ev.url}</span>
+                                    <ExternalLink size={13} aria-hidden="true" />
+                                  </a>
+                                ) : (
+                                  <span className="citation-link">
+                                    {ev.title?.trim() || evDomain || ev.url}
+                                  </span>
+                                )}
+
+                                <div className="citation-meta-row">
+                                  {evDomain && (
+                                    <span className="badge badge-neutral mono">{evDomain}</span>
+                                  )}
+                                  <span className="citation-date">
+                                    <Calendar size={12} aria-hidden="true" />
+                                    <span>{reportedDate}</span>
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          </li>
+                        );
+                      })}
+                </ol>
+              </section>
+            )}
+
+            <section
+              className="references-section"
+              aria-label={
+                isDevelopmentBrief
+                  ? "All Source Pages in this Development"
+                  : "Primary Web Sources"
+              }
+            >
               <h5 className="references-section-heading">
                 <Globe size={14} aria-hidden="true" />
-                <span>Primary Web Sources</span>
+                <span>
+                  {isDevelopmentBrief
+                    ? `Source Pages (${allSourcePages.length})`
+                    : "Primary Web Sources"}
+                </span>
               </h5>
 
-              {validSources.length === 0 ? (
+              {allSourcePages.length === 0 ? (
                 <p className="references-empty">
                   No primary web source URLs were recorded for this research brief.
                 </p>
               ) : (
                 <ol className="citation-list">
-                  {validSources.map((src, index) => {
-                    const domain = extractHostname(src.url);
-                    const siteName = src.site_name?.trim() || null;
+                  {allSourcePages.map((src, index) => {
                     const showDomainPill =
-                      Boolean(domain) &&
-                      (!siteName || siteName.toLowerCase() !== domain?.toLowerCase());
-                    const publishedLabel = src.published_at
-                      ? `Published ${formatDateShort(src.published_at)}`
-                      : null;
-                    const crawledLabel = src.crawled_at
-                      ? `Crawled ${formatDateShort(src.crawled_at)}`
+                      Boolean(src.domain) &&
+                      (!src.siteName ||
+                        src.siteName.toLowerCase() !== src.domain?.toLowerCase());
+                    const publishedLabel = isDevelopmentBrief
+                      ? formatReportedPublishedAt(src.reportedPublishedAt ?? src.publishedAt)
+                      : src.publishedAt
+                        ? `Published ${formatDateShort(src.publishedAt)}`
+                        : null;
+                    const crawledLabel = src.crawledAt
+                      ? `Crawled ${formatDateShort(src.crawledAt)}`
                       : null;
 
                     return (
@@ -407,16 +724,18 @@ export function ArticleCard({
                               rel="noopener noreferrer"
                               className="citation-link"
                             >
-                              <span>{src.title?.trim() || siteName || domain || src.url}</span>
+                              <span>{src.title}</span>
                               <ExternalLink size={13} aria-hidden="true" />
                             </a>
                           </div>
 
-                          {(siteName || showDomainPill || publishedLabel || crawledLabel) && (
+                          {(src.siteName || showDomainPill || publishedLabel || crawledLabel) && (
                             <div className="citation-meta-row">
-                              {siteName && <span className="badge badge-teal">{siteName}</span>}
-                              {showDomainPill && domain && (
-                                <span className="badge badge-neutral mono">{domain}</span>
+                              {src.siteName && (
+                                <span className="badge badge-teal">{src.siteName}</span>
+                              )}
+                              {showDomainPill && src.domain && (
+                                <span className="badge badge-neutral mono">{src.domain}</span>
                               )}
                               {publishedLabel && (
                                 <span className="citation-date">
@@ -433,10 +752,8 @@ export function ArticleCard({
                             </div>
                           )}
 
-                          {src.excerpt?.trim() && (
-                            <blockquote className="citation-excerpt">
-                              {src.excerpt.trim()}
-                            </blockquote>
+                          {src.excerpt && (
+                            <blockquote className="citation-excerpt">{src.excerpt}</blockquote>
                           )}
 
                           <div className="citation-url mono">{src.url}</div>
@@ -496,6 +813,13 @@ export function ArticleCard({
                     </time>
                   </dd>
                 </div>
+
+                {article.development_id && (
+                  <div className="provenance-item">
+                    <dt className="provenance-label">Development ID</dt>
+                    <dd className="provenance-value mono">{article.development_id}</dd>
+                  </div>
+                )}
 
                 <div className="provenance-item">
                   <dt className="provenance-label">Evaluator Model</dt>

@@ -60,6 +60,8 @@ def test_research_author_has_zero_internet_imports_or_web_tools(
         source_code = Path(mod.__file__).read_text(encoding="utf-8")
         assert "web_crawler" not in source_code
         assert "web_iq_tools" not in source_code
+        assert "web_search_client" not in source_code
+        assert "WebSearchClient" not in source_code
         assert "import httpx" not in source_code
         assert "retrieve_from_web_iq" not in source_code
 
@@ -737,3 +739,790 @@ async def test_hosted_dispatch_invocation_forwards_max_items(
     await dispatch_invocation("news_scout", {"max_items": 1}, settings=test_settings)
     await dispatch_invocation("trusted_site_scout", {"max_items": 3}, settings=test_settings)
     assert seen_calls == [("news_scout", 1), ("trusted_site_scout", 3)]
+
+
+@pytest.mark.asyncio
+async def test_research_author_clustering_pass_merges_across_facets_and_links_story_parent(
+    test_settings: Settings,
+    seeded_storage: LocalFileStorageRepository,
+) -> None:
+    from outside_in_agents.helpers.models import Development, EvidenceRecord, FacetSweepRecord
+    from outside_in_agents.helpers.storage import facet_key_for
+
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+
+    # Seed an existing recent (~12h old) Development from Facet 1 (within 48h merge window)
+    # and an older (72h old) Development outside the 48h merge window.
+    ev_existing = EvidenceRecord(
+        id="ev-existing-ai-01",
+        facet="Facet 1: Regulatory shifts",
+        claim="NAIC adopted AI governance model bulletin guidance across 22 states.",
+        quote="Twenty-two state regulators adopted the NAIC AI governance model bulletin.",
+        url="https://content.naic.org/newsroom/ai-governance-2026",
+        title="NAIC AI Governance Model Bulletin",
+        domain="content.naic.org",
+        site_id="site-naic",
+        reported_published_at="2026-12-10",
+        first_seen_at=now - timedelta(hours=12),
+        sweep_run_id="sweep-prior-001",
+        development_hint="NAIC AI governance bulletin expansion",
+    )
+    await seeded_storage.upsert_evidence_records([ev_existing])
+    existing_dev = Development(
+        id="dev-existing-ai",
+        facets=["Facet 1: Regulatory shifts"],
+        title="NAIC AI governance bulletin expansion",
+        summary_hint="State insurance regulators expand NAIC AI governance audits.",
+        evidence_ids=[ev_existing.id],
+        status="drafted",
+        first_seen_at=now - timedelta(hours=12),
+        last_updated_at=now - timedelta(hours=12),
+    )
+    await seeded_storage.save_development(existing_dev)
+
+    # Seed an unclustered sweep from Facet 2 containing:
+    # - ev_cross_facet matching the <=48h development (should MERGE across facets!), and
+    # - ev_unassigned deliberately omitted by LLM cluster output (deterministic fallback must retain it!).
+    ev_cross = EvidenceRecord(
+        id="ev-cross-ai-02",
+        facet="Facet 2: Actuarial & AI discoveries",
+        claim="Carriers are auditing third-party underwriting models under NAIC AI governance.",
+        quote="Carriers updated third-party underwriting model audits to satisfy NAIC governance.",
+        url="https://www.iii.org/news/ai-underwriting-audits-2026",
+        title="III AI Underwriting Audits",
+        domain="www.iii.org",
+        site_id="site-iii",
+        reported_published_at="2026-12-11",
+        first_seen_at=now,
+        sweep_run_id="sweep-cluster-001",
+        development_hint="NAIC AI governance bulletin expansion",
+    )
+    ev_new = EvidenceRecord(
+        id="ev-new-cat-03",
+        facet="Facet 2: Actuarial & AI discoveries",
+        claim="Parametric hurricane bonds posted record $4.2B Q4 issuance.",
+        quote="Parametric hurricane cat bond issuance reached $4.2B in Q4.",
+        url="https://www.artemis.bm/news/parametric-q4-2026",
+        title="Artemis Parametric Issuance",
+        domain="www.artemis.bm",
+        site_id="site-artemis",
+        reported_published_at="2026-12-11",
+        first_seen_at=now,
+        sweep_run_id="sweep-cluster-001",
+        development_hint="Parametric hurricane bond surge",
+    )
+    await seeded_storage.upsert_evidence_records([ev_cross, ev_new])
+    sweep = FacetSweepRecord(
+        id="sweep-cluster-001",
+        facet="Facet 2: Actuarial & AI discoveries",
+        facet_key=facet_key_for("Facet 2: Actuarial & AI discoveries"),
+        started_at=now - timedelta(minutes=2),
+        completed_at=now,
+        window_start=now - timedelta(hours=26),
+        allowed_domains=["content.naic.org", "www.iii.org", "www.artemis.bm"],
+        evidence_ids=[ev_cross.id, ev_new.id],
+        clustered=False,
+    )
+    await seeded_storage.save_sweep_run(sweep)
+
+    # Custom cluster builder deliberately omits ev_new so we prove deterministic fallback retains it!
+    def _partial_cluster_builder(_sys: str, data: dict[str, Any], _attempt: int) -> dict[str, Any]:
+        fiq_hits = data.get("fiq_hits") or []
+        parent = fiq_hits[0] if fiq_hits else None
+        return {
+            "clusters": [
+                {
+                    "existing_development_id": existing_dev.id,
+                    "title": "NAIC AI governance bulletin expansion",
+                    "summary_hint": "Expanded multi-facet AI governance audit coverage.",
+                    "evidence_ids": [ev_cross.id],
+                    "story_parent_article_id": parent["id"] if parent else None,
+                    "story_parent_title": parent["title"] if parent else None,
+                }
+            ],
+            "used_internet": False,
+        }
+
+    spy_fiq = _SpyFoundryIQ(test_settings, seeded_storage)
+    llm, _ = make_test_llm(test_settings, custom_draft_builder=_partial_cluster_builder)
+    decision = make_decision_client(test_settings, always_pass=True)
+
+    run = await run_research_author(
+        test_settings,
+        seeded_storage,
+        foundry_iq=spy_fiq,
+        llm=llm,
+        decision_client=decision,
+        now=now,
+    )
+    assert run.status == "succeeded"
+    assert run.details["pass"] == "clustering"
+    assert run.details["sweep_id"] == sweep.id
+    assert run.details["offline_only"] is True
+    assert len(spy_fiq.foundry_iq_calls) >= 1
+    assert len(spy_fiq.web_iq_calls) == 0
+
+    # Sweep is marked clustered!
+    updated_sweep = await seeded_storage.get_sweep_run(sweep.id)
+    assert updated_sweep is not None and updated_sweep.clustered is True
+
+    # Existing development merged BOTH facets, retained BOTH evidence IDs, reset to pending_draft,
+    # and linked story_parent_article_id from Foundry IQ!
+    merged = await seeded_storage.get_development(existing_dev.id)
+    assert merged is not None
+    assert merged.status == "pending_draft"
+    assert set(merged.facets) == {"Facet 1: Regulatory shifts", "Facet 2: Actuarial & AI discoveries"}
+    assert set(merged.evidence_ids) == {ev_existing.id, ev_cross.id}
+    assert merged.story_parent_article_id is not None
+    assert merged.story_parent_id is not None
+
+    # Fallback created a new Development for ev_new so ZERO evidence was dropped!
+    all_devs = await seeded_storage.list_developments()
+    assert any(ev_new.id in d.evidence_ids for d in all_devs)
+
+
+@pytest.mark.asyncio
+async def test_research_author_development_drafting_citation_validator_and_quarantine(
+    test_settings: Settings,
+    work_dir: Path,
+) -> None:
+    from outside_in_agents.helpers.models import Development, EvidenceRecord
+
+    repo = LocalFileStorageRepository(work_dir, settings=test_settings)
+    try:
+        await repo.ensure_seeded()
+        t0 = datetime(2026, 12, 11, 14, 0, tzinfo=UTC)
+
+        ev1 = EvidenceRecord(
+            id="ev-draft-01",
+            facet="Regulatory shifts",
+            claim="NAIC expanded AI governance audit guidelines to 24 U.S. states.",
+            quote="Twenty-four states now require formal AI underwriting governance frameworks.",
+            url="https://content.naic.org/newsroom/ai-24-states",
+            title="NAIC AI Governance Expansion",
+            domain="content.naic.org",
+            site_id="site-naic",
+            reported_published_at="2026-12-10",
+            first_seen_at=t0,
+            sweep_run_id="sweep-1",
+            development_hint="NAIC AI governance expansion",
+        )
+        ev2 = EvidenceRecord(
+            id="ev-draft-02",
+            facet="Actuarial discoveries",
+            claim="Carriers adopting transparent AI audits cut rate-filing review times by 18 percent.",
+            quote="Transparent model documentation reduced state rate-filing turnaround by 18%.",
+            url="https://www.iii.org/news/ai-filing-efficiency",
+            title="III Filing Efficiency Study",
+            domain="www.iii.org",
+            site_id="site-iii",
+            reported_published_at="2026-12-10",
+            first_seen_at=t0,
+            sweep_run_id="sweep-1",
+            development_hint="NAIC AI governance expansion",
+        )
+        await repo.upsert_evidence_records([ev1, ev2])
+
+        dev_ok = Development(
+            id="dev-valid-001",
+            facets=["Regulatory shifts", "Actuarial discoveries"],
+            title="NAIC AI Governance Audits Expand Across 24 States",
+            summary_hint="Multi-source regulatory and actuarial synthesis.",
+            evidence_ids=[ev1.id, ev2.id],
+            status="pending_draft",
+            story_parent_id="dev-prior-000",
+            story_parent_title="Earlier NAIC Bulletin",
+            story_parent_article_id="art-prior-000",
+            first_seen_at=t0,
+            last_updated_at=t0,
+        )
+        await repo.save_development(dev_ok)
+
+        # Attempt 1 intentionally omits a sentence from `claims` & includes an unknown evidence ID ->
+        # deterministic citation validator MUST reject BEFORE Decision-1.1 and feed critique to attempt 2!
+        def _fail_then_fix_builder(system_text: str, data: dict[str, Any], attempt: int) -> dict[str, Any]:
+            if attempt == 1:
+                return {
+                    "title": dev_ok.title,
+                    "two_sentences": "NAIC expanded audits to 24 states. Uncited extra sentence here.",
+                    "two_paragraphs": "Paragraph one.\n\nParagraph two.",
+                    "two_pages": "## Context\n\nDetailed page content.",
+                    "claims": [
+                        {
+                            "sentence": "NAIC expanded audits to 24 states.",
+                            "evidence_ids": ["ev-nonexistent-id"],
+                            "section": "two_sentences",
+                        }
+                    ],
+                    "topics": ["AI Governance"],
+                    "related_articles": [],
+                    "used_internet": False,
+                }
+            # Attempt 2: verify critique reached author and return clean fully-cited draft!
+            assert "Citation validation failed" in data["prompt"]
+            return _build_default_draft(
+                system_text,
+                data["context"],
+                data["crawl_docs"],
+                data["fiq_hits"],
+                data["goals"],
+                evidence_docs=data["evidence_docs"],
+            )
+
+        decision_reqs: list[dict[str, Any]] = []
+        llm_fix, _ = make_test_llm(test_settings, custom_draft_builder=_fail_then_fix_builder)
+        decision = make_decision_client(test_settings, always_pass=True, recorded_requests=decision_reqs)
+
+        run_ok = await run_research_author(test_settings, repo, llm=llm_fix, decision_client=decision, now=t0)
+        assert run_ok.status == "succeeded"
+        assert run_ok.details["pass"] == "drafting"
+        assert run_ok.revisions == 1
+        assert run_ok.artifacts_created == 1
+        # Decision-1.1 was SKIPPED on attempt 1 (deterministic validator ran first!), called once for eval
+        # on attempt 2 + once for score_importance = 2 total Decision-1.1 requests!
+        assert len(decision_reqs) == 2
+
+        article = await repo.get_article(run_ok.details["article_id"])
+        assert article is not None
+        assert article.development_id == dev_ok.id
+        assert article.story_parent_id == "dev-prior-000"
+        assert article.story_parent_title == "Earlier NAIC Bulletin"
+        assert article.story_parent_article_id == "art-prior-000"
+        assert len(article.claims) >= 6
+        assert len(article.evidence_refs) == 2
+        assert all(r.quote_source_label == "quoted by agent from source" for r in article.evidence_refs)
+        assert len(article.source_urls) == 2
+        assert article.is_top_story_of_day is True
+        # Story parent link did NOT lower novelty score!
+        assert article.novelty_score == 82
+
+        drafted_dev = await repo.get_development(dev_ok.id)
+        assert drafted_dev is not None
+        assert drafted_dev.status == "drafted"
+        assert drafted_dev.article_id == article.id
+        assert drafted_dev.importance_score == article.importance_score
+
+        # Now test persistent citation failure (untrusted URL on evidence) -> counts toward 4 cycles,
+        # skips Decision-1.1 completely, applies exponential backoff, and quarantines after 3 failed runs!
+        ev_untrusted = EvidenceRecord(
+            id="ev-untrusted-99",
+            facet="Regulatory shifts",
+            claim="Rumor from untrusted site.",
+            quote="Unverified quote.",
+            url="https://untrusted-rumor.example.net/post",
+            title="Untrusted Post",
+            domain="untrusted-rumor.example.net",
+            site_id=None,
+            reported_published_at="2026-12-11",
+            first_seen_at=t0,
+            sweep_run_id="sweep-bad",
+        )
+        await repo.upsert_evidence_records([ev_untrusted])
+        dev_bad = Development(
+            id="dev-untrusted-002",
+            facets=["Regulatory shifts"],
+            title="Untrusted Development",
+            evidence_ids=[ev_untrusted.id],
+            status="pending_draft",
+            first_seen_at=t0 + timedelta(minutes=1),
+            last_updated_at=t0 + timedelta(minutes=1),
+        )
+        await repo.save_development(dev_bad)
+
+        bad_decision_reqs: list[dict[str, Any]] = []
+        llm_default, _ = make_test_llm(test_settings)
+        bad_decision = make_decision_client(
+            test_settings, always_pass=True, recorded_requests=bad_decision_reqs
+        )
+
+        # Run 1 fails all 4 cycles deterministically (0 Decision-1.1 calls!), attempt_count=1, 15m backoff.
+        r_fail_1 = await run_research_author(
+            test_settings, repo, llm=llm_default, decision_client=bad_decision, now=t0 + timedelta(minutes=5)
+        )
+        assert r_fail_1.status == "needs_review"
+        assert r_fail_1.revisions == 3  # 4 total cycles!
+        assert bad_decision_reqs == []  # Decision-1.1 NEVER called when deterministic validator fails!
+        d1 = await repo.get_development(dev_bad.id)
+        assert d1 is not None and d1.status == "failed" and d1.attempt_count == 1
+        assert d1.next_retry_after == t0 + timedelta(minutes=20)
+
+        # Run 2 after 15m backoff -> attempt_count=2, 30m backoff.
+        t2 = t0 + timedelta(minutes=21)
+        r_fail_2 = await run_research_author(
+            test_settings, repo, llm=llm_default, decision_client=bad_decision, now=t2
+        )
+        assert r_fail_2.status == "needs_review"
+        d2 = await repo.get_development(dev_bad.id)
+        assert d2 is not None and d2.status == "failed" and d2.attempt_count == 2
+        assert d2.next_retry_after == t2 + timedelta(minutes=30)
+
+        # Run 3 after 30m backoff -> quarantined + UserNotification(kind="development_quarantined")!
+        t3 = t2 + timedelta(minutes=31)
+        r_fail_3 = await run_research_author(
+            test_settings, repo, llm=llm_default, decision_client=bad_decision, now=t3
+        )
+        assert r_fail_3.status == "needs_review"
+        assert r_fail_3.details["quarantined_development_ids"] == [dev_bad.id]
+        d3 = await repo.get_development(dev_bad.id)
+        assert d3 is not None and d3.status == "quarantined" and d3.quarantined_at == t3
+        assert d3.quarantine_reason is not None
+
+        notifs = await repo.list_notifications()
+        dev_q_notifs = [n for n in notifs if n.kind == "development_quarantined"]
+        assert len(dev_q_notifs) == 1
+        assert dev_q_notifs[0].development_id == dev_bad.id
+    finally:
+        await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_crawl_item_research_article_deserializes_cleanly(work_dir: Path) -> None:
+    """Legacy ResearchArticle JSON without development_id/claims/evidence_refs/story_parent stays readable."""
+    repo = LocalFileStorageRepository(work_dir)
+    try:
+        legacy_payload = {
+            "id": "art-legacy-2025",
+            "title": "Legacy Crawl-Based Insurance Brief",
+            "published_at": "2025-11-15T12:00:00Z",
+            "two_sentences": "Legacy sentence one. Legacy sentence two.",
+            "two_paragraphs": "Legacy paragraph one.\n\nLegacy paragraph two.",
+            "two_pages": "## Legacy Section\n\nLegacy detailed analysis.",
+            "breadth_of_impact_score": 84,
+            "novelty_score": 76,
+            "importance_score": 80.8,
+            "is_top_story_of_day": False,
+            "is_new_highlight": False,
+            "topics": ["Underwriting"],
+            "source_site_ids": ["site-iii"],
+            "source_urls": [{"title": "III Legacy", "url": "https://www.iii.org/legacy"}],
+            "related_articles": [],
+            "evaluation": {"passed": True, "revisions": 0, "model": "Microsoft-Decision-1.1"},
+        }
+        await repo.write_artifact("articles/art-legacy-2025.json", legacy_payload)
+
+        loaded = await repo.get_article("art-legacy-2025")
+        assert loaded is not None
+        assert loaded.id == "art-legacy-2025"
+        assert loaded.development_id is None
+        assert loaded.claims == []
+        assert loaded.evidence_refs == []
+        assert loaded.story_parent_id is None
+        assert any(a.id == "art-legacy-2025" for a in await repo.list_articles())
+    finally:
+        await repo.close()
+
+
+def test_deterministic_citation_validator_pass_and_all_failure_modes() -> None:
+    from outside_in_agents.helpers.citation_validator import (
+        validate_article_citations,
+        validate_trends_citations,
+    )
+    from outside_in_agents.helpers.models import EvidenceRecord
+
+    now = datetime(2026, 12, 11, 15, 0, tzinfo=UTC)
+    ev_trusted = EvidenceRecord(
+        id="ev-ok-1",
+        facet="Regulatory shifts",
+        claim="NAIC expanded AI governance audits to 24 states.",
+        quote="Twenty-four states adopted the bulletin.",
+        url="https://content.naic.org/newsroom/ai-24",
+        title="NAIC Bulletin",
+        domain="content.naic.org",
+        site_id="site-naic",
+        reported_published_at="2026-12-10",
+        first_seen_at=now,
+        sweep_run_id="sweep-1",
+    )
+    ev_unused = EvidenceRecord(
+        id="ev-unused-2",
+        facet="Regulatory shifts",
+        claim="Unused reference.",
+        quote="Unused quote.",
+        url="https://www.iii.org/news/unused",
+        title="Unused",
+        domain="www.iii.org",
+        site_id="site-iii",
+        reported_published_at="2026-12-10",
+        first_seen_at=now,
+        sweep_run_id="sweep-1",
+    )
+    ev_untrusted = EvidenceRecord(
+        id="ev-bad-3",
+        facet="Regulatory shifts",
+        claim="Untrusted blog claim.",
+        quote="Untrusted quote.",
+        url="https://untrusted-site.example.net/rumor",
+        title="Untrusted",
+        domain="untrusted-site.example.net",
+        reported_published_at="2026-12-10",
+        first_seen_at=now,
+        sweep_run_id="sweep-1",
+    )
+    ev_map = {ev.id: ev for ev in (ev_trusted, ev_unused, ev_untrusted)}
+    trusted_domains = ["naic.org", "www.iii.org"]
+
+    # 1. Pass case
+    ok = validate_article_citations(
+        two_sentences="NAIC expanded AI governance audits to 24 states.",
+        two_paragraphs="NAIC expanded AI governance audits to 24 states.",
+        two_pages="## Overview\n\nNAIC expanded AI governance audits to 24 states.",
+        claims=[
+            {
+                "sentence": "NAIC expanded AI governance audits to 24 states.",
+                "evidence_ids": ["ev-ok-1"],
+                "section": "two_sentences",
+            },
+            {
+                "sentence": "NAIC expanded AI governance audits to 24 states.",
+                "evidence_ids": ["ev-ok-1"],
+                "section": "two_paragraphs",
+            },
+            {
+                "sentence": "NAIC expanded AI governance audits to 24 states.",
+                "evidence_ids": ["ev-ok-1"],
+                "section": "two_pages",
+            },
+        ],
+        evidence_by_id=ev_map,
+        trusted_domains=trusted_domains,
+        evidence_refs=["ev-ok-1"],
+    )
+    assert ok.passed is True
+
+    # 2. Missing evidence ID
+    missing_id = validate_article_citations(
+        two_sentences="NAIC expanded AI governance audits to 24 states.",
+        two_paragraphs="NAIC expanded AI governance audits to 24 states.",
+        two_pages="NAIC expanded AI governance audits to 24 states.",
+        claims=[
+            {
+                "sentence": "NAIC expanded AI governance audits to 24 states.",
+                "evidence_ids": ["ev-unknown-999"],
+                "section": "two_sentences",
+            }
+        ],
+        evidence_by_id=ev_map,
+        trusted_domains=trusted_domains,
+    )
+    assert missing_id.passed is False
+    assert "ev-unknown-999" in missing_id.orphaned_evidence_ids
+
+    # 3. Unmapped factual sentence
+    unmapped = validate_article_citations(
+        two_sentences="NAIC expanded AI governance audits to 24 states. Uncited second sentence.",
+        two_paragraphs="NAIC expanded AI governance audits to 24 states.",
+        two_pages="NAIC expanded AI governance audits to 24 states.",
+        claims=[
+            {
+                "sentence": "NAIC expanded AI governance audits to 24 states.",
+                "evidence_ids": ["ev-ok-1"],
+                "section": "two_sentences",
+            }
+        ],
+        evidence_by_id=ev_map,
+        trusted_domains=trusted_domains,
+    )
+    assert unmapped.passed is False
+    assert any("Uncited factual sentence" in issue for issue in unmapped.issues)
+
+    # 4. Untrusted URL
+    untrusted = validate_article_citations(
+        two_sentences="Untrusted blog claim.",
+        two_paragraphs="Untrusted blog claim.",
+        two_pages="Untrusted blog claim.",
+        claims=[
+            {
+                "sentence": "Untrusted blog claim.",
+                "evidence_ids": ["ev-bad-3"],
+                "section": "two_sentences",
+            }
+        ],
+        evidence_by_id=ev_map,
+        trusted_domains=trusted_domains,
+    )
+    assert untrusted.passed is False
+    assert any("untrusted" in issue.lower() for issue in untrusted.issues)
+
+    # 5. Orphaned reference ID (listed in evidence_refs but not cited by any claim)
+    orphaned = validate_article_citations(
+        two_sentences="NAIC expanded AI governance audits to 24 states.",
+        two_paragraphs="NAIC expanded AI governance audits to 24 states.",
+        two_pages="NAIC expanded AI governance audits to 24 states.",
+        claims=[
+            {
+                "sentence": "NAIC expanded AI governance audits to 24 states.",
+                "evidence_ids": ["ev-ok-1"],
+                "section": "two_sentences",
+            }
+        ],
+        evidence_by_id=ev_map,
+        trusted_domains=trusted_domains,
+        evidence_refs=["ev-ok-1", "ev-unused-2"],
+    )
+    assert orphaned.passed is False
+    assert "ev-unused-2" in orphaned.orphaned_evidence_ids
+
+    # 6. Trends validator pass & fail
+    trends_ok = validate_trends_citations(
+        spoken_script="Watch AI governance adoption expand across 24 states.",
+        claims=[
+            {
+                "sentence": "Watch AI governance adoption expand across 24 states.",
+                "evidence_ids": ["ev-ok-1"],
+                "section": "trends_to_watch",
+            }
+        ],
+        evidence_by_id=ev_map,
+        trusted_domains=trusted_domains,
+    )
+    assert trends_ok.passed is True
+
+    trends_fail = validate_trends_citations(
+        spoken_script="Watch AI governance adoption expand across 24 states. Uncited claim here.",
+        claims=[
+            {
+                "sentence": "Watch AI governance adoption expand across 24 states.",
+                "evidence_ids": ["ev-ok-1"],
+                "section": "trends_to_watch",
+            }
+        ],
+        evidence_by_id=ev_map,
+        trusted_domains=trusted_domains,
+    )
+    assert trends_fail.passed is False
+
+
+@pytest.mark.asyncio
+async def test_research_author_redrafting_merged_development_reuses_article_id(
+    test_settings: Settings,
+    work_dir: Path,
+) -> None:
+    from outside_in_agents.helpers.models import Development, EvidenceRecord, FacetSweepRecord
+    from outside_in_agents.helpers.storage import facet_key_for
+
+    repo = LocalFileStorageRepository(work_dir, settings=test_settings)
+    try:
+        await repo.ensure_seeded()
+        t0 = datetime(2026, 12, 11, 10, 0, tzinfo=UTC)
+
+        ev1 = EvidenceRecord(
+            id="ev-redraft-01",
+            facet="Regulatory shifts",
+            claim="NAIC expanded AI governance model bulletin reviews to 24 states.",
+            quote="Twenty-four states now enforce the NAIC AI governance model bulletin.",
+            url="https://content.naic.org/newsroom/ai-bulletin-24-states",
+            title="NAIC AI Bulletin 24 States",
+            domain="content.naic.org",
+            site_id="site-naic",
+            reported_published_at="2026-12-10",
+            first_seen_at=t0,
+            sweep_run_id="sweep-init-1",
+            development_hint="NAIC AI governance bulletin expansion",
+        )
+        await repo.upsert_evidence_records([ev1])
+        dev = Development(
+            id="dev-redraft-01",
+            facets=["Regulatory shifts"],
+            title="NAIC AI governance bulletin expansion",
+            summary_hint="State regulators expand AI governance reviews.",
+            evidence_ids=[ev1.id],
+            status="pending_draft",
+            first_seen_at=t0,
+            last_updated_at=t0,
+        )
+        await repo.save_development(dev)
+
+        llm, _ = make_test_llm(test_settings)
+        decision = make_decision_client(test_settings, always_pass=True)
+
+        # Pass 2 initial draft creates the first article and records dev.article_id.
+        run1 = await run_research_author(test_settings, repo, llm=llm, decision_client=decision, now=t0)
+        assert run1.status == "succeeded"
+        original_article_id = run1.details["article_id"]
+        assert original_article_id is not None
+
+        drafted_dev = await repo.get_development(dev.id)
+        assert drafted_dev is not None
+        assert drafted_dev.status == "drafted"
+        assert drafted_dev.article_id == original_article_id
+
+        # Pass 1 merges new 48h evidence into the already-drafted development and resets pending_draft.
+        t1 = t0 + timedelta(hours=4)
+        ev2 = EvidenceRecord(
+            id="ev-redraft-02",
+            facet="Actuarial discoveries",
+            claim="Carriers adopting NAIC AI governance audits shortened rate filing cycles by 15 percent.",
+            quote="Rate filing approval cycles fell 15% for audited AI underwriting models.",
+            url="https://www.iii.org/news/ai-governance-filing-speed",
+            title="III AI Filing Speed Study",
+            domain="www.iii.org",
+            site_id="site-iii",
+            reported_published_at="2026-12-11",
+            first_seen_at=t1,
+            sweep_run_id="sweep-merge-2",
+            development_hint="NAIC AI governance bulletin expansion",
+        )
+        await repo.upsert_evidence_records([ev2])
+        await repo.save_sweep_run(
+            FacetSweepRecord(
+                id="sweep-merge-2",
+                facet="Actuarial discoveries",
+                facet_key=facet_key_for("Actuarial discoveries"),
+                started_at=t1 - timedelta(minutes=1),
+                completed_at=t1,
+                window_start=t1 - timedelta(hours=26),
+                allowed_domains=["content.naic.org", "www.iii.org"],
+                evidence_ids=[ev2.id],
+                clustered=False,
+            )
+        )
+
+        def _merge_cluster_builder(_sys: str, _data: dict[str, Any], _attempt: int) -> dict[str, Any]:
+            return {
+                "clusters": [
+                    {
+                        "existing_development_id": dev.id,
+                        "title": "NAIC AI governance bulletin expansion",
+                        "summary_hint": "Expanded NAIC AI governance audit and rate-filing coverage.",
+                        "evidence_ids": [ev2.id],
+                        "story_parent_id": None,
+                        "story_parent_title": None,
+                        "story_parent_article_id": None,
+                    }
+                ],
+                "used_internet": False,
+            }
+
+        llm_cluster, _ = make_test_llm(test_settings, custom_draft_builder=_merge_cluster_builder)
+        run_cluster = await run_research_author(
+            test_settings, repo, llm=llm_cluster, decision_client=decision, now=t1
+        )
+        assert run_cluster.details["pass"] == "clustering"
+        merged_dev = await repo.get_development(dev.id)
+        assert merged_dev is not None
+        assert merged_dev.status == "pending_draft"
+        assert merged_dev.article_id == original_article_id
+        # Cluster-scoped fallback MUST NOT self-link the merged development to its own article!
+        assert merged_dev.story_parent_article_id != original_article_id
+        assert merged_dev.story_parent_id != dev.id
+
+        # Pass 2 re-drafts the merged development and REUSES original_article_id in place (no duplicate!).
+        t2 = t1 + timedelta(minutes=5)
+        run_redraft = await run_research_author(
+            test_settings, repo, llm=llm, decision_client=decision, now=t2
+        )
+        assert run_redraft.status == "succeeded"
+        assert run_redraft.details["pass"] == "drafting"
+        assert run_redraft.details["article_id"] == original_article_id
+
+        dev_articles = [a for a in await repo.list_articles() if a.development_id == dev.id]
+        assert len(dev_articles) == 1
+        assert dev_articles[0].id == original_article_id
+        assert {ref.id for ref in dev_articles[0].evidence_refs} == {ev1.id, ev2.id}
+        assert all(rel.id != original_article_id for rel in dev_articles[0].related_articles)
+    finally:
+        await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_research_author_clustering_cluster_scoped_fiq_fallback_does_not_mislink_unrelated(
+    test_settings: Settings,
+    seeded_storage: LocalFileStorageRepository,
+) -> None:
+    from outside_in_agents.helpers.models import EvidenceRecord, FacetSweepRecord
+    from outside_in_agents.helpers.storage import facet_key_for
+
+    now = datetime(2026, 12, 11, 13, 0, tzinfo=UTC)
+    ev_naic = EvidenceRecord(
+        id="ev-scope-naic-01",
+        facet="Regulatory shifts",
+        claim="NAIC expanded AI governance model bulletin underwriting audits across 25 states.",
+        quote="Twenty-five states adopted NAIC AI governance model bulletin underwriting audits.",
+        url="https://content.naic.org/newsroom/ai-bulletin-25-states",
+        title="NAIC AI Governance Model Bulletin Update",
+        domain="content.naic.org",
+        site_id="site-naic",
+        reported_published_at="2026-12-11",
+        first_seen_at=now,
+        sweep_run_id="sweep-scope-01",
+        development_hint="NAIC AI governance model bulletin audits",
+    )
+    ev_unrelated = EvidenceRecord(
+        id="ev-scope-marine-02",
+        facet="Regulatory shifts",
+        claim="Rotterdam maritime syndicates launched autonomous container ship hull propeller policies.",
+        quote="Autonomous cargo vessels gained specialized hull and propeller maritime coverage.",
+        url="https://www.iii.org/news/autonomous-marine-cargo-hull",
+        title="Autonomous Marine Cargo Vessel Hull Coverage",
+        domain="www.iii.org",
+        site_id="site-iii",
+        reported_published_at="2026-12-11",
+        first_seen_at=now,
+        sweep_run_id="sweep-scope-01",
+        development_hint="Autonomous marine cargo vessel hull coverage",
+    )
+    await seeded_storage.upsert_evidence_records([ev_naic, ev_unrelated])
+    await seeded_storage.save_sweep_run(
+        FacetSweepRecord(
+            id="sweep-scope-01",
+            facet="Regulatory shifts",
+            facet_key=facet_key_for("Regulatory shifts"),
+            started_at=now - timedelta(minutes=2),
+            completed_at=now,
+            window_start=now - timedelta(hours=26),
+            allowed_domains=["content.naic.org", "www.iii.org"],
+            evidence_ids=[ev_naic.id, ev_unrelated.id],
+            clustered=False,
+        )
+    )
+
+    # Emit two distinct clusters BOTH leaving story_parent unset -> Pass 1 must run cluster-scoped
+    # Foundry IQ fallback so ONLY the matching NAIC cluster links to art-naic-ai-governance-2026!
+    def _two_clusters_no_parent(_sys: str, _data: dict[str, Any], _attempt: int) -> dict[str, Any]:
+        return {
+            "clusters": [
+                {
+                    "existing_development_id": None,
+                    "title": "NAIC AI Governance Model Bulletin Underwriting Audits",
+                    "summary_hint": "State regulators expand NAIC AI governance model bulletin audits.",
+                    "evidence_ids": [ev_naic.id],
+                    "story_parent_id": None,
+                    "story_parent_title": None,
+                    "story_parent_article_id": None,
+                },
+                {
+                    "existing_development_id": None,
+                    "title": "Autonomous Marine Cargo Vessel Hull Coverage",
+                    "summary_hint": "Maritime syndicates launch autonomous vessel hull policies.",
+                    "evidence_ids": [ev_unrelated.id],
+                    "story_parent_id": None,
+                    "story_parent_title": None,
+                    "story_parent_article_id": None,
+                },
+            ],
+            "used_internet": False,
+        }
+
+    spy_fiq = _SpyFoundryIQ(test_settings, seeded_storage)
+    llm, _ = make_test_llm(test_settings, custom_draft_builder=_two_clusters_no_parent)
+    decision = make_decision_client(test_settings, always_pass=True)
+
+    run = await run_research_author(
+        test_settings,
+        seeded_storage,
+        foundry_iq=spy_fiq,
+        llm=llm,
+        decision_client=decision,
+        now=now,
+    )
+    assert run.status == "succeeded"
+    assert run.details["pass"] == "clustering"
+
+    devs = await seeded_storage.list_developments()
+    naic_dev = next(d for d in devs if ev_naic.id in d.evidence_ids)
+    marine_dev = next(d for d in devs if ev_unrelated.id in d.evidence_ids)
+
+    assert naic_dev.story_parent_article_id == "art-naic-ai-governance-2026"
+    assert naic_dev.story_parent_id == "art-naic-ai-governance-2026"
+    assert marine_dev.story_parent_id is None
+    assert marine_dev.story_parent_article_id is None

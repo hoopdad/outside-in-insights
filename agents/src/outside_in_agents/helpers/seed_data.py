@@ -1,8 +1,10 @@
-"""Initial Owner Goals and trusted Web IQ site configuration for Outside-in Insights.
+"""Initial Owner Goals and trusted Web IQ (`allowed_domains`) site configuration.
 
-Only Owner Goals and the curated healthy initial Web IQ trusted sites are seeded when
-a fresh store starts. Zero demo articles, zero fake crawl items, zero fake
-unreachable alerts, and zero fake workflow runs are ever seeded.
+Only Owner Goals and the curated healthy initial trusted sites are seeded when
+a fresh store starts. Setting ``in_web_iq=True`` on a trusted site includes its
+domain in News Scout's Foundry ``web_search`` ``filters.allowed_domains`` list
+(powered by Microsoft Web IQ). Zero demo articles, zero fake crawl items, zero
+fake unreachable alerts, and zero fake workflow runs are ever seeded.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ from outside_in_agents.helpers.models import GoalConfig, SiteRecord, utc_now_iso
 
 
 def build_seed_goals() -> GoalConfig:
-    """Return the initial Owner Goals shared across all agents."""
+    """Return the initial Owner Goals (discovery facets) shared across all agents."""
     return GoalConfig(
         owner_name="Insurance Strategy & Underwriting Lead",
         industry_focus="Insurance Industry",
@@ -27,7 +29,7 @@ def build_seed_goals() -> GoalConfig:
 
 
 def build_initial_trusted_sites() -> list[SiteRecord]:
-    """Return the curated, auto-approved healthy initial Web IQ trusted sites."""
+    """Return curated healthy initial trusted sites included in Web IQ ``allowed_domains``."""
     return [
         SiteRecord(
             id="site-iii",

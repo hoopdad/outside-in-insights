@@ -1,17 +1,24 @@
-"""Articles router: Today's News feed, blog pagination, search, top story, and detail view."""
+"""Articles & developments router: Today's News feed, blog pagination, search, top story, and detail views."""
 
 from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
-from outside_in_agents.helpers.models import ResearchArticle, UnreachableAlert
+from outside_in_agents.helpers.models import (
+    Development,
+    DevelopmentStatus,
+    ResearchArticle,
+    UnreachableAlert,
+)
 from pydantic import BaseModel
 
 from ..deps import ContainerDep, compute_unreachable_alerts
 
 router = APIRouter(prefix="/api/articles", tags=["articles"])
+developments_router = APIRouter(prefix="/api/developments", tags=["developments"])
 
 
 class ArticlesListResponse(BaseModel):
@@ -25,6 +32,11 @@ class ArticlesListResponse(BaseModel):
     has_prev: bool
     search: str
     unreachable_alerts: list[UnreachableAlert]
+
+
+class DevelopmentsListResponse(BaseModel):
+    items: list[Development]
+    total: int
 
 
 def _published_sort_key(article: ResearchArticle) -> tuple[float, str]:
@@ -48,6 +60,8 @@ def _matches_search(article: ResearchArticle, query_lower: str) -> bool:
     if query_lower in (article.two_sentences or "").lower():
         return True
     if query_lower in (article.two_paragraphs or "").lower():
+        return True
+    if query_lower in (article.story_parent_title or "").lower():
         return True
     return any(query_lower in (topic or "").lower() for topic in article.topics)
 
@@ -118,3 +132,37 @@ async def get_article(
             status_code=404, detail=f"Article '{article_id}' not found."
         )
     return article
+
+
+@developments_router.get("", response_model=DevelopmentsListResponse)
+async def list_developments(
+    container: ContainerDep,
+    status: Annotated[
+        DevelopmentStatus | None,
+        Query(description="Optional filter by development status"),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        Query(
+            ge=1,
+            le=200,
+            description="Optional maximum number of developments to return",
+        ),
+    ] = None,
+) -> DevelopmentsListResponse:
+    items = await container.storage.list_developments(status=status, limit=limit)
+    return DevelopmentsListResponse(items=items, total=len(items))
+
+
+@developments_router.get("/{development_id}", response_model=Development)
+async def get_development(
+    development_id: str,
+    container: ContainerDep,
+) -> Development:
+    development = await container.storage.get_development(development_id)
+    if development is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Development '{development_id}' not found.",
+        )
+    return development

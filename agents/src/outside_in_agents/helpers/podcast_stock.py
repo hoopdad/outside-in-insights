@@ -19,7 +19,11 @@ Pattern:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+
 from outside_in_agents.helpers.models import (
+    Development,
     ResearchArticle,
     TopStoryRef,
     TopStoryStock,
@@ -31,10 +35,26 @@ DEFAULT_MAX_STOCK_SIZE = 7
 MAX_INFLOW_QUEUE_HISTORY = 50
 
 
+def _as_utc(value: datetime | str | None) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
 def top_story_ref_from_article(
     article: ResearchArticle,
     *,
     recorded_at: str | None = None,
+    development_id: str | None = None,
 ) -> TopStoryRef:
     """Create a lightweight TopStoryRef from a persisted ResearchArticle."""
     return TopStoryRef(
@@ -44,7 +64,118 @@ def top_story_ref_from_article(
         recorded_at=recorded_at or utc_now_iso(),
         topics=list(article.topics),
         importance_score=float(article.importance_score),
+        development_id=development_id if development_id is not None else article.development_id,
     )
+
+
+def select_weekly_top_developments(
+    developments: Sequence[Development],
+    articles: Sequence[ResearchArticle],
+    *,
+    now: datetime | None = None,
+    window_days: int = 7,
+    limit: int = DEFAULT_MAX_STOCK_SIZE,
+) -> list[TopStoryRef]:
+    """Re-rank the past week's drafted developments (or legacy articles) and cap at ``limit`` (7).
+
+    Ranking key (descending):
+    ``(importance_score, round(novelty_score * breadth_score, 6), published_at, article_id)``.
+    """
+    now_utc = _as_utc(now) or datetime.now(UTC)
+    now_iso = now_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    cutoff = now_utc - timedelta(days=max(1, int(window_days)))
+    cap = max(1, int(limit))
+
+    articles_by_id = {article.id: article for article in articles}
+    ranked_candidates: list[tuple[tuple[float, float, str, str], TopStoryRef]] = []
+
+    for dev in developments:
+        if dev.status != "drafted" or not dev.article_id:
+            continue
+        article = articles_by_id.get(dev.article_id)
+        if article is None:
+            continue
+        dev_dt = _as_utc(dev.last_updated_at) or _as_utc(article.published_at)
+        art_dt = _as_utc(article.published_at)
+        effective_dt = max(dt for dt in (dev_dt, art_dt) if dt is not None) if (dev_dt or art_dt) else None
+        if effective_dt is None or effective_dt < cutoff:
+            continue
+
+        importance = (
+            float(dev.importance_score) if dev.importance_score > 0 else float(article.importance_score)
+        )
+        novelty = float(dev.novelty_score) if dev.novelty_score > 0 else float(article.novelty_score)
+        breadth = (
+            float(dev.breadth_score) if dev.breadth_score > 0 else float(article.breadth_of_impact_score)
+        )
+        ref = top_story_ref_from_article(
+            article,
+            recorded_at=now_iso,
+            development_id=dev.id,
+        ).model_copy(update={"importance_score": importance})
+        sort_key = (importance, round(novelty * breadth, 6), article.published_at, article.id)
+        ranked_candidates.append((sort_key, ref))
+
+    if not ranked_candidates:
+        # Legacy fallback for CrawlItem-based articles without Development records.
+        for article in articles:
+            art_dt = _as_utc(article.published_at)
+            if art_dt is None or art_dt < cutoff:
+                continue
+            importance = float(article.importance_score)
+            novelty = float(article.novelty_score)
+            breadth = float(article.breadth_of_impact_score)
+            ref = top_story_ref_from_article(article, recorded_at=now_iso)
+            sort_key = (importance, round(novelty * breadth, 6), article.published_at, article.id)
+            ranked_candidates.append((sort_key, ref))
+
+    ranked_candidates.sort(key=lambda pair: pair[0], reverse=True)
+
+    selected: list[TopStoryRef] = []
+    seen_article_ids: set[str] = set()
+    for _key, ref in ranked_candidates:
+        if ref.article_id in seen_article_ids:
+            continue
+        seen_article_ids.add(ref.article_id)
+        selected.append(ref)
+        if len(selected) >= cap:
+            break
+    return selected
+
+
+async def sync_weekly_top_story_stock(
+    storage: StorageRepository,
+    *,
+    now: datetime | None = None,
+    window_days: int = 7,
+    limit: int = DEFAULT_MAX_STOCK_SIZE,
+) -> TopStoryStock:
+    """Re-rank the week's drafted developments and atomically sync ``podcast/top_story_stock.json``."""
+    cap = max(1, int(limit))
+    developments = await storage.list_developments(status="drafted")
+    articles = await storage.list_articles()
+    selected = select_weekly_top_developments(
+        developments,
+        articles,
+        now=now,
+        window_days=window_days,
+        limit=cap,
+    )
+
+    def _mutate(current: TopStoryStock) -> TopStoryStock:
+        existing_ids = {entry.article_id for entry in current.entries}
+        newly_added = [ref for ref in selected if ref.article_id not in existing_ids]
+        updated_queue = [*current.inflow_queue, *newly_added][-MAX_INFLOW_QUEUE_HISTORY:]
+        return TopStoryStock(
+            max_size=cap,
+            entries=list(selected),
+            inflow_queue=updated_queue,
+            inflow_total=current.inflow_total + len(newly_added),
+            drained_total=current.drained_total,
+            updated_at=utc_now_iso(),
+        )
+
+    return await storage.update_top_story_stock(_mutate)
 
 
 async def record_top_story_inflow(
@@ -177,3 +308,7 @@ async def drain_next_top_story(
 
     saved = await storage.update_top_story_stock(_mutate)
     return drained_box[0], saved
+
+
+# Public alias matching short drain terminology.
+drain_next_story = drain_next_top_story

@@ -6,9 +6,9 @@
 
 ## 1. System Overview
 
-**Outside-in Insights** implements a sustainable, long-running multi-agent research pattern on **Microsoft Foundry**. Five specialized AI agents collaborate across four **Microsoft Agent Framework (MAF)** workflows, pairing live reasoning models (`gpt-6.2-sol`) with a deterministic quality gate (**`Microsoft-Decision-1.1`** / `Decision-1.1`), grounded knowledge retrieval (**Foundry IQ** `azureBlob` + **Web IQ** `web`), durable state and instruction addendums (**Azure Blob Storage**), and a private single-page web experience (**Internal Azure Container Apps**).
+**Outside-in Insights** implements a sustainable, long-running multi-agent research pattern on **Microsoft Foundry**. Five specialized AI agents collaborate across five **Microsoft Agent Framework (MAF)** workflows, pairing live reasoning models (`gpt-6.2-sol`) and **Microsoft Web IQ** (via Foundry Responses API `web_search` over the Foundry private endpoint) with a deterministic citation validator and quality gate (**`Microsoft-Decision-1.1`** / `Decision-1.1`), strictly offline grounded knowledge retrieval (**Foundry IQ** `azureBlob` `outside-in-blob-ks` / `outside-in-research-kb`), durable state and instruction addendums (**Azure Blob Storage**), and a private single-page web experience (**Internal Azure Container Apps**).
 
-> **Live Model Requirement:** Running Outside-in Insights always requires live Microsoft Foundry LLMs (`OUTSIDE_IN_AGENT_MODE=real`, validated at API startup and enforced by Terraform). There is no fake or stub runtime mode for the application; deterministic mock fixtures exist strictly for isolated automated `pytest` unit tests.
+> **Live Model Requirement:** Running Outside-in Insights always requires live Microsoft Foundry LLMs (`OUTSIDE_IN_AGENT_MODE=real`, validated at API startup and enforced by Terraform). There is no fake or stub runtime mode for the application; deterministic mock fixtures (including a fake Responses client) exist strictly for isolated automated `pytest` unit tests.
 
 ### High-Level Architecture
 
@@ -26,21 +26,22 @@ flowchart TB
         subgraph ACAEnv["Internal ACA Environment"]
             Web["outside-in-web (nginx :8080)<br/>VNet HTTPS + Entra ID Built-in Auth<br/>Private IP: aca-private-static-ip<br/>SPA and Same-Origin /api Proxy"]
             API["outside-in-api (FastAPI + MAF :8000)<br/>Environment-Internal Ingress Only<br/>UAMI: outside-in-id"]
-            Jobs["4 Scheduled ACA Jobs (infra/jobs.tf)<br/>News Scout / Site Scout / Research Author: every 1 min (max 1 item)<br/>Podcast Producer: Sundays 08:00 UTC"]
+            Jobs["4 Scheduled ACA Jobs (infra/jobs.tf)<br/>News Scout (1 facet/run, 24h cooldown) / Site Scout (1 candidate/run)<br/>Research Author (offline cluster or 1 dev/run): every 1 min<br/>Podcast Producer: Sundays 08:00 UTC (top-7 re-rank + Trends to Watch)"]
             Web -->|Internal mesh /api| API
             Jobs -->|Internal mesh HTTP| API
         end
 
-        subgraph Workflows["4 MAF Workflows"]
-            W1["News Scout Workflow<br/>News Scout + Decision-1.1"]
+        subgraph Workflows["5 MAF Workflows"]
+            W1["News Scout Workflow<br/>Responses web_search + Decision-1.1"]
             W2["Trusted Source Scout<br/>Site Scout + Decision-1.1"]
-            W3["Research Author Workflow<br/>Research Author + Decision-1.1"]
+            W3["Research Author Workflow<br/>Offline Cluster/Draft + Citation Check + Decision-1.1"]
             W4["Feedback Provider Workflow<br/>Feedback Provider + Decision-1.1"]
+            W5["Podcast Producer Workflow<br/>Weekly Top-7 Re-rank + Trends + Speech TTS"]
         end
 
         subgraph PrivateServices["Private Link Azure Services"]
-            Foundry["Microsoft Foundry Account<br/>Project: outside-in-insights<br/>gpt-6.2-sol, Microsoft-Decision-1.1<br/>text-embedding-3-large"]
-            Search["Foundry IQ (Azure AI Search)<br/>Blob KS: outside-in-blob-ks<br/>Web IQ KS: outside-in-web-iq"]
+            Foundry["Microsoft Foundry Account<br/>Project: outside-in-insights<br/>gpt-6.2-sol + Responses API web_search (Web IQ)<br/>Microsoft-Decision-1.1, text-embedding-3-large, Speech HD"]
+            Search["Foundry IQ (Azure AI Search — Offline Only)<br/>Blob KS: outside-in-blob-ks<br/>Research KB: outside-in-research-kb<br/>(Legacy web KS/KB retired)"]
             Blob["Azure Storage Account<br/>Container: outside-in-insights<br/>publicNetworkAccess Disabled"]
             ACR["Azure Container Registry<br/>Private Pull via AcrPull"]
             KV["Azure Key Vault<br/>Private Link"]
@@ -53,22 +54,48 @@ flowchart TB
     API --> W2
     API --> W3
     API --> W4
-    W1 -->|Web IQ| Search
-    W2 -->|Web IQ| Search
-    W3 -->|Blob KB offline| Search
-    W1 -->|MI inference| Foundry
+    API --> W5
+    W1 -->|Responses web_search + MI inference| Foundry
     W2 -->|MI inference| Foundry
+    W3 -->|Blob KB offline| Search
     W3 -->|MI inference| Foundry
     W4 -->|MI inference| Foundry
-    W1 -->|Crawl state| Blob
-    W2 -->|Candidate sites| Blob
-    W3 -->|Research briefs| Blob
+    W5 -->|MI inference + Speech TTS| Foundry
+    W1 -->|Evidence Ledger + Companion Candidates| Blob
+    W2 -->|Trusted allowed_domains + Candidate Queue| Blob
+    W3 -->|Developments + Research briefs| Blob
     W4 -->|Goals, addendums| Blob
+    W5 -->|Weekly Top-7 episodes + MP3| Blob
     Search -->|MI indexing| Blob
     Web -.->|Image pull| ACR
     API -.->|Image pull| ACR
     Jobs -.->|Image pull| ACR
     API -.->|Optional secrets| KV
+```
+
+### Discovery-to-Briefing Data Flow
+
+```mermaid
+flowchart LR
+    G["Owner goals[] = facets"] --> NS
+    TS["Trusted Sites = allowed_domains"] --> NS
+    subgraph Online["Online — News Scout (1 due facet/run, 24h cooldown)"]
+        NS["Foundry Responses API web_search<br/>gpt-6.2-sol, allowed_domains <= 100"] --> Guard["Code Guardrails<br/>url_citation + trusted domain + dedupe"]
+        Guard --> L[("Evidence Ledger<br/>claim + quote + url_citation")]
+        NS --> OC["Open companion web_search<br/>no domain filter"]
+        OC --> C[("Companion Candidate Queue<br/>never Evidence Ledger")]
+    end
+    C --> TSS["Trusted Source Scout<br/>1 candidate/run, 24h cooldown"]
+    TSS --> TS
+    subgraph Offline["Offline — Research Author (Storage + Foundry IQ Research KB only)"]
+        L --> CL["Clustering Pass<br/>group across facets & 48h + Foundry IQ story_parent_id"]
+        CL --> D[("Development Stock")]
+        D --> W["Drafting Pass (1 dev/run, FIFO)<br/>2s / 2p / 2pg + claim-level References"]
+        W --> V["Deterministic Citation Validator<br/>+ Microsoft-Decision-1.1 Eval"]
+        V --> R["Rank: 0.6*breadth + 0.4*novelty<br/>Top Story of the Day"]
+    end
+    R --> UI["Today's News + References tab<br/>+ Story update badge"]
+    R --> P["Weekly Podcast Producer<br/>Re-rank week -> Top 7 + Trends to Watch"]
 ```
 
 ### ASCII Flow Summary
@@ -78,65 +105,70 @@ flowchart TB
               │
               ▼ (Corporate VPN / ExpressRoute or Azure Bastion / VNet Jump Host -> VNet)
               ▼ (Microsoft Entra ID sign-in via ACA Built-in Auth)
-  ┌─────────────────────────────────────────────────────────────────────┐
-  │ Internal ACA Environment (private static IP, ZERO Public IP)        │
-  │                                                                     │
-  │   outside-in-web (HTTPS VNet ingress, Entra ID Auth, nginx :8080)   │
-  │        │  GET /             -> React/Vite SPA                       │
-  │        │  /api/*            -> proxy_pass http://outside-in-api:80  │
-  │        ▼                                                            │
-  │   outside-in-api (internal-only ingress, FastAPI :8000, UAMI) ◄──── │ 3 Scheduled ACA Jobs
-  │        │                                                            │ (news_scout, research_author,
-  │        ├── Workflow Backend: local (in-process MAF) OR              │  trusted_site_scout via
-  │        │                     hosted (Foundry Hosted Agents)         │  http://outside-in-api)
-  │        ▼                                                            │
-  │   ┌──────────────────────────────────────────────────────────────┐  │
-  │   │  Primary Agent (gpt-6.2-sol) ──► Microsoft-Decision-1.1      │  │
-  │   │         ▲                              │   Evaluator         │  │
-  │   │         └──── Send back with reason ◄──┘ (if FAIL, <=3x)     │  │
-  │   │                              │ (if PASS)                     │  │
-  │   │                              ▼                               │  │
-  │   │                     Persist & Publish                        │  │
-  │   └──────────────────────────────────────────────────────────────┘  │
-  └───────────────┬──────────────────────┬──────────────────────────────┘
-                  │ Private Link         │ Private Link
-                  ▼                      ▼
-     [Foundry IQ + Web IQ]       [Azure Blob Storage]
-     - outside-in-web-iq (web)   - owner goals & core instructions
-     - outside-in-blob-ks        - live feedback addendums (per-agent)
-     - outside-in-web-kb         - crawled items & 3-day health tracker
-     - outside-in-research-kb    - live research briefs (2s/2p/2pg + References)
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │ Internal ACA Environment (private static IP, ZERO Public IP)            │
+  │                                                                         │
+  │   outside-in-web (HTTPS VNet ingress, Entra ID Auth, nginx :8080)       │
+  │        │  GET /             -> React/Vite SPA                           │
+  │        │  /api/*            -> proxy_pass http://outside-in-api:80      │
+  │        ▼                                                                │
+  │   outside-in-api (internal-only ingress, FastAPI :8000, UAMI) ◄──────── │ 4 Scheduled ACA Jobs
+  │        │                                                                │ (news_scout, research_author,
+  │        ├── Workflow Backend: local (in-process MAF) OR                  │  trusted_site_scout,
+  │        │                     hosted (Foundry Hosted Agents)             │  podcast_producer via
+  │        ▼                                                                │  http://outside-in-api)
+  │   ┌──────────────────────────────────────────────────────────────────┐  │
+  │   │  Primary Agent (gpt-6.2-sol)                                     │  │
+  │   │         │  [News Scout: Responses API web_search (Web IQ)]       │  │
+  │   │         ▼                                                        │  │
+  │   │  [Code Guardrails / Deterministic Citation Validator]            │  │
+  │   │         ▼                                                        │  │
+  │   │  Microsoft-Decision-1.1 Evaluator ──► Send back (FAIL, <=3x)     │  │
+  │   │         │ (PASS)                                                 │  │
+  │   │         ▼                                                        │  │
+  │   │  Persist & Publish (Evidence Ledger / Developments / Briefs /    │  │
+  │   │                     Weekly Top-7 Podcast + Trends to Watch)      │  │
+  │   └──────────────────────────────────────────────────────────────────┘  │
+  └───────────────┬──────────────────────┬─────────────────────────┬────────┘
+                  │ Private Link         │ Private Link            │ Private Link
+                  ▼                      ▼                         ▼
+     [Microsoft Foundry]      [Foundry IQ — Offline]     [Azure Blob Storage]
+     - gpt-6.2-sol +          - outside-in-blob-ks       - goals[] facets & addendums
+       Responses web_search   - outside-in-research-kb   - trusted allowed_domains
+       (Web IQ, <=100/chunk)  (web KS/KB retired)        - Evidence Ledger & Candidates
+     - Microsoft-Decision-1.1                            - Developments & live briefs
+     - Speech Neural HD TTS                              - Weekly top-7 podcast MP3s
 ```
 
 ### Agents & Workflow Contracts
 
-All five workflows follow the same **Primary Agent -> `Microsoft-Decision-1.1` Evaluator** bounded revision loop (`OUTSIDE_IN_MAX_REVISIONS=3`, up to 4 evaluation cycles): if the evaluator returns `NO` on any compliance criterion (format compliance, owner goal alignment, target language, adherence to core + feedback addendum instructions), the workflow feeds the critique back to the primary agent via MAF conditional edges until approved or capped. Workflow edges carry only lightweight storage paths (`WorkflowStart`, `DraftArtifactRef`, `EvalOutcomeRef`); primary agents and `EvalAgent` read and write artifacts via scoped MAF `@tool` bindings.
+All five workflows follow the same **Primary Agent → [Deterministic Code Guardrail / Citation Validator →] `Microsoft-Decision-1.1` Evaluator** bounded revision loop (`OUTSIDE_IN_MAX_REVISIONS=3`, up to 4 evaluation cycles): if a deterministic guardrail or the evaluator returns `NO` on any compliance criterion (citation integrity, format compliance, owner goal alignment, target language, adherence to core + feedback addendum instructions), the workflow feeds the critique back to the primary agent via MAF conditional edges until approved or capped. Workflow edges carry only lightweight storage paths (`WorkflowStart`, `DraftArtifactRef`, `EvalOutcomeRef`); primary agents and `EvalAgent` read and write artifacts via scoped MAF `@tool` bindings.
 
 | Agent | Workflow | Trigger / Schedule | Model | Knowledge / Data Access | Direct Internet | Primary Responsibility & Storage Artifacts |
 | --- | --- | --- | --- | --- | --- | --- |
-| **News Scout** | News Scout Workflow (`outside-in-news-scout`) | Scheduled ACA Job (`* * * * *`, every 1 min, max 1 item/run, idle = OK) + on-demand | `gpt-6.2-sol` | Web IQ (`outside-in-web-kb`, `kind: "web"`) + Blob Storage | **No** (Web IQ over Private Link) | Checks at most 1 due trusted site per minute (oldest-polled-first round-robin with cooldowns and single-flight lease), captures at most 1 new item, tracks visit history, and raises a UI alert + pauses retries after 3 consecutive unreachable days. |
-| **Trusted Source Scout** | Trusted Source Scout Workflow (`outside-in-trusted-site-scout`) | Scheduled ACA Job (`* * * * *`, every 1 min, max 1 candidate/run, idle = OK) + on-demand | `gpt-6.2-sol` | Web IQ (`outside-in-web-kb`, `kind: "web"`) + Blob Storage | **No** (Web IQ over Private Link) | Inspects at most 1 uninspected candidate domain per minute (24-hr candidate cooldown, single-flight lease), rejects AI-slop/plagiarism, auto-approves verified `.gov` domains, Fortune 500 TLS ↔ `.gov` filings, and depth/cap-bounded (`depth <= 1`, `cap <= 10`) parent-linked sites into Web IQ. |
-| **Research Author** | Research Author Workflow (`outside-in-research-author`) | Scheduled ACA Job (`* * * * *`, every 1 min, max 1 item/run, idle = OK) + on-demand | `gpt-6.2-sol` | Foundry IQ Blob KB (`outside-in-research-kb`, `kind: "azureBlob"`) + Blob Storage | **Never** (Strictly offline by design & network) | Drains at most 1 unprocessed blob item per minute in FIFO oldest-first order (exponential retry backoff + quarantine after 3 failures) into a 4-tab brief (`2 Sentences | 2 Paragraphs | 2 Pages | References`), ranks the daily Top Story, and flows it into the 7-story Podcast Stock. |
-| **Podcast Producer** | Podcast Producer Workflow (`outside-in-podcast-producer`) | Scheduled ACA Job (`0 8 * * 0`, Sundays 08:00 UTC) + on-demand | `gpt-6.2-sol` + Foundry Speech (`DragonHDV3Neural` / `MAI-Voice-2.1` / `DragonHDOmniLatestNeural`) | Blob Storage (Top-Story Stock, articles, Entra last user, voice rotation, MP3 audio) | **No** | Drains the bounded 7-story Top-Story Stock one story at a time, scripts a fresh personalized intro, **clear verbal & acoustic transitions between every consecutive story**, and warm closing, rotates US → UK → AUS Foundry voices, assembles a streamable MP3, retains 4 episodes, and cleans up orphaned segments. |
-| **Feedback Provider** | Feedback Provider Workflow (`outside-in-feedback-provider`) | **Event-driven** (single-turn owner UI submission) | `gpt-6.2-sol` | Blob Storage (goals + existing addendums) | **No** | Accepts single-turn feedback (per-article, per-site, or ad-hoc), routes it to the target agent(s) including `podcast_producer`, de-duplicates and resolves conflicting rules against core goals, writes addendum updates, and returns inclusion status plus a 1-paragraph impact assessment. |
-| **Evaluator & Trend Loop** | Embedded Gate in all 5 Workflows (`eval.py` + `helpers/eval_trends.py`) | Inline gate on every non-idle workflow run | `Microsoft-Decision-1.1` (`Decision-1.1` SystemOne API) + `gpt-6.2-sol` (trend reasoning) | Storage `@tool` reads (candidate draft, goals, addendums, `eval_trends/` stock) | **No** | Binary yes/no quality gate (max 4 cycles) that logs run-level outcomes into a 20-run sliding window per agent; when the same feedback theme recurs in `>= 11/20` runs, invokes `gpt-6.2-sol` to refine live instructions (with goal-drift/conflict guardrails + 10-run cooldown) and notifies the user with Revert/Acknowledge controls. |
+| **News Scout** | News Scout Workflow (`outside-in-news-scout`) | Scheduled ACA Job (`* * * * *`, max 1 due goal facet/run, 24h per-facet cooldown, idle = OK) + on-demand | `gpt-6.2-sol` (configurable reasoning effort, default `medium`) | Foundry Responses API `web_search` (Web IQ, `filters.allowed_domains` chunked `<= 100`, `include=["web_search_call.action.sources"]`) + Blob Storage | **No** (Foundry Private Endpoint; Web IQ executes server-side — see ADR-002) | Sweeps all trusted `allowed_domains` over the last 24h for 1 due goal facet (`goals[]`), enforces deterministic `url_citation` + trusted-domain guardrails + URL/claim-hash dedupe to write `EvidenceRecord`s to the Evidence Ledger, executes 1 open companion `web_search` feeding non-trusted cited domains solely to `CandidateInspectionRecord`, and records `tool_usage.web_search.num_requests`. |
+| **Trusted Source Scout** | Trusted Source Scout Workflow (`outside-in-trusted-site-scout`) | Scheduled ACA Job (`* * * * *`, max 1 candidate/run, 24h candidate cooldown, idle = OK) + on-demand | `gpt-6.2-sol` | Blob Storage (Companion Candidate Queue + outbound-link candidates + trusted `allowed_domains`; legacy Foundry IQ web KS/KB retired) | **No** | Vets at most 1 eligible candidate domain per minute from open-companion search results and trusted outbound links, rejects AI-slop/plagiarism, auto-approves verified `.gov` domains, Fortune 500 TLS ↔ `.gov` filings, and depth/cap-bounded (`depth <= 1`, `cap <= 10`) parent-linked sites directly into trusted `allowed_domains`. |
+| **Research Author** | Research Author Workflow (`outside-in-research-author`) | Scheduled ACA Job (`* * * * *`, offline clustering of 1 sweep or drafting max 1 development/run, idle = OK) + on-demand | `gpt-6.2-sol` | Foundry IQ Research KB (`outside-in-research-kb` → `outside-in-blob-ks`, `kind: "azureBlob"`) + Blob Storage | **Never** (Strictly offline by design, tool bindings, & network) | Two passes: (1) clusters new Evidence Ledger records across facets & ~48h developments and links prior coverage via Foundry IQ (`story_parent_id`, no novelty penalty); (2) drafts 1 pending `Development` per run (FIFO oldest-first, exponential backoff + quarantine after 3 failures) into `2 Sentences \| 2 Paragraphs \| 2 Pages \| References`, gated by the **deterministic code citation validator** before `Decision-1.1` eval, ranked by `0.6*breadth + 0.4*novelty` (Top Story of the Day = day's highest-ranked development). |
+| **Podcast Producer** | Podcast Producer Workflow (`outside-in-podcast-producer`) | Scheduled ACA Job (`0 8 * * 0`, Sundays 08:00 UTC) + on-demand | `gpt-6.2-sol` + Foundry Speech (`DragonHDV3Neural` / `MAI-Voice-2.1` / `DragonHDOmniLatestNeural`) | Blob Storage (week's developments, research briefs, Entra last user, voice rotation, MP3 audio) | **No** | Re-ranks the week's developments to the **top 7** (`novelty × breadth`), authors an offline citation-validated closing **"Trends to Watch"** segment, scripts a personalized intro, **clear verbal & acoustic transitions between every consecutive story**, and warm sign-off, rotates US → UK → AUS Foundry voices, assembles a streamable MP3, retains 4 episodes, and cleans up orphaned segments. |
+| **Feedback Provider** | Feedback Provider Workflow (`outside-in-feedback-provider`) | **Event-driven** (single-turn owner UI submission) | `gpt-6.2-sol` | Blob Storage (goals + existing addendums) | **No** | Accepts single-turn feedback (per-article, per-site, per-podcast, or ad-hoc), routes it to the target agent(s) including `podcast_producer`, de-duplicates and resolves conflicting rules against core goals, writes addendum updates, and returns inclusion status plus a 1-paragraph impact assessment. |
+| **Evaluator & Trend Loop** | Embedded Gate in all 5 Workflows (`eval.py` + `helpers/eval_trends.py`) | Inline gate on every non-idle workflow run | `Microsoft-Decision-1.1` (`Decision-1.1` SystemOne API) + `gpt-6.2-sol` (trend reasoning) | Storage `@tool` reads (candidate draft, goals, addendums, `eval_trends/` stock) | **No** | Binary yes/no quality gate (max 4 cycles; preceded by deterministic citation validation for Research Author & Podcast Trends to Watch) that logs run-level outcomes into a 20-run sliding window per agent; when the same feedback theme recurs in `>= 11/20` runs, invokes `gpt-6.2-sol` to refine live instructions (with goal-drift/conflict guardrails + 10-run cooldown) and notifies the user with Revert/Acknowledge controls. |
 
 ### Scheduled Automation & Live-Only Content
 
-- **Scheduled Azure Container Apps Jobs (`infra/jobs.tf`):** Four `azurerm_container_app_job` resources (`schedule_trigger_config`, `parallelism = 1`, `replica_completion_count = 1`) automate continuous single-item discovery, offline synthesis, and weekly podcast production inside the shared internal ACA environment with **zero Public IPs** and **zero extra container images** (see [**Systems Thinking Design Philosophy**](DESIGN_PHILOSOPHY.md)):
-  - **News Scout (`news-scout-job`)**: `* * * * *` (every minute, `OUTSIDE_IN_JOB_MAX_ITEMS=1`, `replica_retry_limit = 0`, clean idle exit `0`)
-  - **Research Author (`research-author-job`)**: `* * * * *` (every minute, `OUTSIDE_IN_JOB_MAX_ITEMS=1`, `replica_retry_limit = 0`, clean idle exit `0`)
-  - **Trusted Source Scout (`site-scout-job`)**: `* * * * *` (every minute, `OUTSIDE_IN_JOB_MAX_ITEMS=1`, `replica_retry_limit = 0`, clean idle exit `0`)
-  - **Podcast Producer (`podcast-producer-job`)**: `0 8 * * 0` (weekly Sundays at 08:00 UTC, 900s timeout, `replica_retry_limit = 1`)
+- **Scheduled Azure Container Apps Jobs (`infra/jobs.tf`):** Four state-pinned `azurerm_container_app_job` resources (`news_scout`, `research_author`, `trusted_site_scout`, `podcast_producer`; `schedule_trigger_config`, `parallelism = 1`, `replica_completion_count = 1`) automate continuous single-unit discovery, offline clustering/synthesis, candidate vetting, and weekly podcast production inside the shared internal ACA environment with **zero Public IPs** and **zero extra container images** (see [**Systems Thinking Design Philosophy**](DESIGN_PHILOSOPHY.md)):
+  - **News Scout (`news-scout-job`)**: `* * * * *` (every minute, `OUTSIDE_IN_JOB_MAX_ITEMS=1`, executes at most 1 due goal facet sweep/run with `OUTSIDE_IN_FACET_SWEEP_COOLDOWN_HOURS=24`, `replica_retry_limit = 0`, clean idle exit `0`)
+  - **Research Author (`research-author-job`)**: `* * * * *` (every minute, `OUTSIDE_IN_JOB_MAX_ITEMS=1`, strictly offline clustering of 1 completed sweep or drafting max 1 development/run, `replica_retry_limit = 0`, clean idle exit `0`)
+  - **Trusted Source Scout (`site-scout-job`)**: `* * * * *` (every minute, `OUTSIDE_IN_JOB_MAX_ITEMS=1`, vets max 1 candidate domain/run from companion search + trusted outbound links, `replica_retry_limit = 0`, clean idle exit `0`)
+  - **Podcast Producer (`podcast-producer-job`)**: `0 8 * * 0` (weekly Sundays at 08:00 UTC, 900s timeout, `replica_retry_limit = 1`, re-ranks the week's developments to top 7 + citation-validated Trends to Watch)
   - **Feedback Provider** remains strictly **event-driven**, invoked synchronously from the web UI whenever the owner submits feedback.
-  - Each job reuses `outside-in-api`'s image (`local.api_effective_image`), workload UAMI (`outside-in-id`), and private ACR, running `python -m outside_in_agents.helpers.job_runner --workflow <workflow>` against `OUTSIDE_IN_API_BASE_URL=http://outside-in-api` over the internal ACA mesh. All schedules and `enable_scheduled_jobs` are configurable via `infra/variables.tf`.
-- **Zero Seeded Demo Articles & 4-Tab Attribution:** Storage initialization seeds only **Owner Goals** and initial **trusted Web IQ sites**—never demo or placeholder articles. Every brief on Today's News is live-authored by the Research Author workflow and exposes a 4-tab view (**`2 Sentences | 2 Paragraphs | 2 Pages | References`**) so owners can inspect depth progressively and verify grounded source citations.
+  - Each job reuses `outside-in-api`'s image (`local.api_effective_image`), workload UAMI (`outside-in-id`), and private ACR, running `python -m outside_in_agents.helpers.job_runner --workflow <workflow>` against `OUTSIDE_IN_API_BASE_URL=http://outside-in-api` over the internal ACA mesh. All schedules, `web_search_reasoning_effort`, `facet_sweep_cooldown_hours`, `web_search_max_allowed_domains`, and `enable_scheduled_jobs` are configurable via `infra/variables.tf`.
+- **Zero Seeded Demo Articles & Claim-Level 4-Tab Attribution:** Storage initialization seeds only **Owner Goals** (`goals[]`) and initial **trusted `allowed_domains` sites**—never demo or placeholder articles. Every brief on Today's News is live-authored from clustered `EvidenceRecord`s across a 4-tab view (**`2 Sentences | 2 Paragraphs | 2 Pages | References`**), displaying per-claim citations with `"quoted by agent from source"` quotes, source links across all contributing pages, and a `"Story update"` badge when linked to an earlier development (`story_parent_id`). Legacy `CrawlItem`-based articles remain readable.
 
 ### Switchable Workflow Execution (`local` vs. `hosted`)
 
 `outside-in-api` abstracts workflow execution behind `OUTSIDE_IN_WORKFLOW_BACKEND` (configured via Terraform `workflow_backend`). Both execution modes invoke live Microsoft Foundry models over Entra ID authentication:
-- **`local`** (default during bootstrap): Runs the four MAF workflows in-process inside `outside-in-api`, calling Microsoft Foundry (`gpt-6.2-sol`, `Microsoft-Decision-1.1`), Foundry IQ / Web IQ, and Azure Storage over Private Link using the `outside-in-id` user-assigned managed identity.
-- **`hosted`**: Invokes the four **Foundry Hosted Agents** (`outside-in-news-scout`, `outside-in-trusted-site-scout`, `outside-in-research-author`, `outside-in-feedback-provider`) deployed into the `outside-in-insights` Foundry project over Private Link using the `Foundry Agent Consumer` RBAC role.
+- **`local`** (default during bootstrap): Runs the five MAF workflows in-process inside `outside-in-api`, calling Microsoft Foundry (`gpt-6.2-sol` + Responses API `web_search`, `Microsoft-Decision-1.1`, Speech TTS), offline Foundry IQ (`outside-in-research-kb`), and Azure Storage over Private Link using the `outside-in-id` user-assigned managed identity.
+- **`hosted`**: Invokes the five **Foundry Hosted Agents** (`outside-in-news-scout`, `outside-in-trusted-site-scout`, `outside-in-research-author`, `outside-in-feedback-provider`, `outside-in-podcast-producer`) deployed into the `outside-in-insights` Foundry project over Private Link using the `Foundry Agent Consumer` RBAC role.
 
 ---
 
@@ -173,7 +205,47 @@ Choosing **Internal Azure Container Apps** keeps both web and API tiers 100% off
 
 ---
 
-## 3. Enterprise Private Link & Hub-and-Spoke Networking
+## 3. ADR-002: Web IQ Discovery via Microsoft Foundry Responses API `web_search`
+
+### Status
+**Accepted** — Retire the legacy Foundry IQ `web` Knowledge Source/Base (`outside-in-web-iq` / `outside-in-web-kb`) for News Scout and Trusted Source Scout. Run online discovery directly via Microsoft Foundry Responses API `web_search` (powered by **Microsoft Web IQ**) using `gpt-6.2-sol` over the existing Foundry Private Endpoint. Keep Foundry IQ `azureBlob` (`outside-in-blob-ks` / `outside-in-research-kb`) exclusively for strictly offline Research Author grounding and prior-story linking.
+
+### Context & Problem with Legacy Foundry IQ `web` Knowledge Source
+The initial implementation queried an Azure AI Search `kind: "web"` knowledge source (`outside-in-web-iq` / `outside-in-web-kb`, backed by Bing Custom Search) via the `retrieve` API:
+- **Shallow per-site polling:** News Scout polled 1 site per minute, requested only the top 3 hits for a generic query, and passed no time-window constraint.
+- **Unenforced domain scoping:** The per-site domain acted as a text query hint rather than a strict domain filter.
+- **Weak provenance & fragmented briefs:** Results arrived as LLM-summarized snippets rather than claim-level quotes with verified URL annotations, `published_at` fell back to crawl time, and every retrieved page turned into its own isolated brief with no multi-page clustering into developments.
+
+### Decision
+1. **Direct Foundry Responses API `web_search` (Web IQ):** News Scout calls the existing `/openai/v1/` Responses API client (Entra ID Managed Identity, zero API keys) on the shared Foundry Private Endpoint with:
+   - `tools=[{"type": "web_search", "filters": {"allowed_domains": [...]}}]` (automatically chunked at `OUTSIDE_IN_WEB_SEARCH_MAX_ALLOWED_DOMAINS=100` when the active trusted list exceeds 100 domains),
+   - Reasoning model `gpt-6.2-sol` with configurable reasoning effort (`OUTSIDE_IN_WEB_SEARCH_REASONING_EFFORT`, default `"medium"`),
+   - `include=["web_search_call.action.sources"]` to inspect every consulted URL alongside cited URLs, and
+   - A single-call hybrid output contract (inline-cited bullets + fenced JSON block) returning both native `url_citation` annotations and structured claim entries.
+2. **Daily Facet Sweeps & Claim-Level Code Guardrails:** News Scout keeps the 1-minute ACA job tick and single-flight lease, executing at most **1 due owner goal facet (`goals[]`) per run** with a **24-hour per-facet cooldown** (`OUTSIDE_IN_FACET_SWEEP_COOLDOWN_HOURS=24`). Because `web_search` has no native freshness filter, the 24h window is prompt-enforced and actual novelty is enforced by deduplicating against the Evidence Ledger (URL + claim hash). **Deterministic code guardrails** persist an `EvidenceRecord` only if (a) its URL appears in the response's `url_citation` annotations and (b) its normalized domain matches the approved trusted `allowed_domains` list (subdomain-aware); uncited or non-trusted-only claims are dropped. Every sweep captures `tool_usage.web_search.num_requests` for cost/request tracking.
+3. **Isolated Open Companion Search for Source Discovery:** After a facet sweep, News Scout runs **1 unrestricted companion `web_search`** on the facet's top development hints. Cited domains that are neither trusted nor blocked are written exclusively to the `CandidateInspectionRecord` queue for Trusted Source Scout — **never** to the Evidence Ledger.
+4. **Offline Clustering, Citation Validation, and Weekly Re-Ranking:** Research Author remains 100% offline (Azure Blob Storage + Foundry IQ Research KB `outside-in-research-kb` → `outside-in-blob-ks` only), clustering `EvidenceRecord`s into `Development`s across facets and ~48h lookback, linking prior coverage (`story_parent_id`) without reducing novelty, enforcing a **deterministic code citation validator** before `Microsoft-Decision-1.1` eval, ranking by `0.6*breadth + 0.4*novelty`, and feeding weekly end-of-week Top-7 re-ranking plus a citation-validated **"Trends to Watch"** podcast segment.
+
+### Phase 0 Lab Validation Summary (Verified Inside Private ACA)
+Before implementing the redesign, all six assumptions were validated live inside the private Azure Container Apps environment (`deny-internet-outbound`):
+1. **Private-network viability:** `web_search` succeeded from the private ACA environment over the Microsoft Foundry Private Endpoint (`/openai/v1/`, Entra Managed Identity, zero API keys), with no blocking Azure Policy.
+2. **Reasoning model compatibility:** `gpt-6.2-sol` supported both `web_search` and `reasoning={"effort": "medium"}` in the Responses API.
+3. **Domain filter cap & subdomain semantics:** Exact `filters.allowed_domains` hard limit is **100 domains** per call (101 returns HTTP `400`). Apex domains match `www.` and subdomains automatically (verified for `insurancejournal.com` → `www.insurancejournal.com`, `sec.gov` → `www.sec.gov`, `fema.gov` → `www.fema.gov`).
+4. **Consulted source visibility:** `include=["web_search_call.action.sources"]` succeeded and returned the full set of consulted source URLs across `web_search_call` items.
+5. **Cost & request telemetry:** `tool_usage.web_search.num_requests` is returned directly in the Responses API payload (sample lab facet sweep observed 16 search requests across 6 `web_search_call` actions, ~43k input / ~1k output tokens).
+6. **Single-call hybrid output:** Inline-cited prose bullets paired with a fenced JSON block reliably produced both native `url_citation` annotations and structured claim records in a single Responses API request.
+
+### Compliance, Policy & Provenance Caveats
+
+> **Azure Compliance Boundary:** Per Microsoft documentation, queries and prompts sent to Microsoft Web IQ through Foundry `web_search` **leave the Azure compliance boundary** for server-side web search processing, even though API transport from ACA stays on the Microsoft Foundry Private Endpoint. Owner goals and facet queries sent to News Scout must therefore contain only non-confidential topic descriptions, never regulated, customer-private, or internal-only data. Research Author runs strictly offline (Azure Storage + Foundry IQ Research KB only) so internal corpus synthesis never leaves the Azure compliance boundary.
+
+> **Tenant / Subscription Policy Control & Documented Fallback:** Enterprise tenant or subscription administrators can disable Foundry `web_search` via Azure Policy or Foundry governance settings. If `web_search` is disabled or policy-blocked in a target environment, do not open broad outbound Internet access from the ACA subnet; the documented fallback is narrow, explicitly allowlisted outbound egress to `api.microsoft.ai`.
+
+> **Model-Extracted Quote Provenance:** Web IQ through Foundry does not return raw verbatim source passages, and containers enforce `OUTSIDE_IN_ALLOW_DIRECT_INTERNET=false` (no direct page fetch), so quotes stored in `EvidenceRecord` cannot be mechanically diffed against raw HTML at ingest time. Every quote is therefore labeled **"quoted by agent from source"** in the Today's News References tab (with an optional future enhancement to run targeted `find_in_page` verification for top-ranked developments only).
+
+---
+
+## 4. Enterprise Private Link & Hub-and-Spoke Networking
 
 ### Hub-and-Spoke Private Link Topology
 
@@ -198,7 +270,7 @@ flowchart LR
 
     subgraph SpokeVNet["Spoke VNet (spoke-cidr)"]
         subgraph ACASubnet["ACA Subnet (no egress)"]
-            JobsApp["Scheduled ACA Jobs<br/>News, Research, Site Scout"]
+            JobsApp["4 Scheduled ACA Jobs<br/>News, Research, Site Scout, Podcast"]
             WebApp["outside-in-web<br/>HTTPS 443 to 8080 + Entra ID<br/>IP: aca-private-static-ip"]
             ApiApp["outside-in-api<br/>Internal-only 80 to 8000<br/>ALLOW_DIRECT_INTERNET=false"]
             JobsApp -->|Internal mesh HTTP| ApiApp
@@ -206,8 +278,8 @@ flowchart LR
         end
 
         subgraph PESubnet["Private Endpoints Subnet"]
-            PEFoundry["PE: Microsoft Foundry"]
-            PESearch["PE: Foundry IQ / Web IQ"]
+            PEFoundry["PE: Microsoft Foundry<br/>(LLMs + Responses web_search + Speech)"]
+            PESearch["PE: Foundry IQ (Offline Blob KB)"]
             PEBlob["PE: Azure Blob Storage"]
             PEACR["PE: Azure Container Registry"]
             PEKV["PE: Azure Key Vault"]
@@ -233,24 +305,24 @@ Outside-in Insights deploys into an existing `<azure-region>` Hub-and-Spoke land
 
 | Shared Azure Resource | Private DNS Zone | Public Network Access | Workload Usage |
 | --- | --- | --- | --- |
-| **Microsoft Foundry Account** (`<your-foundry-account>`) | `privatelink.cognitiveservices.azure.com`, `privatelink.openai.azure.com`, `privatelink.services.ai.azure.com` | Disabled | Hosts project `outside-in-insights` plus deployments `gpt-6.2-sol`, `Microsoft-Decision-1.1` (`Decision-1.1`), `text-embedding-3-large`, and optional Foundry Hosted Agents. |
-| **Azure Storage Account** (`<your-storage-account>`) | `privatelink.blob.core.windows.net` | Disabled | Hosts container `outside-in-insights` created via ARM control plane (`azapi_resource`) so Terraform succeeds without blob data-plane Internet exposure. |
-| **Foundry IQ / Azure AI Search** (`<your-search-service>`) | `privatelink.search.windows.net` | Disabled | Hosts `outside-in-blob-ks` (`azureBlob`), `outside-in-web-iq` (`web`), `outside-in-research-kb`, and `outside-in-web-kb`. |
+| **Microsoft Foundry Account** (`<your-foundry-account>`) | `privatelink.cognitiveservices.azure.com`, `privatelink.openai.azure.com`, `privatelink.services.ai.azure.com` | Disabled | Hosts project `outside-in-insights` plus deployments `gpt-6.2-sol` (including Responses API `web_search` / Web IQ), `Microsoft-Decision-1.1` (`Decision-1.1`), `text-embedding-3-large`, Speech HD TTS, and optional Foundry Hosted Agents. |
+| **Azure Storage Account** (`<your-storage-account>`) | `privatelink.blob.core.windows.net` | Disabled | Hosts container `outside-in-insights` created via ARM control plane (`azapi_resource`) for goals, `allowed_domains`, Evidence Ledger, Companion Candidate Queue, Developments, briefs, and podcast MP3s. |
+| **Foundry IQ / Azure AI Search** (`<your-search-service>`) | `privatelink.search.windows.net` | Disabled | Hosts **`outside-in-blob-ks`** (`azureBlob`) and **`outside-in-research-kb`** exclusively for strictly offline Research Author grounding & prior-story linking (legacy `outside-in-web-iq` and `outside-in-web-kb` are retired). |
 | **Azure Container Registry** (`<your-acr-name>`) | `privatelink.azurecr.io` | Disabled | Stores immutable `outside-in-api` and `outside-in-web` container images pulled via `AcrPull` by `outside-in-id`. |
-| **Azure Key Vault** (`<your-key-vault>`) | `privatelink.vaultcore.azure.net` | Disabled | Available for optional future operator secrets via `Key Vault Secrets User`; core runtime requires zero static secrets. |
-| **Internal ACA Environment** (`<your-aca-environment>`) | `<your-aca-domain>.<azure-region>.azurecontainerapps.io` | Internal VNet only (`<aca-private-static-ip>`) | Hosts `outside-in-web` (VNet HTTPS ingress) and `outside-in-api` (environment-internal ingress). |
+| **Azure Key Vault** (`<your-key-vault>`) | `privatelink.vaultcore.azure.net` | Disabled | Stores Entra auth client secret (optional) and future operator secrets via `Key Vault Secrets User`; core runtime requires zero static secrets. |
+| **Internal ACA Environment** (`<your-aca-environment>`) | `<your-aca-domain>.<azure-region>.azurecontainerapps.io` | Internal VNet only (`<aca-private-static-ip>`) | Hosts `outside-in-web` (VNet HTTPS ingress), `outside-in-api` (environment-internal ingress), and the 4 scheduled ACA Jobs. |
 
 ### Data-Plane Isolation & Web IQ Over Private Link
 
-A core architectural invariant of Outside-in Insights is that **News Scout** and **Trusted Source Scout** gather public web intelligence from approved domains, while **Research Author** never touches the Internet—all inside a workload subnet enforcing **`deny-internet-outbound`**:
+A core architectural invariant of Outside-in Insights is that **News Scout** gathers public web intelligence from approved domains, while **Research Author** never touches the Internet or Web IQ—all inside a workload subnet enforcing **`deny-internet-outbound`**:
 
-- **Why Web IQ keeps News Scout & Trusted Source Scout 100% over Private Link:**
+- **Why Foundry `web_search` keeps News Scout containers 100% off direct Internet egress:**
   - `infra/apps.tf` sets `OUTSIDE_IN_ALLOW_DIRECT_INTERNET=false` on `outside-in-api`. The containers make **zero** outbound connections to the public Internet.
-  - Instead, News Scout and Trusted Source Scout query **Web IQ** (`kind: "web"` Knowledge Source `outside-in-web-iq` attached to `outside-in-web-kb`) over the private Foundry IQ endpoint (`https://<your-search-service>.search.windows.net` -> `privatelink.search.windows.net`).
-  - Microsoft's managed Foundry IQ / Web IQ service executes domain-filtered web retrieval service-side against the owner's approved trusted-domain list and returns grounded citations back over Private Link.
+  - News Scout invokes **Microsoft Web IQ** via the Foundry Responses API `web_search` tool over the private Microsoft Foundry endpoint (`/openai/v1/` → `privatelink.openai.azure.com` / `privatelink.services.ai.azure.com`), passing `filters.allowed_domains` (chunked `<= 100` domains).
+  - Microsoft's managed Foundry / Web IQ service executes domain-filtered web retrieval server-side and returns `url_citation` annotations and `action.sources` back over Private Link (see [ADR-002](#3-adr-002-web-iq-discovery-via-microsoft-foundry-responses-api-web_search) for the Azure compliance-boundary notice and policy fallback).
 - **Why Research Author has zero Internet access by construction:**
-  - Research Author is wired strictly to the Blob-backed Knowledge Base (`outside-in-research-kb` -> `outside-in-blob-ks` over `outside-in-insights` blob container) and Azure Blob Storage.
-  - Even if a prompt attempted to instruct Research Author to fetch a URL, it has neither a Web IQ tool binding nor outbound Internet routing from the ACA subnet.
+  - Research Author is wired strictly to the Blob-backed Knowledge Base (`outside-in-research-kb` → `outside-in-blob-ks` over `outside-in-insights` blob container) and Azure Blob Storage.
+  - Even if a prompt attempted to instruct Research Author to fetch a URL or search the web, it has neither a `web_search` tool binding nor outbound Internet routing from the ACA subnet.
 
 ### Private Access & DNS Resolution
 
@@ -260,7 +332,7 @@ A core architectural invariant of Outside-in Insights is that **News Scout** and
 
 ---
 
-## 4. Security, Identity & Supply Chain
+## 5. Security, Identity & Supply Chain
 
 ### 100% Entra ID Managed Identity RBAC
 
@@ -268,16 +340,16 @@ Outside-in Insights runs with **zero storage account keys**, **zero Foundry API 
 
 | Principal | Scope | Role / Role Definition ID | Purpose (Least Privilege) |
 | --- | --- | --- | --- |
-| `outside-in-id` (Workload UAMI) | Shared ACR | `AcrPull` | Pull private container images for `outside-in-api`, `outside-in-web`, and the 3 scheduled ACA Jobs. |
-| `outside-in-id` (Workload UAMI) | Container `outside-in-insights` | `Storage Blob Data Contributor` | Read/write goals, articles, feedback addendums, crawl state; isolated from sibling containers in the storage account. |
-| `outside-in-id` (Workload UAMI) | Shared Foundry Account | `Cognitive Services OpenAI User` + `Cognitive Services User` | Invoke `gpt-6.2-sol` and `text-embedding-3-large` via Entra ID tokens. |
+| `outside-in-id` (Workload UAMI) | Shared ACR | `AcrPull` | Pull private container images for `outside-in-api`, `outside-in-web`, and the 4 scheduled ACA Jobs. |
+| `outside-in-id` (Workload UAMI) | Container `outside-in-insights` | `Storage Blob Data Contributor` | Read/write goals, `allowed_domains`, Evidence Ledger, Candidate Queue, Developments, briefs, addendums, and podcast MP3s; isolated from sibling containers in the storage account. |
+| `outside-in-id` (Workload UAMI) | Shared Foundry Account | `Cognitive Services OpenAI User` + `Cognitive Services User` + `Cognitive Services Speech User` | Invoke `gpt-6.2-sol` (including Responses API `web_search`), `text-embedding-3-large`, and Speech HD TTS via Entra ID tokens. |
 | `outside-in-id` (Workload UAMI) | Shared Foundry Account | Custom Role `outside-in-decision-model-invoke` (`Microsoft.CognitiveServices/accounts/AIServices/providers/action`) | Single least-privilege dataAction required to invoke `Microsoft-Decision-1.1` (`Decision-1.1`) without granting broad account contributor rights. |
 | `outside-in-id` (Workload UAMI) | Foundry Project `outside-in-insights` | `Foundry User` (`53ca6127-db72-4b80-b1b0-d745d6d5456d`) + `Foundry Agent Consumer` (`eed3b665-ab3a-47b6-8f48-c9382fb1dad6`) | Access project APIs and invoke Foundry Hosted Agents when `workflow_backend = "hosted"`. |
-| `outside-in-id` (Workload UAMI) | Shared AI Search (Foundry IQ) | `Search Index Data Contributor` + `Search Service Contributor` | Query Foundry IQ / Web IQ knowledge bases and synchronize owner-approved trusted domains into Web IQ. |
-| `outside-in-id` (Workload UAMI) | Shared Key Vault | `Key Vault Secrets User` | Read-only access to optional future secrets without key/certificate management rights. |
-| Foundry Project SystemAssigned MI | Container `outside-in-insights`, Shared Foundry Account, Foundry Project, Shared AI Search | `Storage Blob Data Contributor`, `Cognitive Services OpenAI User`, `Cognitive Services User`, `outside-in-decision-model-invoke`, `Foundry User`, `Search Index Data Contributor`, `Search Service Contributor` | Enables project-managed operations, Foundry IQ connections, and Hosted Agent orchestration. |
+| `outside-in-id` (Workload UAMI) | Shared AI Search (Foundry IQ) | `Search Index Data Contributor` + `Search Service Contributor` | Query the offline Foundry IQ Research KB (`outside-in-research-kb`) for Research Author prior-story linking and corpus grounding. |
+| `outside-in-id` (Workload UAMI) | Shared Key Vault | `Key Vault Secrets User` | Read-only access to Entra client secret or future operator secrets without key/certificate management rights. |
+| Foundry Project SystemAssigned MI | Container `outside-in-insights`, Shared Foundry Account, Foundry Project, Shared AI Search | `Storage Blob Data Contributor`, `Cognitive Services OpenAI User`, `Cognitive Services User`, `Cognitive Services Speech User`, `outside-in-decision-model-invoke`, `Foundry User`, `Search Index Data Contributor`, `Search Service Contributor` | Enables project-managed operations, Foundry IQ connections, and Hosted Agent orchestration. |
 | Hosted Agent MIs (`var.hosted_agent_identities`) | Container `outside-in-insights`, Shared Foundry Account, Foundry Project, Shared AI Search | Same least-privilege runtime set as project MI | Supports independent per-workflow Entra identities once Hosted Agents are published. |
-| Shared AI Search MI (`var.search_managed_identity_principal_id`) | Container `outside-in-insights` | `Storage Blob Data Contributor` | Allows Foundry IQ (`azureBlob` Knowledge Source) to index curated blobs using managed identity with zero storage keys. |
+| Shared AI Search MI (`var.search_managed_identity_principal_id`) | Container `outside-in-insights` | `Storage Blob Data Contributor` | Allows Foundry IQ (`azureBlob` Knowledge Source `outside-in-blob-ks`) to index curated blobs using managed identity with zero storage keys. |
 | Optional Operator (`var.operator_principal_object_id`) | Foundry Project + Container `outside-in-insights` | `Foundry User`, `Azure AI Project Manager` (`eadc314b-1a2d-4efa-be10-5d325db5065e`), `Storage Blob Data Contributor` | Operator administration of the Foundry project and blob container over private VNet access. |
 
 ### End-User Authentication (ACA Built-in Microsoft Entra ID Auth)
@@ -300,18 +372,18 @@ Outside-in Insights runs with **zero storage account keys**, **zero Foundry API 
   - Local CI enforces `pip check` + `pip-audit` for Python dependencies and `npm audit --omit=dev --audit-level=high` for production web dependencies prior to image builds and deployment.
 - **SSRF & Input Defenses:**
   - Owner-submitted and agent-discovered URLs are validated by `api/app/security.py` (strict `https://` scheme allowlist, rejection of loopback, link-local, RFC 1918 private, and cloud metadata IP ranges, plus strict domain normalization).
-  - In Azure, `OUTSIDE_IN_ALLOW_DIRECT_INTERNET=false` combined with the `deny-internet-outbound` subnet NSG enforces a hard network boundary: external content enters solely through Web IQ over Private Link.
+  - In Azure, `OUTSIDE_IN_ALLOW_DIRECT_INTERNET=false` combined with the `deny-internet-outbound` subnet NSG enforces a hard network boundary: external web discovery flows exclusively through Microsoft Foundry Responses API `web_search` over the Foundry Private Endpoint, and deterministic code guardrails discard any claim lacking a verified `url_citation` annotation on a normalized trusted domain.
 - **Public-Repo Hygiene:**
   - `.gitignore` excludes `.env`, `*.tfvars` (except `infra/terraform.tfvars.example`), `*.tfstate*`, `*.tfplan`, `.npmrc`, `pip.ini`, keys/certificates, and local data directories.
   - `scripts/Test-SecretHygiene.ps1` scans every tracked and stageable file for private keys, npm/storage/SAS/bearer tokens, personal user paths, private RFC 1918 IPs, and real subscription GUID paths (plus optional gitignored `.secret-hygiene.local.json` environment blocklists).
 
 ---
 
-## 5. Local CI/CD Pipeline (No GitHub Actions)
+## 6. Local CI/CD Pipeline (No GitHub Actions)
 
 Because the deployment targets (ACR, Internal ACA, Microsoft Foundry, Storage, and Foundry IQ) sit strictly behind Azure Private Link, **GitHub-hosted runners cannot reach deployment endpoints** without relaxing the zero-trust network boundary. All CI validation and CD deployment gates therefore execute locally via PowerShell and Python scripts (verified by local CI to have zero `.github/workflows` files); organizations operating self-hosted VNet runners can invoke the same scripts directly.
 
-While running the application itself always requires live Microsoft Foundry LLMs, the automated **`pytest` unit tests** inside `scripts/Invoke-LocalCI.ps1` execute against **isolated deterministic mock fixtures** so local CI validates workflow logic, evaluator gating, SSRF defenses, and API contracts without consuming live inference tokens or requiring Azure credentials.
+While running the application itself always requires live Microsoft Foundry LLMs, the automated **`pytest` unit tests** inside `scripts/Invoke-LocalCI.ps1` execute against **isolated deterministic mock fixtures** (including a fake Responses API client for `web_search` sweeps) so local CI validates workflow logic, citation guardrails, evaluator gating, SSRF defenses, and API contracts without consuming live inference tokens or requiring Azure credentials.
 
 ### Pipeline Stages
 
@@ -338,17 +410,17 @@ While running the application itself always requires live Microsoft Foundry LLMs
   Stage 4: Controlled Deployment       scripts/Deploy-OutsideInLab.ps1
     ├── Step=Plan      -> terraform plan -var-file=infra/terraform.tfvars -out=tfplan
     ├── Step=Terraform -> terraform apply tfplan (bootstrap -> immutable digests)
-    ├── Provision-FoundryIQ.py         (create/update Blob KS, Web IQ KS, KBs via Entra ID)
+    ├── Provision-FoundryIQ.py         (create/update offline Blob KS & Research KB via Entra ID; legacy web KS/KB retired)
     └── Optional: publish Foundry Hosted Agents & set workflow_backend = "hosted"
 
   Stage 5: Private E2E Verification    (via Corporate VPN / ExpressRoute or Azure Bastion)
     ├── Verify GET https://<web-fqdn>/health & GET https://<web-fqdn>/api/status
     ├── Trigger workflows against live Foundry models & verify Decision-1.1 + Blob persistence
-    └── Verify UI flows (Today's News, Trusted Sites, single-turn feedback, A11y themes)
+    └── Verify UI flows (Today's News + References, Trusted Sites, Weekly Podcast, single-turn feedback, A11y themes)
 ```
 
 ### Bootstrap vs. Steady-State Deployment Sequence
 
 1. **Bootstrap apply (`api_image = null`, `web_image = null`):** `infra/apps.tf` automatically falls back to `var.placeholder_image` on port `80` while creating the Resource Group, `outside-in-id` UAMI, `outside-in-insights` Foundry project, `outside-in-insights` Blob container (via ARM control plane), least-privilege RBAC assignments, and both Container Apps. Scheduled ACA Jobs (`infra/jobs.tf`) are automatically omitted while `api_image` uses the quickstart placeholder.
-2. **Image publish & steady-state apply:** Build `outside-in-api` and `outside-in-web` using your configured package registries (`PIP_INDEX_URL` and optional `NPM_REGISTRY`), push immutable `@sha256:<digest>` references to `<your-acr-name>.azurecr.io`, set `api_image` and `web_image` in gitignored `infra/terraform.tfvars`, and re-apply. `apps.tf` automatically switches target ports to `8000` (API) and `8080` (Web) with `/health` HTTP readiness probes, and `jobs.tf` provisions the three scheduled Container Apps Jobs (`news-scout-job`, `research-author-job`, `site-scout-job`) reusing `api_image` when `enable_scheduled_jobs = true`.
-3. **Foundry IQ & Hosted Agents activation:** Run `scripts/Provision-FoundryIQ.py` over private VNet connectivity to configure `outside-in-blob-ks`, `outside-in-web-iq`, `outside-in-research-kb`, and `outside-in-web-kb`. Once the four Foundry Hosted Agents are published, populate `hosted_agent_identities` and switch `workflow_backend = "hosted"` in `infra/terraform.tfvars`.
+2. **Image publish & steady-state apply:** Build `outside-in-api` and `outside-in-web` using your configured package registries (`PIP_INDEX_URL` and optional `NPM_REGISTRY`), push immutable `@sha256:<digest>` references to `<your-acr-name>.azurecr.io`, set `api_image` and `web_image` in gitignored `infra/terraform.tfvars`, and re-apply. `apps.tf` automatically switches target ports to `8000` (API) and `8080` (Web) with `/health` HTTP readiness probes, and `jobs.tf` provisions the four scheduled Container Apps Jobs (`news-scout-job`, `research-author-job`, `site-scout-job`, `podcast-producer-job`) reusing `api_image` when `enable_scheduled_jobs = true`.
+3. **Foundry IQ & Hosted Agents activation:** Run `scripts/Provision-FoundryIQ.py` over private VNet connectivity to configure **only** the offline Research Author resources: **`outside-in-blob-ks`** (`kind: "azureBlob"`) and **`outside-in-research-kb`** (`outputMode: "extractiveData"`). Legacy scout web KS/KB provisioning (`outside-in-web-iq` / `outside-in-web-kb`) is retired because scouts invoke Foundry Responses API `web_search` directly (any pre-existing web KS/KB resources in Azure AI Search are left untouched, never destructively deleted). Once the five Foundry Hosted Agents are published, populate `hosted_agent_identities` and switch `workflow_backend = "hosted"` in `infra/terraform.tfvars`.

@@ -166,35 +166,63 @@ const BASE_STATUS: SystemStatusResponse = {
     foundry_configured: false,
     storage_configured: false,
     foundry_iq_configured: false,
-    web_iq_knowledge_source: "outside-in-web-iq",
     research_knowledge_base: "outside-in-research-kb",
+    research_blob_knowledge_source: "outside-in-blob-ks",
+    web_search: {
+      enabled: true,
+      provider: "Foundry Responses API (Web IQ)",
+      model: "gpt-6.2-sol",
+      reasoning_effort: "medium",
+      max_allowed_domains: 100,
+      active_allowed_domains_count: 2,
+      facet_sweep_cooldown_hours: 24,
+      last_sweep_web_search_requests: 6,
+      total_web_search_requests_7d: 42,
+    },
+    foundry_iq: {
+      status: "ready",
+      healthy: true,
+      mode: "local_registry",
+      configured: false,
+      research_kb: "outside-in-research-kb",
+      blob_ks: "outside-in-blob-ks",
+      scope: "offline_research_author",
+      detail: "Offline Research Author KB ready.",
+    },
     hosted_agents: {},
   },
   foundry_iq_health: {
-    status: "stub",
+    status: "ready",
+    healthy: true,
     configured: false,
-    detail: "Local deterministic mode",
+    research_kb: "outside-in-research-kb",
+    blob_ks: "outside-in-blob-ks",
+    scope: "offline_research_author",
+    detail: "Offline Research Author KB ready.",
   },
   schedules: {
     news_scout: {
       cron: "* * * * *",
       timezone: "UTC",
-      label: "Every 1 min • max 1 item",
+      label:
+        "Every 1 min tick (max 1 due goal facet/run, 24h facet cooldown across allowed_domains + open companion search)",
     },
     research_author: {
       cron: "* * * * *",
       timezone: "UTC",
-      label: "Every 1 min • max 1 item",
+      label:
+        "Every 1 min tick (offline clustering per sweep or drafting 1 development/run via Storage + Foundry IQ Research KB)",
     },
     trusted_site_scout: {
       cron: "* * * * *",
       timezone: "UTC",
-      label: "Every 1 min • max 1 item",
+      label: "Every 1 min tick (max 1 companion/outbound candidate domain/run, 24h cooldown)",
     },
     podcast_producer: {
       cron: "0 8 * * 0",
       timezone: "UTC",
-      label: "Weekly Sun 08:00 UTC",
+      label:
+        "Weekly Sun 08:00 UTC (re-rank week's developments to top 7 + citation-validated Trends to Watch)",
     },
   },
   system_health: {
@@ -215,6 +243,13 @@ const BASE_STATUS: SystemStatusResponse = {
     },
     unacknowledged_notifications: 0,
     active_leases: ["news_scout"],
+    evidence_count: 28,
+    developments_pending: 2,
+    developments_drafted: 5,
+    developments_quarantined: 1,
+    unclustered_sweeps: 3,
+    last_sweep_web_search_requests: 6,
+    total_web_search_requests_7d: 42,
     eval_trends: [
       {
         agent_name: "podcast_producer",
@@ -249,6 +284,8 @@ const BASE_STATUS: SystemStatusResponse = {
   unacknowledged_notifications: 0,
   counts: {
     articles: 3,
+    developments: 8,
+    evidence: 28,
     trusted_sites: 2,
     suggested_sites: 1,
     excluded_sites: 1,
@@ -411,6 +448,8 @@ function makeInitialPodcasts(): PodcastsResponse {
       voice_family: "DragonHDV3",
     },
     last_listener_name: "Mike",
+    current_listener: "Mike",
+    selection_mode: "weekly_rerank",
     retention_limit: 4,
   };
 }
@@ -492,12 +531,15 @@ function makeInitialSites(): SitesResponse {
     unreachable_alerts: [UNREACHABLE_ALERT],
     web_iq_sync_status: {
       synced: true,
-      mode: "local",
-      knowledge_source: "outside-in-web-iq",
-      allowed_domains: ["www.insurancejournal.com"],
+      mode: "allowed_domains",
+      active_domains_count: 1,
+      active_domains: ["insurancejournal.com"],
+      allowed_domains: ["insurancejournal.com"],
+      excluded_domains_count: 1,
       blocked_domains: ["content-farm.example.com"],
       last_synced_at: "2026-12-10T09:00:00Z",
-      detail: "Synced with Web IQ",
+      message: "Trusted sites loaded for Foundry web_search allowed_domains.",
+      detail: "Trusted sites loaded for Foundry web_search allowed_domains.",
     },
   };
 }
@@ -515,6 +557,8 @@ describe("Outside-in Insights Web App", () => {
   let unreachableState: typeof UNREACHABLE_ALERT[];
   let notificationsState: UserNotification[];
   let addendumsState: Record<string, AddendumRule[]>;
+  let customArticlesPage1: ResearchArticle[] | null;
+  let customTopStory: ResearchArticle | null;
   let emptyArticlesMode: boolean;
   let fetchMock: ReturnType<typeof vi.fn>;
 
@@ -562,6 +606,8 @@ describe("Outside-in Insights Web App", () => {
       ],
       feedback_provider: [],
     };
+    customArticlesPage1 = null;
+    customTopStory = null;
     emptyArticlesMode = false;
 
     fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -634,6 +680,28 @@ describe("Outside-in Insights Web App", () => {
         return jsonResponse(res);
       }
 
+      if (url.match(/^\/api\/developments\/[^/]+\/requeue$/) && method === "POST") {
+        const devId = decodeURIComponent(url.split("/")[3]);
+        notificationsState = notificationsState.filter(
+          (n) => n.development_id !== devId && n.details?.development_id !== devId,
+        );
+        return jsonResponse({
+          development: {
+            id: devId,
+            facets: ["parametric reinsurance"],
+            title: "Parametric Wildfire Capacity Expansion",
+            evidence_ids: ["ev-1"],
+            status: "pending_draft",
+            first_seen_at: "2026-12-10T08:00:00Z",
+            last_updated_at: "2026-12-10T14:40:00Z",
+            importance_score: 0.9,
+            breadth_score: 0.9,
+            novelty_score: 0.9,
+          },
+          message: "Development requeued for drafting.",
+        });
+      }
+
       if (url.startsWith("/api/articles?")) {
         if (emptyArticlesMode) {
           const emptyRes: ArticlesResponse = {
@@ -652,6 +720,20 @@ describe("Outside-in Insights Web App", () => {
         }
         const parsed = new URL(url, "http://localhost");
         const page = Number(parsed.searchParams.get("page") ?? "1");
+        if (page === 1 && customArticlesPage1) {
+          return jsonResponse({
+            items: customArticlesPage1,
+            top_story: customTopStory ?? customArticlesPage1[0] ?? null,
+            page: 1,
+            page_size: 5,
+            total_items: customArticlesPage1.length,
+            total_pages: 1,
+            has_next: false,
+            has_prev: false,
+            search: "",
+            unreachable_alerts: unreachableState,
+          });
+        }
         const res: ArticlesResponse =
           page === 2
             ? {
@@ -1087,8 +1169,14 @@ describe("Outside-in Insights Web App", () => {
       "true",
     );
     expect(
-      within(drawer).getAllByText("Every 1 min • max 1 item (* * * * *)").length,
-    ).toBeGreaterThanOrEqual(3);
+      within(drawer).getByText("Every 1 min tick • 1 due facet/run, 24h cooldown (* * * * *)"),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByText("Every 1 min tick • offline cluster or 1 development/run (* * * * *)"),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByText("Every 1 min tick • max 1 candidate/run (* * * * *)"),
+    ).toBeInTheDocument();
     expect(within(drawer).getByText("Weekly Sun 08:00 UTC (0 8 * * 0)")).toBeInTheDocument();
   });
 
@@ -1160,7 +1248,7 @@ describe("Outside-in Insights Web App", () => {
     });
   });
 
-  it("navigates to Trusted Sites and supports Include in Web IQ and Exclude actions", async () => {
+  it("navigates to Trusted Sites and supports Include in allowed_domains and Exclude from allowed_domains actions", async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -1168,24 +1256,40 @@ describe("Outside-in Insights Web App", () => {
     await user.click(screen.getByRole("button", { name: /Trusted Sites/ }));
 
     expect(await screen.findByText("Artemis ILS & Cat Bonds")).toBeInTheDocument();
+    expect(screen.getByText("In allowed_domains")).toBeInTheDocument();
     expect(screen.getByText("Goal Relevance 93%")).toBeInTheDocument();
     expect(screen.getByText("Low AI-Slop Risk")).toBeInTheDocument();
     expect(screen.getByText("Original Content Verified")).toBeInTheDocument();
-    expect(screen.getByText(/Discovered via link from/)).toBeInTheDocument();
+    expect(screen.getByText(/Discovered via/)).toBeInTheDocument();
 
-    // Include suggested site in Web IQ
-    await user.click(screen.getByRole("button", { name: "Include in Web IQ" }));
+    // Linked-site toggle copy explains allowed_domains for Foundry web_search
     expect(
-      await screen.findByText("Artemis ILS & Cat Bonds has been included in Web IQ (Web IQ synced)."),
+      screen.getByText(
+        /Auto-approved linked domains are added directly to allowed_domains for Foundry web_search sweeps/i,
+      ),
     ).toBeInTheDocument();
 
-    // Exclude active site from Web IQ
+    // Include suggested site in allowed_domains
+    await user.click(screen.getByRole("button", { name: "Include in allowed_domains" }));
+    expect(
+      await screen.findByText(
+        /Artemis ILS & Cat Bonds — Site included in allowed_domains for Web IQ search\./,
+      ),
+    ).toBeInTheDocument();
+
+    // Exclude active site from allowed_domains
     const activeSection = screen.getByRole("region", { name: /Active Trusted Sites/i });
-    const excludeButtons = within(activeSection).getAllByRole("button", { name: "Exclude" });
+    const excludeButtons = within(activeSection).getAllByRole("button", {
+      name: "Exclude from allowed_domains",
+    });
     await user.click(excludeButtons[0]);
     expect(
-      await screen.findByText(/has been excluded from Web IQ/),
+      await screen.findByText(/Site excluded from allowed_domains\./),
     ).toBeInTheDocument();
+
+    // Expand Excluded Sites and verify badge + re-include button
+    await user.click(screen.getByRole("button", { name: /Excluded Sites/ }));
+    expect(screen.getAllByText("Excluded from allowed_domains").length).toBeGreaterThanOrEqual(1);
   });
 
   it("renders the compact museum-matted HeroBanner and accessible compass dot-scales on Today's News", async () => {
@@ -1280,16 +1384,32 @@ describe("Outside-in Insights Web App", () => {
     await user.click(within(drawer).getByRole("tab", { name: /Foundry & Loops/i }));
     expect(within(drawer).getByText("gpt-6.2-sol")).toBeInTheDocument();
     expect(within(drawer).getByText("Microsoft-Decision-1.1")).toBeInTheDocument();
+    expect(within(drawer).getByText("Web IQ (web_search)")).toBeInTheDocument();
     expect(
-      within(drawer).getAllByText("Every 1 min • max 1 item (* * * * *)"),
-    ).toHaveLength(3);
+      within(drawer).getByText(/2 allowed_domains · medium reasoning · 42 reqs \(7d\)/),
+    ).toBeInTheDocument();
+    expect(within(drawer).getByText("Foundry IQ Research KB (Offline)")).toBeInTheDocument();
+    expect(
+      within(drawer).getByText("Every 1 min tick • 1 due facet/run, 24h cooldown (* * * * *)"),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByText("Every 1 min tick • offline cluster or 1 development/run (* * * * *)"),
+    ).toBeInTheDocument();
+    expect(
+      within(drawer).getByText("Every 1 min tick • max 1 candidate/run (* * * * *)"),
+    ).toBeInTheDocument();
     expect(within(drawer).getByText("Weekly Sun 08:00 UTC (0 8 * * 0)")).toBeInTheDocument();
     expect(within(drawer).getByText("Event-driven • On feedback submit")).toBeInTheDocument();
 
-    // Systems Health & Stocks readout
+    // Systems Health & Stocks readout (Evidence Ledger + Development Stock + Podcast Stock + Eval Trends)
     const healthCard = within(drawer).getByRole("region", {
       name: "Systems Health and Stocks",
     });
+    expect(within(healthCard).getByText("28 records")).toBeInTheDocument();
+    expect(within(healthCard).getByText("2 pending")).toBeInTheDocument();
+    expect(within(healthCard).getByText("5 drafted")).toBeInTheDocument();
+    expect(within(healthCard).getByText("1 quarantined")).toBeInTheDocument();
+    expect(within(healthCard).getByText("3 unclustered sweeps")).toBeInTheDocument();
     expect(within(healthCard).getByText("4 (12m old)")).toBeInTheDocument();
     expect(within(healthCard).getByText("3 / 7")).toBeInTheDocument();
     expect(within(healthCard).getByText("45% pass (20/20)")).toBeInTheDocument();
@@ -1315,18 +1435,26 @@ describe("Outside-in Insights Web App", () => {
     expect(within(podcastTab).getByText("2")).toBeInTheDocument();
     await user.click(podcastTab);
 
-    // Top Stock-and-Flow Editorial Ribbon
+    // Top Stock-and-Flow Editorial Ribbon (End-of-Week Top-7 Re-Ranking)
     const ribbon = await screen.findByRole("region", {
       name: "Weekly Podcast Stock and Flow status",
     });
-    expect(within(ribbon).getByText("3 / 7 stories queued for next broadcast")).toBeInTheDocument();
+    expect(
+      within(ribbon).getByText("End-of-Week Top-7 Re-Ranking (novelty × breadth)"),
+    ).toBeInTheDocument();
+    expect(
+      within(ribbon).getByText("3 / 7 top developments ranked for next broadcast"),
+    ).toBeInTheDocument();
+    expect(within(ribbon).getByText(/Weekly re-rank \(novelty × breadth\)/)).toBeInTheDocument();
     expect(within(ribbon).getByText(/Inflow 10 · Drained 7/)).toBeInTheDocument();
     expect(
       within(ribbon).getByText("NAIC AI Governance Model Bulletin Adopted in 14 States"),
     ).toBeInTheDocument();
     expect(within(ribbon).getByText("Sonia · UK")).toBeInTheDocument();
     expect(within(ribbon).getByText("Mike")).toBeInTheDocument();
-    const stockMeter = within(ribbon).getByRole("progressbar", { name: "Top-Story Stock queue" });
+    const stockMeter = within(ribbon).getByRole("progressbar", {
+      name: "Top-7 Re-Ranked Developments Stock",
+    });
     expect(stockMeter).toHaveAttribute("aria-valuenow", "3");
     expect(stockMeter).toHaveAttribute("aria-valuemax", "7");
 
@@ -1391,7 +1519,9 @@ describe("Outside-in Insights Web App", () => {
     expect(
       await screen.findByText("Weekly Intelligence Briefing — Dec 11, 2026"),
     ).toBeInTheDocument();
-    expect(within(ribbon).getByText("0 / 7 stories queued for next broadcast")).toBeInTheDocument();
+    expect(
+      within(ribbon).getByText("0 / 7 top developments ranked for next broadcast"),
+    ).toBeInTheDocument();
     expect(within(ribbon).getByText("Isla · AUS")).toBeInTheDocument();
   });
 
@@ -1409,7 +1539,8 @@ describe("Outside-in Insights Web App", () => {
     const emptyRegion = await screen.findByRole("region", {
       name: "No weekly podcast episodes produced yet",
     });
-    expect(within(emptyRegion).getByText(/Top-Story Stock/i)).toBeInTheDocument();
+    expect(within(emptyRegion).getByText(/End-of-Week Top-7 Re-Ranking/i)).toBeInTheDocument();
+    expect(within(emptyRegion).getByText(/Trends to Watch/i)).toBeInTheDocument();
     expect(
       within(emptyRegion).getByRole("button", { name: "Produce Episode Now" }),
     ).toBeInTheDocument();
@@ -1536,7 +1667,7 @@ describe("Outside-in Insights Web App", () => {
       await screen.findByText(/Auto-trusted 1 linked site and synced to Web IQ/),
     ).toBeInTheDocument();
     expect(
-      await screen.findByText("Auto-trusted via Insurance Journal · Synced to Web IQ"),
+      await screen.findByText("Auto-trusted via Insurance Journal · In allowed_domains"),
     ).toBeInTheDocument();
     expect(
       within(ijHeading.closest("article") as HTMLElement).getByRole("switch", {
@@ -1651,5 +1782,287 @@ describe("Outside-in Insights Web App", () => {
     ) as HTMLElement;
     expect(transcriptPanel).toBeTruthy();
     expect(within(transcriptPanel).getByText(expectedSegue)).toBeInTheDocument();
+  });
+
+  it("renders claim-level citations with 'quoted by agent from source' labels, deduplicated multi-source pages, 'Date unknown', and clickable Story update badge linking to earlier development", async () => {
+    const user = userEvent.setup();
+    const earlierArticle: ResearchArticle = {
+      ...FEED_ARTICLE_PAGE_1,
+      id: "art-parent-10",
+      development_id: "dev-parent-10",
+      title: "Earlier Parametric Catastrophe Bond Pilot Launches",
+    };
+
+    const developmentUpdateArticle: ResearchArticle = {
+      ...TOP_STORY,
+      id: "art-dev-20",
+      development_id: "dev-update-20",
+      title: "Parametric Wildfire Capacity Doubles Across Q4 Renewals",
+      story_parent_id: "dev-parent-10",
+      story_parent_title: "Earlier Parametric Catastrophe Bond Pilot Launches",
+      story_parent_article_id: "art-parent-10",
+      claims: [
+        {
+          sentence: "Western reinsurers expanded parametric wildfire layers by 34% in Q4 renewals.",
+          evidence_ids: ["ev-1", "ev-2"],
+          section: "two_sentences",
+        },
+        {
+          sentence: "Satellite thermal triggers lowered settlement verification under 72 hours.",
+          evidence_ids: ["ev-3"],
+          section: "two_paragraphs",
+        },
+      ],
+      evidence_refs: [
+        {
+          id: "ev-1",
+          claim: "Western reinsurers expanded parametric wildfire layers by 34%.",
+          quote: "Parametric wildfire treaty capacity rose 34% year-over-year in Q4 renewals.",
+          quote_source_label: "quoted by agent from source",
+          url: "https://www.insurancejournal.com/news/national/2026/12/10/parametric-wildfire.htm",
+          title: "Insurance Journal Catastrophe Desk",
+          domain: "insurancejournal.com",
+          reported_published_at: "2026-12-10T07:30:00Z",
+          facet: "parametric reinsurance",
+        },
+        {
+          id: "ev-2",
+          claim: "Brokers cited strong ILS investor demand for wildfire triggers.",
+          quote: "ILS fund managers allocated fresh capital to indexed wildfire layers.",
+          url: "https://www.artemis.bm/news/parametric-wildfire-telemetry-2026/",
+          title: "Artemis Parametric Wildfire Telemetry Review",
+          domain: "artemis.bm",
+          reported_published_at: "unknown",
+          facet: "parametric reinsurance",
+        },
+        {
+          id: "ev-3",
+          claim: "Orbital infrared feeds verified payouts in under 72 hours.",
+          quote: "Infrared satellite telemetry cut wildfire payout verification to under 72 hours.",
+          url: "https://www.reinsurancene.ws/satellite-wildfire-triggers-2026/",
+          title: "Reinsurance News Satellite Brief",
+          domain: "reinsurancene.ws",
+          reported_published_at: "unknown",
+          facet: "parametric reinsurance",
+        },
+      ],
+      // Includes 2 URLs overlapping with evidence_refs; unique source pages across both = 3
+      source_urls: TOP_STORY.source_urls,
+    };
+
+    customArticlesPage1 = [developmentUpdateArticle, earlierArticle];
+    customTopStory = developmentUpdateArticle;
+
+    render(<App />);
+
+    expect(
+      await screen.findByText("Parametric Wildfire Capacity Doubles Across Q4 Renewals"),
+    ).toBeInTheDocument();
+
+    const devCard = document.getElementById("article-art-dev-20") as HTMLElement;
+    expect(devCard).toBeTruthy();
+
+    // Story update badge links to earlier development article and highlights it on click
+    const storyUpdateBtn = within(devCard).getByRole("button", {
+      name: /Story update — Follows Earlier Parametric Catastrophe Bond Pilot Launches/i,
+    });
+    expect(within(storyUpdateBtn).getByText("Story update")).toBeInTheDocument();
+    await user.click(storyUpdateBtn);
+    expect(document.getElementById("article-art-parent-10")).toHaveClass("is-highlighted");
+
+    // References tab count reflects 3 deduplicated source pages + 1 Foundry IQ connection = 4
+    await user.click(within(devCard).getByRole("tab", { name: "References (4)" }));
+
+    // Claim-Level Citations section with explicit "quoted by agent from source" labels & "Date unknown"
+    const claimsSection = within(devCard).getByRole("region", { name: "Claim-Level Citations" });
+    expect(
+      within(claimsSection).getByText(
+        "Western reinsurers expanded parametric wildfire layers by 34% in Q4 renewals.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(claimsSection).getByText(
+        /Parametric wildfire treaty capacity rose 34% year-over-year in Q4 renewals\./,
+      ),
+    ).toBeInTheDocument();
+    expect(within(claimsSection).getAllByText("quoted by agent from source")).toHaveLength(3);
+    expect(within(claimsSection).getAllByText("Date unknown").length).toBeGreaterThanOrEqual(2);
+
+    const claimExternalLink = within(claimsSection).getByRole("link", {
+      name: /Reinsurance News Satellite Brief/,
+    });
+    expect(claimExternalLink).toHaveAttribute(
+      "href",
+      "https://www.reinsurancene.ws/satellite-wildfire-triggers-2026/",
+    );
+    expect(claimExternalLink).toHaveAttribute("target", "_blank");
+    expect(claimExternalLink).toHaveAttribute("rel", "noopener noreferrer");
+
+    // All Source Pages in this Development combines & deduplicates to 3 unique URLs
+    const allSourcesSection = within(devCard).getByRole("region", {
+      name: "All Source Pages in this Development",
+    });
+    expect(within(allSourcesSection).getByText("Source Pages (3)")).toBeInTheDocument();
+    expect(within(allSourcesSection).getByText("reinsurancene.ws")).toBeInTheDocument();
+    expect(within(allSourcesSection).getByText("artemis.bm")).toBeInTheDocument();
+    expect(within(allSourcesSection).getByText("insurancejournal.com")).toBeInTheDocument();
+    expect(within(allSourcesSection).getAllByRole("link")).toHaveLength(3);
+
+    // Development ID shown in provenance audit
+    expect(within(devCard).getByText("dev-update-20")).toBeInTheDocument();
+  });
+
+  it("renders legacy CrawlItem-based articles cleanly without claim-level fields in References tab", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText("AI Claims Triage Cuts Auto Severity Leakage");
+    const legacyCard = document.getElementById("article-art-2") as HTMLElement;
+    expect(legacyCard).toBeTruthy();
+
+    // No Story update badge on non-update legacy article
+    expect(within(legacyCard).queryByText("Story update")).not.toBeInTheDocument();
+
+    await user.click(within(legacyCard).getByRole("tab", { name: "References (1)" }));
+    expect(within(legacyCard).queryByText(/Claim-Level Citations/)).not.toBeInTheDocument();
+    expect(within(legacyCard).getByText("Primary Web Sources")).toBeInTheDocument();
+    expect(
+      within(legacyCard).getByRole("link", { name: /Carrier Management/ }),
+    ).toHaveAttribute("href", "https://www.carriermanagement.com/");
+  });
+
+  it("renders closing Trends to Watch segment with claim-level citations on Weekly Podcast episodes", async () => {
+    const user = userEvent.setup();
+    podcastsState = {
+      ...makeInitialPodcasts(),
+      episodes: [
+        {
+          ...PODCAST_EPISODE_LATEST,
+          selection_mode: "weekly_rerank",
+          trends_to_watch: {
+            title: "Trends to Watch",
+            transition_in: "Before we wrap up, here are two structural shifts to monitor next week.",
+            spoken_script:
+              "Parametric catastrophe structures and state AI governance bulletins are converging across commercial renewals.",
+            claims: [
+              {
+                sentence: "Fourteen state insurance departments adopted the NAIC AI governance model bulletin.",
+                evidence_ids: ["ev-trend-1"],
+                section: "trends_to_watch",
+              },
+            ],
+            evidence_refs: [
+              {
+                id: "ev-trend-1",
+                claim: "Fourteen states adopted the NAIC AI governance model bulletin.",
+                quote: "Fourteen jurisdictions have formally issued the NAIC AI governance bulletin.",
+                quote_source_label: "quoted by agent from source",
+                url: "https://content.naic.org/article/ai-governance-bulletin-2026",
+                title: "NAIC AI Governance Adoption Tracker",
+                domain: "content.naic.org",
+                reported_published_at: "unknown",
+              },
+            ],
+            development_ids: ["dev-q-1"],
+          },
+        },
+        PODCAST_EPISODE_OLDER,
+      ],
+    };
+
+    render(<App />);
+    await screen.findByText("Parametric Wildfire Reinsurance Accelerates Payout Cycles");
+    await user.click(screen.getByRole("button", { name: /Weekly Podcast/ }));
+
+    const leadCard = (await screen.findByText("Weekly Intelligence Briefing — Dec 10, 2026")).closest(
+      "article",
+    ) as HTMLElement;
+    const trendsSection = within(leadCard).getByRole("region", { name: "Trends to Watch" });
+
+    expect(
+      within(trendsSection).getByText(
+        /Before we wrap up, here are two structural shifts to monitor next week\./,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(trendsSection).getByText(
+        /Parametric catastrophe structures and state AI governance bulletins are converging/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(trendsSection).getByText(
+        "Fourteen state insurance departments adopted the NAIC AI governance model bulletin.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(trendsSection).getByText("quoted by agent from source")).toBeInTheDocument();
+    expect(within(trendsSection).getByText("Date unknown")).toBeInTheDocument();
+    expect(within(trendsSection).getByText("content.naic.org")).toBeInTheDocument();
+
+    const trendLink = within(trendsSection).getByRole("link", {
+      name: /NAIC AI Governance Adoption Tracker/,
+    });
+    expect(trendLink).toHaveAttribute(
+      "href",
+      "https://content.naic.org/article/ai-governance-bulletin-2026",
+    );
+    expect(trendLink).toHaveAttribute("target", "_blank");
+    expect(trendLink).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
+  it("handles development_quarantined notifications with a Requeue Development action button", async () => {
+    const user = userEvent.setup();
+    notificationsState = [
+      {
+        id: "notif-dev-quar-1",
+        kind: "development_quarantined",
+        severity: "warning",
+        agent_name: "research_author",
+        title: "Development quarantined after repeated citation validation failures",
+        message: "Development dev-quar-42 failed deterministic citation checks 3 times.",
+        details: {
+          development_id: "dev-quar-42",
+          quarantine_reason: "Unresolved evidence_id reference after 3 attempts.",
+        },
+        addendum_id: null,
+        development_id: "dev-quar-42",
+        created_at: "2026-12-10T14:20:00Z",
+        acknowledged: false,
+        acknowledged_at: null,
+        reverted: false,
+        reverted_at: null,
+      },
+    ];
+
+    render(<App />);
+
+    const banner = await screen.findByRole("region", {
+      name: "System and instruction refinement notifications",
+    });
+    expect(within(banner).getByText("Development Quarantined")).toBeInTheDocument();
+    expect(
+      within(banner).getByText(/Unresolved evidence_id reference after 3 attempts\./),
+    ).toBeInTheDocument();
+
+    await user.click(within(banner).getByRole("button", { name: "Requeue Development" }));
+
+    await waitFor(() => {
+      const requeueCall = fetchMock.mock.calls.find(
+        ([callUrl, callInit]) =>
+          String(callUrl) === "/api/developments/dev-quar-42/requeue" &&
+          String((callInit as RequestInit | undefined)?.method ?? "").toUpperCase() === "POST",
+      );
+      expect(requeueCall).toBeTruthy();
+    });
+
+    expect(
+      await screen.findByText("Development requeued for drafting."),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", {
+          name: "System and instruction refinement notifications",
+        }),
+      ).not.toBeInTheDocument();
+    });
   });
 });

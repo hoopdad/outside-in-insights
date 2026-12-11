@@ -45,28 +45,28 @@ const WORKFLOW_LIST: {
   {
     key: "news_scout",
     label: "News Scout",
-    desc: "Crawls trusted Web IQ sites (1 site/item per 1-minute cycle) with per-site cooldowns.",
-    schedule: "Every 1 min • max 1 item (* * * * *)",
+    desc: "Runs daily per-goal-facet sweeps across trusted allowed_domains via Foundry web_search plus an open companion search (1-min tick, 24h facet cooldown).",
+    schedule: "Every 1 min tick • 1 due facet/run, 24h cooldown (* * * * *)",
     scheduleKind: "cron",
   },
   {
     key: "research_author",
     label: "Research Author",
-    desc: "Writes 2-sentence / 2-paragraph / 2-page briefs offline via Foundry IQ (max 1 item per run).",
-    schedule: "Every 1 min • max 1 item (* * * * *)",
+    desc: "Runs strictly offline (Storage + Foundry IQ Research KB only): clusters sweeps into developments, drafts FIFO briefs, and enforces deterministic citation validation.",
+    schedule: "Every 1 min tick • offline cluster or 1 development/run (* * * * *)",
     scheduleKind: "cron",
   },
   {
     key: "trusted_site_scout",
-    label: "Trusted Site Scout",
-    desc: "Evaluates outbound links (max 1 candidate per run) for relevance, anti-AI-slop, and originality.",
-    schedule: "Every 1 min • max 1 item (* * * * *)",
+    label: "Trusted Source Scout",
+    desc: "Vets candidate domains from open companion search and trusted outbound links (max 1 candidate/run, 24h cooldown) into allowed_domains.",
+    schedule: "Every 1 min tick • max 1 candidate/run (* * * * *)",
     scheduleKind: "cron",
   },
   {
     key: "podcast_producer",
     label: "Podcast Producer",
-    desc: "Drains the 7-day Top-Story Stock into a narrated weekly podcast with rotating US → UK → AUS hosts.",
+    desc: "Re-ranks the week's developments by novelty × breadth into the top 7, authors a citation-validated Trends to Watch segment, and narrates with rotating US → UK → AUS hosts.",
     schedule: "Weekly Sun 08:00 UTC (0 8 * * 0)",
     scheduleKind: "cron",
   },
@@ -102,11 +102,11 @@ function formatScheduleLabel(
   }
   const live = status?.schedules?.[wf.key];
   if (live && live.cron) {
-    if (live.cron === "* * * * *") {
-      return `Every 1 min • max 1 item (${live.cron})`;
+    const label = live.label?.trim();
+    if (label && label.length <= 56) {
+      return label.includes(live.cron) ? label : `${label} (${live.cron})`;
     }
-    const label = live.label?.trim() || wf.schedule;
-    return label.includes(live.cron) ? label : `${label} (${live.cron})`;
+    return wf.schedule.includes(live.cron) ? wf.schedule : `${wf.schedule} (${live.cron})`;
   }
   return wf.schedule;
 }
@@ -536,15 +536,26 @@ export function GoalsAndWorkflowsDrawer({
                       <span className="status-v mono">{status.models.decision_model_name}</span>
                     </div>
                     <div className="status-kv">
-                      <span className="status-k">Foundry IQ</span>
-                      <span className="status-v">
-                        {status.foundry_iq_health.status} • {status.integrations.research_knowledge_base}
+                      <span className="status-k">Web IQ (web_search)</span>
+                      <span className="status-v mono">
+                        {status.integrations.web_search ? (
+                          <>
+                            {status.integrations.web_search.active_allowed_domains_count}{" "}
+                            allowed_domains · {status.integrations.web_search.reasoning_effort}{" "}
+                            reasoning ·{" "}
+                            {status.integrations.web_search.total_web_search_requests_7d} reqs (7d)
+                          </>
+                        ) : (
+                          <>{status.counts.trusted_sites} allowed_domains</>
+                        )}
                       </span>
                     </div>
                     <div className="status-kv">
-                      <span className="status-k">Web IQ Source</span>
-                      <span className="status-v mono">
-                        {status.integrations.web_iq_knowledge_source}
+                      <span className="status-k">Foundry IQ Research KB (Offline)</span>
+                      <span className="status-v">
+                        {status.integrations.foundry_iq?.status ??
+                          status.foundry_iq_health.status}{" "}
+                        • {status.integrations.research_knowledge_base}
                       </span>
                     </div>
                     <div className="status-kv">
@@ -578,6 +589,21 @@ export function GoalsAndWorkflowsDrawer({
 
                   <div className="status-grid">
                     <div className="status-kv">
+                      <span className="status-k">Evidence Ledger</span>
+                      <span className="status-v mono">
+                        {status.system_health.evidence_count ?? status.counts.evidence ?? 0} records
+                      </span>
+                    </div>
+
+                    <div className="status-kv">
+                      <span className="status-k">Top-7 Podcast Stock</span>
+                      <span className="status-v mono">
+                        {status.system_health.top_story_stock_count} /{" "}
+                        {status.system_health.top_story_stock_capacity}
+                      </span>
+                    </div>
+
+                    <div className="status-kv">
                       <span className="status-k">Unprocessed Crawl Backlog</span>
                       <span className="status-v mono">
                         {status.system_health.unprocessed_crawl_items}
@@ -596,17 +622,9 @@ export function GoalsAndWorkflowsDrawer({
                           : ""
                       }`}
                     >
-                      <span className="status-k">Quarantined Items</span>
+                      <span className="status-k">Quarantined Crawl Items</span>
                       <span className="status-v mono">
                         {status.system_health.quarantined_crawl_items}
-                      </span>
-                    </div>
-
-                    <div className="status-kv">
-                      <span className="status-k">7-Story Podcast Stock</span>
-                      <span className="status-v mono">
-                        {status.system_health.top_story_stock_count} /{" "}
-                        {status.system_health.top_story_stock_capacity}
                       </span>
                     </div>
 
@@ -616,6 +634,30 @@ export function GoalsAndWorkflowsDrawer({
                         {status.system_health.active_leases.length > 0
                           ? status.system_health.active_leases.map(formatAgentName).join(", ")
                           : "None active"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="dev-stock-block">
+                    <span className="status-k">Development Stock</span>
+                    <div className="dev-stock-chips" aria-label="Development Stock breakdown">
+                      <span className="dev-stock-chip dev-stock-chip--pending mono">
+                        {status.system_health.developments_pending ?? 0} pending
+                      </span>
+                      <span className="dev-stock-chip dev-stock-chip--drafted mono">
+                        {status.system_health.developments_drafted ?? 0} drafted
+                      </span>
+                      <span
+                        className={`dev-stock-chip mono${
+                          (status.system_health.developments_quarantined ?? 0) > 0
+                            ? " dev-stock-chip--quarantined"
+                            : ""
+                        }`}
+                      >
+                        {status.system_health.developments_quarantined ?? 0} quarantined
+                      </span>
+                      <span className="dev-stock-chip dev-stock-chip--sweeps mono">
+                        {status.system_health.unclustered_sweeps ?? 0} unclustered sweeps
                       </span>
                     </div>
                   </div>
@@ -673,6 +715,7 @@ export function GoalsAndWorkflowsDrawer({
                           className={`badge workflow-schedule-badge ${
                             wf.scheduleKind === "cron" ? "badge-cobalt" : "badge-neutral"
                           }`}
+                          title={status?.schedules?.[wf.key]?.label ?? wf.schedule}
                         >
                           {wf.scheduleKind === "cron" ? (
                             <Clock size={11} aria-hidden="true" />
