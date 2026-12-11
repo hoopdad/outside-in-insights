@@ -113,14 +113,24 @@ $evidenceHelper = $ast.Find({
 }, $true)
 . ([scriptblock]::Create($evidenceHelper.Extent.Text))
 $global:OutsideInTestBadImage = $false
+$global:OutsideInTestWaited = $false
+$global:OutsideInTestWaitExit = 0
 function Invoke-FakeAzure {
     $global:LASTEXITCODE = 0
+    if ($args[0] -eq 'resource') {
+        if ($args[1] -ne 'wait' -or $args -notcontains '--timeout') { throw 'Expected bounded native readiness wait.' }
+        $global:OutsideInTestWaited = $true
+        $global:LASTEXITCODE = $global:OutsideInTestWaitExit
+        return
+    }
     $url = $args[($args.IndexOf('--url') + 1)]
     if ($url -like '*authConfigs*') { '{"enabled":true,"action":"RedirectToLoginPage","aad_enabled":true}'; return }
     if ($url -like '*jobs*') { '{"state":"Succeeded","image":"api@sha256:test","cron":"* * * * *"}'; return }
     $image = if ($url -like '*containerApps/api*') { 'api@sha256:test' } else { 'web@sha256:test' }
     if ($global:OutsideInTestBadImage) { $image = 'stale-image' }
-    @{state='Succeeded'; latest_revision='r2'; ready_revision='r2'; image=$image} | ConvertTo-Json
+    $ready = if ($global:OutsideInTestWaited) { 'r2' } else { 'r1' }
+    $global:OutsideInTestWaited = $false
+    @{state='Succeeded'; latest_revision='r2'; ready_revision=$ready; image=$image} | ConvertTo-Json
 }
 $outputs = [pscustomobject]@{
     resource_group_name = @{value='test-group'}
@@ -135,7 +145,7 @@ try {
     if (-not $evidence.entra_auth_required -or $evidence.jobs.Count -ne 1 -or $evidence.apps.Count -ne 2) {
         throw 'Missing verified deployment evidence.'
     }
-    Write-Host 'PASS: Release evidence checks ready revisions, immutable images, jobs, and Entra auth'
+    Write-Host 'PASS: Release evidence waits for delayed readiness before checking images, jobs, and Entra auth'
     $global:OutsideInTestBadImage = $true
     $caught = $null
     try {
@@ -145,7 +155,17 @@ try {
     catch { $caught = $_.Exception.Message }
     if ($caught -notlike '*not ready on the expected immutable image*') { throw 'Stale image was accepted.' }
     Write-Host 'PASS: Release verification rejects source/production image drift'
+    $global:OutsideInTestBadImage = $false
+    $global:OutsideInTestWaitExit = 1
+    $caught = $null
+    try {
+        Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
+            -Outputs $outputs -ApiImage 'api@sha256:test' -WebImage 'web@sha256:test' -ReadinessTimeoutSeconds 10
+    }
+    catch { $caught = $_.Exception.Message }
+    if ($caught -notlike '*did not become ready within 10s*') { throw 'Readiness timeout did not stop verification.' }
+    Write-Host 'PASS: Readiness timeout fails closed without repeating deployment'
 }
 finally {
-    Remove-Variable OutsideInTestBadImage -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable OutsideInTestBadImage, OutsideInTestWaited, OutsideInTestWaitExit -Scope Global -ErrorAction SilentlyContinue
 }

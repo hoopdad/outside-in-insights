@@ -209,6 +209,10 @@ builds. `-DryRun` previews startup without starting Docker. For an explicitly co
 ACR Tasks build environment, select `-ImageBuildMode AcrBuild` instead.
 The script pins immutable image digests, applies Terraform, and saves release evidence
 under gitignored `.local-data\releases\`.
+After apply, it waits up to 300 seconds per app for Azure's latest revision to
+become ready (`-RevisionReadyTimeoutSeconds` overrides the timeout), then checks
+the exact deployed digests, job schedules, and Entra enforcement. A readiness
+timeout fails verification without repeating the deployment.
 
 For the existing private lab, `PrivateVm` builds natively on the existing AMD64
 command VM, avoiding ARM64/QEMU build failures and desktop access to private ACR.
