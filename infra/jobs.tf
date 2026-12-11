@@ -80,6 +80,7 @@ resource "azurerm_container_app_job" "scheduled" {
   location                     = data.azurerm_container_app_environment.shared.location
   resource_group_name          = azurerm_resource_group.this.name
   container_app_environment_id = data.azurerm_container_app_environment.shared.id
+  workload_profile_name        = "Consumption"
   replica_timeout_in_seconds   = each.value.replica_timeout_in_seconds
   replica_retry_limit          = each.value.replica_retry_limit
   tags                         = var.tags

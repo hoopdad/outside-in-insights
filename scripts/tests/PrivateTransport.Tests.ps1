@@ -7,6 +7,7 @@ New-Item -ItemType Directory -Path (Join-Path $fixture 'scripts') -Force | Out-N
 $global:OutsideInTestRemote = ''
 $global:OutsideInTestTransferExit = 0
 $global:OutsideInTestDigest = 'sha256:' + ('a' * 64)
+$global:OutsideInTestClosingSnapshots = 0
 
 function az {
     $global:LASTEXITCODE = 0
@@ -33,7 +34,12 @@ function ssh {
         "WEB_IMAGE=testregistry.azurecr.io/outside-in/web@$global:OutsideInTestDigest"
     }
 }
-function Get-NetTCPConnection { @() }
+function Get-NetTCPConnection {
+    if ($global:OutsideInTestClosingSnapshots -gt 0) {
+        $global:OutsideInTestClosingSnapshots--
+        [pscustomobject]@{LocalPort=12345}
+    }
+}
 
 try {
     @'
@@ -72,11 +78,14 @@ function Stop-LabChild { $global:OutsideInTestClosed=$true }
     if (-not $global:OutsideInTestClosed) { throw 'Transport was not closed.' }
     Write-Host 'PASS: Native build archives committed source, verifies transfer, pins both digests, and closes transport'
 
+    $global:OutsideInTestClosingSnapshots = 1
     $verification = & $helper -ConfigFile $config -Action Verify -WebFqdn app.example.invalid
     if (-not $verification.checked -or $verification.health -ne '302' -or $verification.status -ne '302') {
         throw 'Incorrect private verification receipt.'
     }
     Write-Host 'PASS: Private endpoint verification parses actual SSH probe results'
+    if ($global:OutsideInTestClosingSnapshots -ne 0) { throw 'Delayed listener closure was not checked.' }
+    Write-Host 'PASS: Transport closure tolerates an initial stale listener snapshot after owned processes exit'
 
     $global:OutsideInTestTransferExit = 1
     $global:OutsideInTestClosed = $false
@@ -90,10 +99,22 @@ function Stop-LabChild { $global:OutsideInTestClosed=$true }
         throw 'Failed transfer did not fail closed and release the owned transport.'
     }
     Write-Host 'PASS: Transfer failure stops publication and closes transport'
+
+    $global:OutsideInTestClosingSnapshots = 1000
+    $caught = $null
+    try {
+        & $helper -ConfigFile $config -Action BuildAndPublish -Registry testregistry.azurecr.io `
+            -ImageTag main-test -PipIndexUrl 'https://proxy.invalid/pypi/simple/' -NpmRegistry 'https://proxy.invalid/npm/' -SourceCommit ('a' * 40)
+    }
+    catch { $caught = $_.Exception.Message }
+    if ($caught -notlike '*Image transfer failed*CLOSURE_UNKNOWN*') {
+        throw 'Closure failure masked the original transfer failure.'
+    }
+    Write-Host 'PASS: Persistent closure failure retains both the operation error and CLOSURE_UNKNOWN'
 }
 finally {
     Remove-Module FoundryBrowser, Owner -ErrorAction SilentlyContinue
     Remove-Variable OutsideInTestClosed -Scope Global -ErrorAction SilentlyContinue
-    Remove-Variable OutsideInTestRemote, OutsideInTestTransferExit, OutsideInTestDigest -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable OutsideInTestRemote, OutsideInTestTransferExit, OutsideInTestDigest, OutsideInTestClosingSnapshots -Scope Global -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }
