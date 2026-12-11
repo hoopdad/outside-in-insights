@@ -26,6 +26,18 @@ $oldDynamic = $env:AZURE_EXTENSION_USE_DYNAMIC_INSTALL
 $tunnel = $null
 $archive = $null
 $remoteCleanupNeeded = $false
+$operationError = $null
+
+function Assert-PrivateTransportClosed {
+    param([Parameter(Mandatory)][int]$Port)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $remaining = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+        if (-not $remaining.Count) { return }
+        Start-Sleep -Milliseconds 100
+    } while ($watch.Elapsed.TotalSeconds -lt 5)
+    throw "CLOSURE_UNKNOWN: port $Port remains listening after owned processes exited."
+}
 
 try {
     $env:AZURE_CONFIG_DIR = $config.AzureConfigDir
@@ -187,6 +199,10 @@ docker build --platform linux/amd64 -f web/Dockerfile --build-arg "NPM_REGISTRY=
     }
     [pscustomobject]@{ api_image = $apiPinned[0]; web_image = $webPinned[0]; archive_sha256 = $archiveHash }
 }
+catch {
+    $operationError = $_.Exception.Message
+    throw
+}
 finally {
     try {
         if ($remoteCleanupNeeded) {
@@ -199,8 +215,11 @@ finally {
         try {
             if ($tunnel) {
                 Stop-LabChild -Child $tunnel
-                $remaining = @(Get-NetTCPConnection -LocalPort $connection.TunnelPort -State Listen -ErrorAction SilentlyContinue)
-                if ($remaining.Count) { throw "CLOSURE_UNKNOWN: port $($connection.TunnelPort) remains listening." }
+                try { Assert-PrivateTransportClosed -Port $connection.TunnelPort }
+                catch {
+                    if ($operationError) { throw "$operationError; $($_.Exception.Message)" }
+                    throw
+                }
                 Write-Host 'Private deployment transport closed.'
             }
         }

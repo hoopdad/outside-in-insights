@@ -35,6 +35,7 @@ resource "azurerm_container_app" "api" {
   container_app_environment_id = data.azurerm_container_app_environment.shared.id
   resource_group_name          = azurerm_resource_group.this.name
   revision_mode                = "Single"
+  workload_profile_name        = "Consumption"
   tags                         = var.tags
 
   identity {
@@ -229,6 +230,7 @@ resource "azurerm_container_app" "web" {
   container_app_environment_id = data.azurerm_container_app_environment.shared.id
   resource_group_name          = azurerm_resource_group.this.name
   revision_mode                = "Single"
+  workload_profile_name        = "Consumption"
   tags                         = var.tags
 
   identity {
