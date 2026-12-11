@@ -36,6 +36,7 @@ param(
     [string]$PrivateRegistryConfigFile = (Join-Path $PSScriptRoot '..\.local-data\deploy.private.json'),
     [ValidateSet('LocalDocker', 'PrivateVm', 'AcrBuild', 'Skip')][string]$ImageBuildMode = 'LocalDocker',
     [ValidateRange(1, 600)][int]$DockerStartupTimeoutSeconds = 180,
+    [ValidateRange(1, 1800)][int]$RevisionReadyTimeoutSeconds = 300,
     [string]$PipIndexUrl = '',
     [string]$NpmRegistry = '',
     [string]$SocksProxy = '',
@@ -210,13 +211,22 @@ function Get-AzureDeploymentEvidence {
         [Parameter(Mandatory)][string]$SubscriptionId,
         [Parameter(Mandatory)]$Outputs,
         [Parameter(Mandatory)][string]$ApiImage,
-        [Parameter(Mandatory)][string]$WebImage
+        [Parameter(Mandatory)][string]$WebImage,
+        [ValidateRange(1, 1800)][int]$ReadinessTimeoutSeconds = 300
     )
     $base = "https://management.azure.com/subscriptions/$SubscriptionId/resourceGroups/$($Outputs.resource_group_name.value)/providers/Microsoft.App"
     $evidence = [ordered]@{ apps = [ordered]@{}; jobs = [ordered]@{}; entra_auth_required = $false }
     foreach ($kind in @('api', 'web')) {
         $name = $Outputs."${kind}_app_name".value
         $expectedImage = if ($kind -eq 'api') { $ApiImage } else { $WebImage }
+        Write-Host "Waiting up to ${ReadinessTimeoutSeconds}s for the latest $kind revision to become ready..."
+        $resourceId = "/subscriptions/$SubscriptionId/resourceGroups/$($Outputs.resource_group_name.value)/providers/Microsoft.App/containerApps/$name"
+        & $AzExe resource wait --ids $resourceId --api-version 2024-03-01 `
+            --custom 'properties.latestReadyRevisionName==properties.latestRevisionName' `
+            --interval 5 --timeout $ReadinessTimeoutSeconds --only-show-errors
+        if ($LASTEXITCODE -ne 0) {
+            throw "Latest $kind revision did not become ready within ${ReadinessTimeoutSeconds}s. No deployment was repeated."
+        }
         $json = & $AzExe rest --method get --url "$base/containerApps/${name}?api-version=2024-03-01" `
             --query '{state:properties.provisioningState,latest_revision:properties.latestRevisionName,ready_revision:properties.latestReadyRevisionName,image:properties.template.containers[0].image,target_port:properties.configuration.ingress.targetPort,external_ingress:properties.configuration.ingress.external,workflow_backend:properties.template.containers[0].env[?name==`OUTSIDE_IN_WORKFLOW_BACKEND`].value}' -o json
         if ($LASTEXITCODE -ne 0) { throw "Cannot verify deployed $kind app." }
@@ -565,7 +575,8 @@ try {
                 $outputs = $outputsJson | ConvertFrom-Json
                 $webFqdn = $outputs.web_fqdn.value
                 $azureEvidence = Get-AzureDeploymentEvidence -AzExe $azExe -SubscriptionId $subscriptionId `
-                    -Outputs $outputs -ApiImage $newApiImage -WebImage $newWebImage
+                    -Outputs $outputs -ApiImage $newApiImage -WebImage $newWebImage `
+                    -ReadinessTimeoutSeconds $RevisionReadyTimeoutSeconds
                 Write-Host 'Verified ready app revisions, exact image digests, scheduled job configuration, and Entra authentication.' -ForegroundColor Green
             }
             finally {
