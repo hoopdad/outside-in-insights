@@ -1,51 +1,61 @@
-# Outside-in Insights — Systems Thinking Design Philosophy
+# Outside-in Insights - Systems Thinking Design Philosophy
 
 ![Outside-in Insights: Autonomous Loops, Stocks & Flows on Microsoft Azure and Microsoft Foundry](assets/outside-in-insights-systems-thinking-ignite.png)
 
 *Regeneration prompt: [`docs/assets/outside-in-insights-systems-thinking-ignite.prompt.md`](assets/outside-in-insights-systems-thinking-ignite.prompt.md).*
 
-## Why Loops, Stocks, and Flows Are Core to Autonomy
+## Designing Agents That Can Keep Running
 
-Most multi-agent demos fail when moved from a laptop script into long-running production. They fail not because the underlying foundation model is weak, but because they are engineered as **linear chains** rather than **living systems**. Without explicit stocks, bounded flows, and multi-timescale balancing loops, autonomous agents inevitably degrade: queues bloat or starve, repeated evaluation failures burn compute without learning, prompt addendums drift away from owner intent, and overlapping triggers corrupt shared state.
+This document explains how Outside-in Insights uses systems thinking to keep a set of agents running, learning from feedback, and working toward the owner's goals. We'll look at the queues, schedules, and feedback loops behind the implementation, including what happens when work fails or there is nothing to do.
 
-**Outside-in Insights** is designed from first principles around **Systems Thinking** (grounded in Donella Meadows' *Thinking in Systems*). Every autonomous behavior in this architecture is governed by four structural primitives built natively on **Microsoft Azure**, **Microsoft Foundry**, **Foundry IQ**, and **Web IQ**:
+A chain of agents can work well in a demonstration. Leave it running, though, and you have some familiar engineering questions. What happens if discovery produces work faster than the researcher can process it? Does a failed item get another attempt forever? Can two runs overwrite the same queue? A better model alone doesn't answer those questions.
 
-1. **Triggers & Continuous Single-Item Flow** — Short, predictable cadences that move one bounded unit of work at a time and treat idle ticks as healthy equilibrium rather than errors.
-2. **Explicit, Bounded Stocks** — Durable reservoirs in Azure Blob Storage that decouple producers from consumers, absorb arrival variability, enforce capacity limits, and preserve auditability.
-3. **Nested Balancing Feedback Loops** — Fast per-run quality gating, medium-horizon autonomous instruction refinement from recurring evaluation trends, and slow human-in-the-loop governance.
-4. **Structural Boundaries Over Prompt Policing** — Capability isolation enforced at the tool, network, identity, and storage layers so agents cannot violate core invariants even under adversarial or noisy inputs.
+Donella Meadows' *Thinking in Systems* gives us a useful way to reason about this. A stock is accumulated work or state, such as a queue of crawled articles. A flow adds to or drains that stock. Feedback changes the behavior that controls the flow. Outside-in Insights applies those ideas using Microsoft Azure, Microsoft Foundry, Foundry IQ, and Web IQ.
+
+There are four choices to notice in the design:
+
+1. **Move a small amount of work at a time.** Frequent triggers process one eligible item, and a run with nothing to do finishes successfully.
+2. **Store work between agents.** Azure Blob Storage separates producers from consumers, preserves their handoffs, and gives us explicit capacity and retention controls.
+3. **Correct errors at different timescales.** Evaluation can revise a draft immediately, recurring feedback can refine instructions across runs, and the owner can steer the goals over time.
+4. **Limit capabilities in the implementation.** Tools, network access, identity, and storage controls enforce boundaries alongside the agents' instructions.
 
 ---
 
 ## The Three Nested Feedback Loops
 
-Sustainable autonomy requires matching each feedback loop's speed to the kind of error it corrects.
+An incorrect draft, a recurring instruction problem, and a change in the owner's priorities need different responses. We use three nested loops so that each can act at a useful pace.
 
-### 1. Inner Quality Loop — Per-Run Evaluation & Bounded Revision
+### 1. Evaluate and Revise Each Draft
 
-- **Participants:** Any workflow agent (`News Scout`, `Site Scout`, `Research Author`, `Podcast Producer`, `Feedback Provider`) paired with an independent **`Decision-1.1 Eval`** (`Microsoft-Decision-1.1` via SystemOne API) inside a real cyclic **Microsoft Agent Framework (`WorkflowBuilder`)** graph.
-- **Mechanism:** The primary agent writes a draft artifact to Azure Blob Storage and passes a lightweight reference to `EvalAgent`. `EvalAgent` independently reads the draft, Owner Goals, and active live addendums, then evaluates four binary gates: **Format**, **Goal Alignment**, **Language**, and **Instruction Compliance** (including workflow-specific rules such as unmistakable story-to-story transitions in the Weekly Podcast).
-- **Balancing Constraint:** Failed drafts loop back with concrete critique up to a hard cap of **4 cycles**. Publishing is **fail-closed**: artifacts that do not pass evaluation are never published to downstream stocks. Using an independent decision model eliminates self-grading bias (*Success to the Successful*).
+Each workflow pairs its agent (News Scout, Trusted Site Scout, Research Author, Podcast Producer, or Feedback Provider) with `EvalAgent` in a cyclic Microsoft Agent Framework `WorkflowBuilder` graph. The evaluator uses `Microsoft-Decision-1.1` through the SystemOne API, separately from the model producing the draft.
 
-### 2. Middle Adaptive Loop — Eval Trend Detection (`11 of 20 Runs`) & Live Instruction Refinement
+The agent writes its draft to Azure Blob Storage and passes a lightweight reference to the evaluator. The evaluator reads the draft, Owner Goals, and active instruction addendums, then checks four yes/no criteria: Format, Goal Alignment, Language, and Instruction Compliance. The last criterion includes workflow-specific requirements, such as clear transitions between podcast stories.
 
-- **The Problem Solved:** Per-run retries fix *one* draft, but if an agent keeps making the same mistake on attempt 1 and forces `Decision-1.1 Eval` to bounce it back week after week, the system is stuck in *Fixes that Fail* — burning tokens without learning.
-- **Stock (`Eval Trend Stock`):** Every completed workflow run records a deduplicated run-level outcome into `eval_trends/{agent}.json` (capturing failed criteria and normalized feedback themes across attempts, so retries within one run count as at most one vote).
-- **Trigger Threshold & Anti-Oscillation:** Across a configurable **20-run sliding window**, if the same feedback theme occurs in **11 or more runs** (`11/20`, a clear majority trend) and is outside its **10-run cooldown window**, the adaptive loop activates.
-- **Reasoning Synthesis & Goal-Drift Guard:** A Microsoft Foundry reasoning model (**`gpt-6.2-sol`**) inspects the recurring critique evidence alongside Owner Goals, base instructions, and active addendums to synthesize a surgical, concise live instruction tweak (or supersede an outdated rule). Before persisting, the candidate tweak passes deterministic **goal-deviation, contradiction, and redundancy guards** so self-adaptation can never erode Owner Goals (*Drifting Goals*).
-- **Transparent Information Flow:** Once applied to the agent's live `AddendumRule` stock (tagged with `source="eval_trend"`, theme, `11/20` count, and rationale), the system emits a durable **User Notification** surfacing the exact rule change in the UI with one-click **Acknowledge** and **Revert Rule** actions.
+A failed draft returns to the agent with critique, up to a hard cap of 4 cycles. Artifacts that don't pass evaluation aren't published to downstream stocks. A separate decision model avoids asking the authoring model to grade its own work, though agreement with an evaluator is not proof of correctness.
 
-### 3. Outer Governance Loop — Owner Goals & Single-Turn Feedback
+### 2. Use Recurring Feedback to Refine Instructions
 
-- **Feedback Sources:** The human owner defines strategic **Owner Goals** and submits lightweight single-turn feedback on any Research Brief, Trusted Site, Podcast Episode, or ad hoc prompt.
-- **Guardrail (`Feedback Provider`):** Routes feedback to the right agent(s), rejects goal deviations, detects conflicts/redundancies against existing rules, and writes vetted rules into the bounded `Owner Goals & Live Addendums` stock — returning a concise assessment of how the change will alter agent outcomes.
-- **Human Sovereignty:** Humans retain final authority over core goals, site trust toggles, unreachable-site pause acknowledgements, quarantined item requeues, and reverting any eval-trend instruction refinement.
+What if evaluation keeps correcting the same mistake? Retrying can fix today's draft while leaving tomorrow's agent with exactly the same instructions. That's a useful example of *Fixes that Fail*: the immediate correction leaves the recurring cause in place.
+
+Each completed evaluated workflow run records its outcome in `eval_trends/{agent}.json`. Failed criteria and normalized feedback themes are collected across attempts, but a run contributes at most one vote per theme. Four retries aren't four independent pieces of evidence.
+
+The adaptive loop looks across a configurable 20-run sliding window. If a theme appears in 11 or more runs and is outside its 10-run cooldown, `gpt-6.2-sol` reviews the critique alongside Owner Goals, base instructions, and active addendums. It proposes a concise instruction change, or a replacement for an outdated rule.
+
+Before saving the change, deterministic checks screen for goal deviation, contradictions, and redundancy. These checks constrain adaptation; they don't establish that a generated rule will improve future work. The cooldown also gives a change time to take effect before another is applied.
+
+An accepted `AddendumRule` records `source="eval_trend"`, the theme, the `11/20` count, and the rationale. A durable User Notification shows the exact change, with **Acknowledge** and **Revert Rule** actions. You can inspect what changed and undo it without editing a prompt file.
+
+### 3. Let the Owner Steer the System
+
+The owner defines Owner Goals and can submit single-turn feedback on a Research Brief, Trusted Site, or Podcast Episode, or send general guidance. Feedback Provider routes that guidance to the relevant agents, checks for goal deviations and conflicting or redundant rules, and writes accepted rules into the bounded Owner Goals & Live Addendums stock.
+
+It also returns a short assessment of the expected effect. That gives you something to compare with later outcomes, rather than just confirmation that your feedback was stored. The owner retains authority over core goals, site trust toggles, pause acknowledgements, quarantined item requeues, and reverting instruction refinements.
 
 ---
 
-## Triggers & Continuous Single-Item Flow
+## Frequent Triggers, Small Units of Work
 
-Rather than giant nightly batch sweeps that risk timeouts, partial failures, and thundering herds, the ingestion and synthesis pipelines run as **steady, low-variance single-item flows**:
+Discovery and research run once per minute, processing at most one eligible item per run. Smaller runs limit the work affected by a failure and let the pipeline make progress throughout the day. Notice the difference between the trigger schedule and the cooldowns in the table; waking up every minute doesn't mean crawling the same site every minute.
 
 | Workflow | Schedule (UTC) | Unit of Work (Max 1 / Run) | Idle Behavior | Anti-Oscillation & Fairness Control |
 | --- | --- | --- | --- | --- |
@@ -55,13 +65,17 @@ Rather than giant nightly batch sweeps that risk timeouts, partial failures, and
 | **Podcast Producer** | `0 8 * * 0` (Sundays 08:00) | Drains up to **7-Story Stock** one story at a time | Clean `succeeded` no-op if stock empty | Bounded 7-story buffer + mandatory inter-story transitions + 4-episode retention + orphaned segment cleanup |
 | **Feedback Provider** | Event-driven (UI submit) | 1 owner single-turn feedback message | N/A (on-demand) | Conflict, redundancy, and goal-drift checks before mutating live addendums |
 
-An idle trigger finding no due sites, no uninspected candidates, or no unprocessed crawl items is **expected steady-state operation — never an error**. Short-circuiting before invoking Foundry LLMs keeps 1-minute responsiveness virtually free during quiet periods, while distributed storage leases (`leases/{workflow}.json`) prevent overlapping executions if an item takes longer than 60 seconds.
+When no work is due, a run finishes successfully without calling the LLM or evaluator. An empty queue doesn't need a pep talk from a reasoning model. The scheduled job still has execution overhead, but idle runs avoid model-call costs.
+
+Distributed storage leases (`leases/{workflow}.json`) prevent overlapping workflow executions when an item takes longer than 60 seconds. The podcast has a different cadence because it assembles a weekly episode, draining up to seven stories one at a time.
 
 ---
 
-## Durable Stocks & Platform Boundaries
+## Store the Work and Bound Its Growth
 
-Every stock in Azure Blob Storage has explicit ownership, concurrency safety (optimistic ETag writes in Azure Blob Storage and atomic locked writes locally), and bounded retention:
+Storage-backed handoffs let discovery continue independently of research and podcast production. Shared updates use optimistic ETag writes in Azure Blob Storage and atomic locked writes locally, so concurrent changes don't silently overwrite one another.
+
+The table below shows what enters each stock and how it leaves. Compare the crawl queue with the podcast stock; they serve different consumers and have different capacity rules. Capacity limits and pruning policies keep stored work manageable, while FIFO selection and quarantine help preserve progress through the research backlog.
 
 | Stock (Azure Blob Storage) | Inflow | Outflow / Retention Bound | Systems Purpose |
 | --- | --- | --- | --- |
@@ -73,29 +87,29 @@ Every stock in Azure Blob Storage has explicit ownership, concurrency safety (op
 | **Eval Trend Stock** | Every evaluated workflow run | Sliding window of **20 runs** (retained up to 50) + per-theme cooldown records | Powers evidence-based autonomous instruction tuning |
 | **User Notifications & Workflow Leases** | Eval-trend updates, quarantine alerts, unreachable sites, active runs | Capped at **100** notifications (acknowledge / revert); TTL-bounded single-flight leases | Closes Meadows Leverage Point #6 (*Structure of Information Flows*) and prevents race conditions |
 
-### Platform Capabilities on Microsoft Azure & Microsoft Foundry
+### Where the Platform Responsibilities Sit
 
-- **Microsoft Foundry:** Hosts **`gpt-6.2-sol`** (agent synthesis and eval-trend reasoning), **`Microsoft-Decision-1.1`** (independent binary evaluator), **`text-embedding-3-large`** (semantic grounding), and **Foundry Speech Neural HD / MAI-Voice-2.1** (rotating US → UK → AUS hosts) — all accessed via **Microsoft Entra ID Managed Identity** with zero API keys.
-- **Foundry IQ (Azure AI Search):** Provides an `azureBlob` Knowledge Source and Knowledge Base (`outside-in-research-kb`) exclusively to the **Research Author**, enforcing a strict offline-only synthesis boundary by construction.
-- **Web IQ (Microsoft Grounding over Private Link):** Provides curated trusted-domain discovery exclusively to **News Scout** and **Trusted Site Scout** (`outside-in-web-kb`), eliminating uncontrolled direct Internet egress from Azure Container Apps.
-- **Microsoft Azure (ACA, ACA Jobs, Blob Storage, Key Vault, Entra ID, Private Link):** Runs internal-only `outside-in-web` (protected by mandatory ACA Built-in Entra ID authentication), `outside-in-api`, and scheduled ACA Jobs with zero public IPs.
-
----
-
-## Behavioral Rules That Govern Each Agent
-
-- **News Scout:** Polls at most 1 due trusted site per minute via **Web IQ**, enforces per-site crawl cooldowns and round-robin fairness, deduplicates visited URLs (bounded 200/site), captures at most 1 new item per run, and auto-pauses sites after 3 consecutive unreachable days while notifying the owner.
-- **Trusted Site Scout:** Evaluates at most 1 uninspected candidate domain per minute with durable 24-hour inspection cooldowns, verifies `.gov` strict suffixes and Fortune 500 TLS ↔ `.gov` filings, and enforces strict trust-propagation depth (`<= 1`) and per-parent caps (`<= 10`) on linked-site approvals.
-- **Research Author:** **Strictly offline** (Storage + **Foundry IQ** tools only; zero Web IQ or HTTP client access), drains at most 1 unprocessed item per minute in **FIFO oldest-first** order, produces 4-tab attributed briefs (`2 Sentences`, `2 Paragraphs`, `2 Pages`, `References`), scores Breadth of Impact and Novelty to nominate daily Top Stories, and applies exponential backoff + quarantine after 3 failed runs so poison items never jam the pipeline.
-- **Podcast Producer:** Drains the bounded 7-Story Stock one story at a time on Sundays, rotates Foundry Speech HD voices (`US -> UK -> AUS`), scripts **explicit verbal transitions between every consecutive story** (plus clean inter-story acoustic pauses and verified rubric compliance) so listeners unmistakably hear one story conclude and the next begin, and retains the 4 most recent streamable episodes.
-- **Evaluator (`Decision-1.1`):** Independent non-generative decision gate enforcing Format, Goal Alignment, Language, and core + live addendum compliance across up to 4 bounded cycles, feeding every outcome into the Eval Trend Stock.
-- **Feedback Provider:** Single-turn human governance interpreter that routes owner guidance, prevents redundant or conflicting addendums, blocks goal drift, and explains expected downstream behavioral impact.
+- **Microsoft Foundry** hosts `gpt-6.2-sol` for synthesis and instruction refinement, `Microsoft-Decision-1.1` for evaluation, and `text-embedding-3-large` for semantic grounding. Foundry Speech Neural HD / MAI-Voice-2.1 provides the rotating US -> UK -> AUS podcast hosts. Access uses Microsoft Entra ID Managed Identity, with no API keys.
+- **Foundry IQ (Azure AI Search)** provides the `azureBlob` Knowledge Source and `outside-in-research-kb` Knowledge Base to Research Author. Here, offline means researching stored content without Internet access; the agent still calls Azure services.
+- **Web IQ (Microsoft Grounding over Private Link)** provides trusted-domain discovery through `outside-in-web-kb` to News Scout and Trusted Site Scout. The scouts can discover web content without direct Internet egress from Azure Container Apps.
+- **Azure Container Apps and scheduled Jobs** run the internal-only `outside-in-web`, `outside-in-api`, and scheduled workflows with no public IPs. The web app requires built-in Entra ID authentication. Blob Storage, Key Vault, and Private Link support persistence and private service access.
 
 ---
 
-## Systems Thinking Audit & Anti-Pattern Remediations
+## What Each Agent Is Responsible For
 
-Applying Systems Thinking to our own architecture exposed concrete anti-patterns that we structurally remediated across the agents, storage layer, API, UI, and Terraform jobs:
+- **News Scout** polls at most one due trusted site per minute through Web IQ and captures at most one new item. Cooldowns and oldest-polled-first round-robin selection spread the work across sites. Visited URLs are deduplicated and bounded at 200 per site. After three consecutive unreachable days, the site is paused and the owner is notified.
+- **Trusted Site Scout** evaluates at most one eligible candidate domain per minute, with a durable 24-hour inspection cooldown. It checks strict `.gov` suffixes and Fortune 500 TLS certificate organizations against `.gov` filings. Linked-site approvals are limited to trust depth `<= 1` and at most 10 promotions per parent, so one trusted source can't expand the trusted set indefinitely.
+- **Research Author** uses only Storage and Foundry IQ tools, with no Web IQ or HTTP client access. It processes at most one unprocessed item per minute in FIFO order and produces attributed briefs across `2 Sentences`, `2 Paragraphs`, `2 Pages`, and `References`. Breadth of Impact and Novelty scores nominate daily Top Stories. Exponential backoff and quarantine after three failed runs keep a repeatedly failing item from holding up the queue.
+- **Podcast Producer** drains the seven-story stock one story at a time on Sundays, rotates Foundry Speech HD voices (`US -> UK -> AUS`), and retains the four most recent streamable episodes. Scripts include explicit transitions between consecutive stories, with acoustic pauses and evaluation checks so listeners can follow the change of subject.
+- **Evaluator (`Decision-1.1`)** makes independent, non-generative decisions on Format, Goal Alignment, Language, and compliance with core instructions and live addendums. It gates publication across up to four cycles and feeds evaluated run outcomes into the Eval Trend Stock.
+- **Feedback Provider** routes single-turn owner guidance, checks addendums for redundancy, conflicts, and goal drift, and explains the expected effect of accepted changes.
+
+---
+
+## Failure Patterns and Their Fixes
+
+Systems thinking is useful here because it connects a local failure to the behavior that keeps producing it. The audit identified the following failure patterns and implementation changes across the agents, storage, API, UI, and Terraform jobs. Read the middle column first; the systems terminology is a way to explain the problem, not a prerequisite for recognizing it.
 
 | Systems Thinking Anti-Pattern | Failure Mode Found in Audit | Structural Remediation Implemented |
 | --- | --- | --- |
@@ -108,10 +122,12 @@ Applying Systems Thinking to our own architecture exposed concrete anti-patterns
 | **Unclosed Human Feedback Loop (Alert Fatigue)** | Clicking *Keep Paused* on a 3-day unreachable site left the alert permanently active in banners and counts. | Added durable `alert_acknowledged` state so owner decisions cleanly close the alert loop unless a fresh failure occurs after resume. |
 | **Broken Information Flows (Meadows Leverage Point #6)** | Operators lacked visibility into stock levels, backlog age, quarantine counts, eval pass rates, and autonomous instruction changes. | Exposed `system_health` telemetry via `/api/status`, dedicated `/api/notifications` with acknowledge & revert endpoints, live UI evolution banners, and Systems Health indicators in the Goals & Workflows drawer. |
 
+These controls address specific failure modes; they aren't evidence that the system can run indefinitely without attention. You can use `/api/status` and the Goals & Workflows drawer to inspect backlog age, stock levels, quarantine counts, and evaluation pass rates. Compare those signals with instruction-change notifications to see whether adaptation is helping. If the backlog keeps growing, that's a reason to inspect arrival and processing rates before adding another retry.
+
 ---
 
 ## Further Reading
 
-- [**Architecture & Networking Design**](ARCHITECTURE.md) — Private Link topology, ADR-001 (Internal ACA), Entra ID Built-in Auth, and RBAC matrix.
-- [**Quickstart Guide**](../QUICKSTART.md) — Running locally in 2 minutes, local CI/CD (`scripts/Invoke-LocalCI.ps1`), and private Azure lab deployment.
-- [**Repository Overview**](../README.md) — Agent catalog, Botanical Folio web views, and live deployment screenshots.
+- [**Architecture & Networking Design**](ARCHITECTURE.md) - Private Link topology, ADR-001 (Internal ACA), Entra ID Built-in Auth, and the RBAC matrix.
+- [**Quickstart Guide**](../QUICKSTART.md) - The 2-minute local quickstart, local CI/CD (`scripts/Invoke-LocalCI.ps1`), and private Azure lab deployment.
+- [**Repository Overview**](../README.md) - The agent catalog, Botanical Folio web views, and live deployment screenshots.
