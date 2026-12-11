@@ -58,6 +58,13 @@ try {
         Write-Host 'Verified: CI/CD runs locally (no .github/workflows).'
     }
 
+    Invoke-Gate 'Deployment Script Preflight Tests' {
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'tests\Start-OutsideInDeploy.Tests.ps1')
+        if ($LASTEXITCODE -ne 0) { throw "Deployment preflight tests failed ($LASTEXITCODE)" }
+        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'tests\PrivateTransport.Tests.ps1')
+        if ($LASTEXITCODE -ne 0) { throw "Private deployment transport tests failed ($LASTEXITCODE)" }
+    }
+
     if (-not $SkipPython) {
         $py = $PythonExe
         if (-not $py) {

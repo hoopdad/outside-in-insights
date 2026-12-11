@@ -195,6 +195,38 @@ Record the Terraform outputs (`web_fqdn`, `foundry_project_endpoint`, `aca_envir
 
 ### Step 3 — Build & Push Container Images to ACR
 
+For repeat deployments from clean, reviewed `main`, use the end-to-end PowerShell script:
+
+```powershell
+pwsh -NoProfile -File .\scripts\Start-OutsideInDeploy.ps1
+```
+
+It checks Docker's Linux engine before staging or building, starts a stopped Docker
+Desktop `desktop-linux` context with a bounded readiness wait (180 seconds by default,
+adjustable with `-DockerStartupTimeoutSeconds`), and builds `linux/amd64` images even
+on ARM64 laptops. It never switches Docker contexts or silently falls back to cloud
+builds. `-DryRun` previews startup without starting Docker. For an explicitly configured
+ACR Tasks build environment, select `-ImageBuildMode AcrBuild` instead.
+The script pins immutable image digests, applies Terraform, and saves release evidence
+under gitignored `.local-data\releases\`.
+
+For the existing private lab, `PrivateVm` builds natively on the existing AMD64
+command VM, avoiding ARM64/QEMU build failures and desktop access to private ACR.
+`scripts\Invoke-OutsideInPrivateTransport.ps1` reuses the lab-owned Bastion/SSH
+configuration and Windows Job-based process cleanup. It transfers only a
+SHA256-verified `git archive HEAD`, uses the VM's existing managed identity for
+ACR push, and verifies private HTTPS after Terraform. No network exposure,
+Docker context changes, credential forwarding, or new role assignments are needed.
+
+The kickoff automatically reads gitignored `.local-data\deploy.private.json`
+(or `-PrivateRegistryConfigFile`). Its fields are `ImageBuildMode` (`"PrivateVm"`),
+`AzureConfigDir`, `LabRepositoryRoot`, `ProcessOwnerModule` (the existing
+`BastionBrowser.psm1`), `IdentityFile`, `KnownHostsFile`, `TunnelPort`, and
+`SocksPort`. Set `StartCommandVm` to `true` to opt into starting that existing VM
+when deallocated. Existing strict SSH host trust is required. Package sources
+still come from the desktop's configured pip/npm proxies; no public-registry
+fallback is used. Keep this environment-specific configuration out of Git.
+
 Build `outside-in/api` (from the repository root) and `outside-in/web` (from `web/`). Both Dockerfiles support optional corporate package registries via build arguments (`PIP_INDEX_URL`, `NPM_REGISTRY`) without committing credentials or persisting tokens in image layers. When your ACR has `publicNetworkAccess = Disabled`, run the build/push from a VNet-connected build host or private CI runner.
 
 ```bash

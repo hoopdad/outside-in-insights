@@ -6,7 +6,9 @@ Compact navigation map for the **Outside-in Insights** multi-agent research, eva
 
 ## Freshness
 
-- **Branch / Base HEAD:** `feat/systems-thinking-loops` over `main` @ `9bad5fb`
+- **Branch / Base HEAD:** `fix/deploy-docker-readiness` over `main` @ `456ff4b`
+- **Deployment refresh:** Read current `scripts/`, Dockerfiles, Terraform app/output contracts, manifests, and quickstart. Added `scripts/tests/Start-OutsideInDeploy.Tests.ps1`; deploy preflight starts stopped Docker Desktop with a bounded wait, verifies Linux readiness, and targets `linux/amd64` on ARM64 hosts. Tests run via `Invoke-LocalCI.ps1`.
+- **Private deployment paths added:** `scripts/Invoke-OutsideInPrivateTransport.ps1`, `scripts/tests/PrivateTransport.Tests.ps1`. Optional gitignored private configuration selects native `PrivateVm` builds from a SHA256-verified committed archive through the existing lab-owned Bastion/strict SSH transport; VM managed identity publishes to private ACR and private HTTPS checks run after apply. No application/infrastructure topology changes.
 - **Paths Considered (additions/updates):** `README.md`, `QUICKSTART.md`, `.github/repo-index.md`, `docs/ARCHITECTURE.md`, `docs/DESIGN_PHILOSOPHY.md`, `docs/assets/outside-in-insights-systems-thinking-ignite.png`, `agents/src/outside_in_agents/helpers/eval_trends.py`, `agents/src/outside_in_agents/{eval,feedback_provider,news_scout_*,trusted_site_scout_*,research_author*,podcast_producer*}.py`, `agents/src/outside_in_agents/helpers/{config,crawl_support,feedback_support,foundry_tts,hosted_entrypoint,job_runner,models,podcast_stock,research_support,site_trust,storage,storage_tools}.py`, `agents/tests/{test_eval_trends,test_systems_thinking_resilience,*}.py`, `api/app/routers/notifications.py`, `api/app/{main,deps,hosted_client}.py`, `api/app/routers/{goals,sites,workflows}.py`, `web/src/components/SystemNotificationsBanner.tsx`, `web/src/{App,api/client,types/api,styles/app.css}`, `web/src/components/{Header,GoalsAndWorkflowsDrawer}.tsx`, `web/src/pages/{TodaysNewsPage,WeeklyPodcastPage}.tsx`, `infra/{jobs,variables,terraform.tfvars.example}`
 
 ## Functional Areas
