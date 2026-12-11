@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Newspaper, Search, Settings2, X } from "luci
 import { apiClient, ApiError } from "../api/client";
 import { ArticleCard } from "../components/ArticleCard";
 import { FeedbackCard } from "../components/FeedbackCard";
+import { HeroBanner } from "../components/HeroBanner";
 import { UnreachableBanner } from "../components/UnreachableBanner";
 import type {
   ArticlesResponse,
@@ -126,7 +127,7 @@ export function TodaysNewsPage({
 
   return (
     <div className="page-stack">
-      <div aria-live="polite" aria-atomic="true">
+      <div className="live-region-slot" aria-live="polite" aria-atomic="true">
         {bannerMessage && (
           <div className="live-notice">
             <span>{bannerMessage}</span>
@@ -141,6 +142,8 @@ export function TodaysNewsPage({
           </div>
         )}
       </div>
+
+      <HeroBanner />
 
       {data && data.unreachable_alerts.length > 0 && (
         <UnreachableBanner
@@ -170,14 +173,11 @@ export function TodaysNewsPage({
         <>
           {topStory && (
             <section aria-labelledby="top-story-section-heading">
-              <div className="section-header" style={{ marginBottom: "1rem" }}>
-                <div>
-                  <p className="section-kicker">Research Author Lead Selection</p>
-                  <h2 id="top-story-section-heading" className="section-title">
-                    Top Story of the Day
-                  </h2>
-                </div>
-                <span className="badge badge-neutral">
+              <div className="section-header section-header-compact">
+                <h2 id="top-story-section-heading" className="section-title">
+                  Top Story of the Day
+                </h2>
+                <span className="section-meta-note">
                   Ranked by Breadth of Impact &amp; Novelty
                 </span>
               </div>
@@ -193,13 +193,10 @@ export function TodaysNewsPage({
 
           {linkedArticle && (
             <section aria-labelledby="linked-report-heading">
-              <div className="section-header" style={{ marginBottom: "1rem" }}>
-                <div>
-                  <p className="section-kicker">Foundry IQ Connection</p>
-                  <h2 id="linked-report-heading" className="section-title">
-                    Linked Research Report
-                  </h2>
-                </div>
+              <div className="section-header section-header-compact">
+                <h2 id="linked-report-heading" className="section-title">
+                  Linked Research Report
+                </h2>
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -221,7 +218,6 @@ export function TodaysNewsPage({
           <section aria-labelledby="briefings-feed-heading" className="page-stack" style={{ gap: "1.15rem" }}>
             <div className="section-header">
               <div>
-                <p className="section-kicker">Reverse-Chronological Research Feed</p>
                 <h2 id="briefings-feed-heading" className="section-title">
                   Today&apos;s News
                 </h2>
@@ -270,9 +266,6 @@ export function TodaysNewsPage({
                 <div className="empty-news-icon" aria-hidden="true">
                   <Newspaper size={26} />
                 </div>
-                <p className="section-kicker" style={{ marginBottom: "0.3rem" }}>
-                  Live Research Desk • Zero Mock Seed Data
-                </p>
                 <h3 className="empty-news-title">No research briefings published yet</h3>
                 <p className="empty-news-copy">
                   No mock or demo articles are seeded in this deployment. Every brief is discovered

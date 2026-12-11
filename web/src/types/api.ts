@@ -77,6 +77,81 @@ export interface SiteRecord {
   plagiarism_risk: RiskLevel;
   discovered_from: string | null;
   notes: string;
+  trust_linked_sites?: boolean;
+  auto_approved?: boolean;
+  auto_approval_rule?: string | null;
+  auto_approval_reason?: string | null;
+  ssl_cert_org?: string | null;
+  gov_filing_reference?: string | null;
+  trusted_via_parent_site_id?: string | null;
+  trusted_via_parent_name?: string | null;
+}
+
+export interface SiteTrustLinksResponse {
+  site: SiteRecord;
+  auto_trusted_children: SiteRecord[];
+  web_iq_synced: boolean;
+  message: string;
+}
+
+export interface PodcastStoryItem {
+  article_id: string;
+  title: string;
+  published_at: string;
+  topics: string[];
+  importance_score: number;
+}
+
+export interface PodcastVoiceInfo {
+  voice_name: string;
+  voice_id: string;
+  voice_region: "US" | "UK" | "AUS" | string;
+  voice_locale: string;
+  voice_family: string;
+}
+
+export interface PodcastEpisode {
+  id: string;
+  title: string;
+  published_at: string;
+  listener_name: string;
+  voice_name: string;
+  voice_id: string;
+  voice_region: string;
+  voice_locale: string;
+  voice_family: string;
+  greeting_text: string;
+  closing_text: string;
+  script_markdown: string;
+  audio_url: string;
+  audio_content_type: string;
+  audio_size_bytes: number;
+  duration_seconds: number;
+  stories: PodcastStoryItem[];
+  evaluation?: EvaluationResult | null;
+}
+
+export interface TopStoryStockEntry {
+  article_id: string;
+  title: string;
+  recorded_at: string;
+  importance_score?: number;
+}
+
+export interface TopStoryStockStatus {
+  max_size: number;
+  count: number;
+  entries: TopStoryStockEntry[];
+  inflow_total: number;
+  drained_total: number;
+}
+
+export interface PodcastsResponse {
+  episodes: PodcastEpisode[];
+  stock: TopStoryStockStatus;
+  next_voice: PodcastVoiceInfo;
+  last_listener_name: string;
+  retention_limit: number;
 }
 
 export interface UnreachableAlert {
@@ -149,10 +224,11 @@ export type AgentKey =
   | "news_scout"
   | "trusted_site_scout"
   | "research_author"
+  | "podcast_producer"
   | "feedback_provider";
 
 export interface AddendumsResponse {
-  agents: Record<AgentKey, AddendumRule[]>;
+  agents: Partial<Record<AgentKey, AddendumRule[]>>;
 }
 
 export interface WorkflowRun {
@@ -252,6 +328,8 @@ export interface SystemStatusResponse {
     unreachable_alerts: number;
     feedback_items: number;
     workflow_runs: number;
+    podcasts?: number;
+    top_story_stock?: number;
   };
 }
 
@@ -264,9 +342,11 @@ export type ReadingDepth = "sentences" | "paragraphs" | "pages" | "references";
 export type ThemeMode = "light" | "dark" | "high-contrast";
 export type TextSizeMode = "standard" | "large" | "xlarge";
 export type MotionMode = "standard" | "reduced";
+export type HeadlineFontMode = "editorial" | "hyperlegible";
 
 export interface A11yPreferences {
   theme: ThemeMode;
   textSize: TextSizeMode;
   motion: MotionMode;
+  headlineFont: HeadlineFontMode;
 }

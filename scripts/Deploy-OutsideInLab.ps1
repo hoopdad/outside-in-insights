@@ -8,9 +8,14 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Plan', 'Terraform', 'Verify', 'All')][string]$Step = 'Plan',
+    [ValidateSet('EntraApp', 'Plan', 'Terraform', 'Verify', 'All')][string]$Step = 'Plan',
     [string]$AzureConfigDir = '',
     [string]$TfVarsFile = (Join-Path $PSScriptRoot '..\infra\terraform.tfvars'),
+    [string]$EntraAppDisplayName = 'outside-in-insights-web',
+    [string]$WebFqdn = '',
+    [string]$KeyVaultName = '',
+    [switch]$RotateEntraSecret,
+    [switch]$SkipEntraApp,
     [switch]$AutoApprove
 )
 
@@ -19,9 +24,33 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $InfraDir = Join-Path $RepoRoot 'infra'
+$EntraAppScript = Join-Path $PSScriptRoot 'New-OutsideInEntraApp.ps1'
 
 if (-not (Test-Path -LiteralPath $TfVarsFile -PathType Leaf)) {
     throw "Missing gitignored tfvars file: $TfVarsFile. Copy infra/terraform.tfvars.example and populate locally."
+}
+
+function Test-EntraAuthConfigured {
+    param([Parameter(Mandatory)][string]$Path)
+    $lines = @(Get-Content -LiteralPath $Path)
+    $extract = {
+        param([string]$Key)
+        $pattern = '^\s*' + [regex]::Escape($Key) + '\s*=\s*"((?:[^"\\]|\\.)*)"'
+        foreach ($line in $lines) {
+            if ($line -match '^\s*#') { continue }
+            if ($line -match $pattern) {
+                $v = $Matches[1].Trim()
+                if (-not [string]::IsNullOrWhiteSpace($v) -and $v -notmatch '^<.*>$') {
+                    return $true
+                }
+            }
+        }
+        return $false
+    }
+    $hasTenant = & $extract 'entra_auth_tenant_id'
+    $hasClient = & $extract 'entra_auth_client_id'
+    $hasSecret = (& $extract 'entra_auth_client_secret_kv_uri') -or (& $extract 'entra_auth_client_secret')
+    return ($hasTenant -and $hasClient -and $hasSecret)
 }
 
 $oldAzConfig = $env:AZURE_CONFIG_DIR
@@ -31,6 +60,36 @@ try {
         $env:AZURE_CONFIG_DIR = $AzureConfigDir
     }
     $env:AZURE_EXTENSION_USE_DYNAMIC_INSTALL = 'no'
+
+    $entraAlreadyConfigured = Test-EntraAuthConfigured -Path $TfVarsFile
+    $shouldRunEntraApp = ($Step -eq 'EntraApp') -or (
+        -not $SkipEntraApp -and (
+            $Step -eq 'All' -or
+            ($Step -in @('Plan', 'Terraform') -and (-not $entraAlreadyConfigured -or $RotateEntraSecret))
+        )
+    )
+
+    if ($shouldRunEntraApp) {
+        if (-not (Test-Path -LiteralPath $EntraAppScript -PathType Leaf)) {
+            throw "Missing Entra App Registration pre-deploy script: $EntraAppScript"
+        }
+        $entraParams = @{
+            DisplayName = $EntraAppDisplayName
+            TfVarsFile  = $TfVarsFile
+        }
+        if ($AzureConfigDir) { $entraParams['AzureConfigDir'] = $AzureConfigDir }
+        if ($WebFqdn) { $entraParams['WebFqdn'] = $WebFqdn }
+        if ($KeyVaultName) { $entraParams['KeyVaultName'] = $KeyVaultName }
+        if ($RotateEntraSecret) { $entraParams['RotateSecret'] = $true }
+
+        Write-Host '=== PRE-DEPLOY: Microsoft Entra ID App Registration ===' -ForegroundColor Cyan
+        $entraMeta = & $EntraAppScript @entraParams
+        $entraMeta | Format-List
+    }
+
+    if ($Step -eq 'EntraApp') {
+        return
+    }
 
     Push-Location $InfraDir
     try {
@@ -65,6 +124,16 @@ try {
     }
 }
 finally {
-    $env:AZURE_CONFIG_DIR = $oldAzConfig
-    $env:AZURE_EXTENSION_USE_DYNAMIC_INSTALL = $oldDynamic
+    if ([string]::IsNullOrEmpty($oldAzConfig)) {
+        Remove-Item Env:AZURE_CONFIG_DIR -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:AZURE_CONFIG_DIR = $oldAzConfig
+    }
+    if ([string]::IsNullOrEmpty($oldDynamic)) {
+        Remove-Item Env:AZURE_EXTENSION_USE_DYNAMIC_INSTALL -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:AZURE_EXTENSION_USE_DYNAMIC_INSTALL = $oldDynamic
+    }
 }

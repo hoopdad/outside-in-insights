@@ -66,7 +66,13 @@ try {
                 $py = $venvPy
             }
             else {
-                $py = (Get-Command python -ErrorAction Stop | Select-Object -First 1).Source
+                $py314 = & py -3.14 -c "import sys; print(sys.executable)" 2>$null
+                if ($LASTEXITCODE -eq 0 -and $py314 -and (Test-Path -LiteralPath $py314.Trim())) {
+                    $py = $py314.Trim()
+                }
+                else {
+                    $py = (Get-Command python -ErrorAction Stop | Select-Object -First 1).Source
+                }
             }
         }
 
@@ -78,7 +84,6 @@ try {
         }
 
         Invoke-Gate 'Python Tests (agents + api)' {
-            $env:OUTSIDE_IN_AGENT_MODE = 'stub'
             $env:OUTSIDE_IN_STORAGE_MODE = 'local'
             $env:OUTSIDE_IN_WORKFLOW_BACKEND = 'local'
             $agentsSrc = Join-Path $RepoRoot 'agents\src'

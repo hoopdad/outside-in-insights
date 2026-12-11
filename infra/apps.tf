@@ -9,6 +9,25 @@ locals {
   # use unprivileged ports (8000 for FastAPI, 8080 for nginx).
   api_target_port = local.api_using_placeholder ? 80 : var.api_target_port
   web_target_port = local.web_using_placeholder ? 80 : var.web_target_port
+
+  # Microsoft Entra ID built-in authentication (Easy Auth) inputs and secret routing.
+  entra_auth_tenant_id_clean = var.entra_auth_tenant_id != null ? trimspace(var.entra_auth_tenant_id) : ""
+  entra_auth_client_id_clean = var.entra_auth_client_id != null ? trimspace(var.entra_auth_client_id) : ""
+  entra_auth_kv_uri_clean    = var.entra_auth_client_secret_kv_uri != null ? trimspace(var.entra_auth_client_secret_kv_uri) : ""
+
+  entra_auth_has_tenant_id     = local.entra_auth_tenant_id_clean != "" && !startswith(local.entra_auth_tenant_id_clean, "<")
+  entra_auth_has_client_id     = local.entra_auth_client_id_clean != "" && !startswith(local.entra_auth_client_id_clean, "<")
+  entra_auth_use_kv_secret     = local.entra_auth_kv_uri_clean != "" && !startswith(local.entra_auth_kv_uri_clean, "<")
+  entra_auth_use_inline_secret = nonsensitive(var.entra_auth_client_secret != null && trimspace(var.entra_auth_client_secret) != "" && !startswith(trimspace(var.entra_auth_client_secret), "<"))
+  entra_auth_has_secret        = local.entra_auth_use_kv_secret || local.entra_auth_use_inline_secret
+
+  entra_auth_effective_audiences = local.entra_auth_has_client_id ? distinct(compact(concat(
+    [
+      local.entra_auth_client_id_clean,
+      "api://${local.entra_auth_client_id_clean}",
+    ],
+    var.entra_auth_allowed_audiences,
+  ))) : var.entra_auth_allowed_audiences
 }
 
 resource "azurerm_container_app" "api" {
@@ -85,6 +104,14 @@ resource "azurerm_container_app" "api" {
         value = local.foundry_project_endpoint
       }
       env {
+        name  = "OUTSIDE_IN_FOUNDRY_SPEECH_ENDPOINT"
+        value = local.foundry_speech_endpoint
+      }
+      env {
+        name  = "OUTSIDE_IN_FOUNDRY_RESOURCE_ID"
+        value = data.azapi_resource.foundry_account.id
+      }
+      env {
         name  = "OUTSIDE_IN_GPT_DEPLOYMENT"
         value = var.gpt_deployment_name
       }
@@ -153,6 +180,14 @@ resource "azurerm_container_app" "api" {
         value = var.hosted_feedback_provider_name
       }
       env {
+        name  = "OUTSIDE_IN_HOSTED_PODCAST_PRODUCER"
+        value = var.hosted_podcast_producer_name
+      }
+      env {
+        name  = "OUTSIDE_IN_PODCAST_TTS_FORMAT"
+        value = var.podcast_tts_output_format
+      }
+      env {
         name  = "OUTSIDE_IN_ALLOW_DIRECT_INTERNET"
         value = tostring(var.allow_direct_internet)
       }
@@ -179,6 +214,7 @@ resource "azurerm_container_app" "api" {
     azurerm_role_assignment.storage_blob_workload,
     azurerm_role_assignment.foundry_openai_user_workload,
     azurerm_role_assignment.foundry_cognitive_user_workload,
+    azurerm_role_assignment.foundry_speech_user_workload,
     azurerm_role_assignment.foundry_decision_invoke_workload,
     azurerm_role_assignment.foundry_user_workload,
     azurerm_role_assignment.foundry_agent_consumer_workload,
@@ -203,6 +239,23 @@ resource "azurerm_container_app" "web" {
   registry {
     server   = data.azurerm_container_registry.shared.login_server
     identity = azurerm_user_assigned_identity.workload.id
+  }
+
+  dynamic "secret" {
+    for_each = local.entra_auth_use_kv_secret ? [1] : []
+    content {
+      name                = "entra-client-secret"
+      key_vault_secret_id = local.entra_auth_kv_uri_clean
+      identity            = azurerm_user_assigned_identity.workload.id
+    }
+  }
+
+  dynamic "secret" {
+    for_each = !local.entra_auth_use_kv_secret && local.entra_auth_use_inline_secret ? [1] : []
+    content {
+      name  = "entra-client-secret"
+      value = var.entra_auth_client_secret
+    }
   }
 
   ingress {
@@ -249,8 +302,71 @@ resource "azurerm_container_app" "web" {
     }
   }
 
+  lifecycle {
+    precondition {
+      condition     = !var.require_entra_auth || (local.entra_auth_has_tenant_id && local.entra_auth_has_client_id && local.entra_auth_has_secret)
+      error_message = "Microsoft Entra ID authentication is mandatory for outside-in-web (no unauthenticated apps allowed). Run scripts/New-OutsideInEntraApp.ps1 before terraform plan/apply to populate entra_auth_tenant_id, entra_auth_client_id, and either entra_auth_client_secret_kv_uri or entra_auth_client_secret."
+    }
+  }
+
   depends_on = [
     azurerm_role_assignment.acr_pull_workload,
+    azurerm_role_assignment.key_vault_secrets_user_workload,
     azurerm_container_app.api,
   ]
+}
+
+resource "azapi_resource" "web_auth_config" {
+  type      = "Microsoft.App/containerApps/authConfigs@2024-03-01"
+  name      = "current"
+  parent_id = azurerm_container_app.web.id
+
+  body = {
+    properties = {
+      platform = {
+        enabled = true
+      }
+      globalValidation = {
+        unauthenticatedClientAction = "RedirectToLoginPage"
+        redirectToProvider          = "azureactivedirectory"
+      }
+      httpSettings = {
+        requireHttps = true
+        forwardProxy = {
+          convention = "Standard"
+        }
+      }
+      login = {
+        preserveUrlFragmentsForLogins = true
+        # Container Apps are stateless and require a Blob Storage SAS container to enable
+        # tokenStore; Outside-in Insights authenticates users via encrypted Easy Auth session
+        # cookies and accesses Azure services via the workload UAMI (zero SAS keys).
+        tokenStore = {
+          enabled = false
+        }
+      }
+      identityProviders = {
+        azureActiveDirectory = {
+          enabled = true
+          registration = {
+            clientId                = local.entra_auth_client_id_clean
+            clientSecretSettingName = "entra-client-secret"
+            openIdIssuer            = "https://login.microsoftonline.com/${local.entra_auth_tenant_id_clean}/v2.0"
+          }
+          validation = {
+            allowedAudiences = local.entra_auth_effective_audiences
+          }
+        }
+      }
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = !var.require_entra_auth || (local.entra_auth_has_tenant_id && local.entra_auth_has_client_id && local.entra_auth_has_secret)
+      error_message = "Microsoft Entra ID authentication is mandatory for outside-in-web (no unauthenticated apps allowed). Run scripts/New-OutsideInEntraApp.ps1 before terraform plan/apply to populate entra_auth_tenant_id, entra_auth_client_id, and either entra_auth_client_secret_kv_uri or entra_auth_client_secret."
+    }
+  }
+
+  depends_on = [azurerm_container_app.web]
 }

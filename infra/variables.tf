@@ -191,6 +191,18 @@ variable "hosted_feedback_provider_name" {
   default     = "outside-in-feedback-provider"
 }
 
+variable "hosted_podcast_producer_name" {
+  description = "Foundry Hosted Agent name for the Weekly Podcast Producer workflow."
+  type        = string
+  default     = "outside-in-podcast-producer"
+}
+
+variable "podcast_tts_output_format" {
+  description = "Azure AI / Foundry Speech TTS audio output format for weekly podcast synthesis."
+  type        = string
+  default     = "audio-24khz-160kbitrate-mono-mp3"
+}
+
 # ---------------------------------------------------------------------------
 # Container Apps Runtime & Images
 # ---------------------------------------------------------------------------
@@ -272,7 +284,7 @@ variable "allow_direct_internet" {
 # ---------------------------------------------------------------------------
 
 variable "enable_scheduled_jobs" {
-  description = "Provision scheduled Azure Container Apps Jobs for News Scout, Research Author, and Trusted Source Scout once api_image is set to a real application image."
+  description = "Provision scheduled Azure Container Apps Jobs for News Scout, Research Author, Trusted Source Scout, and Weekly Podcast Producer once api_image is set to a real application image."
   type        = bool
   default     = true
 }
@@ -310,12 +322,73 @@ variable "trusted_site_scout_cron" {
   }
 }
 
+variable "podcast_producer_cron" {
+  description = "UTC 5-field cron expression for the scheduled Weekly Podcast Producer Container Apps Job (default: weekly Sundays at 08:00 UTC)."
+  type        = string
+  default     = "0 8 * * 0"
+
+  validation {
+    condition     = length(regexall("\\S+", var.podcast_producer_cron)) == 5
+    error_message = "podcast_producer_cron must be a standard 5-field UTC cron expression (for example, \"0 8 * * 0\")."
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Microsoft Entra ID Authentication (Web Container App — Enforced)
+# ---------------------------------------------------------------------------
+
+variable "require_entra_auth" {
+  description = "Enforces Microsoft Entra ID built-in authentication on the web Container App. Unauthenticated web apps are prohibited in this environment."
+  type        = bool
+  default     = true
+
+  validation {
+    condition     = var.require_entra_auth == true
+    error_message = "require_entra_auth must remain true: unauthenticated web apps are not allowed in this environment."
+  }
+}
+
+variable "entra_auth_tenant_id" {
+  description = "Microsoft Entra ID directory (tenant) ID used for single-tenant OpenID Connect issuer validation on outside-in-web."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "entra_auth_client_id" {
+  description = "Microsoft Entra ID Application (client) ID registered for outside-in-web built-in authentication."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "entra_auth_client_secret_kv_uri" {
+  description = "Versionless Azure Key Vault secret URI holding the Entra App Registration client secret (read via the workload UAMI's Key Vault Secrets User role)."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "entra_auth_client_secret" {
+  description = "Fallback Entra App Registration client secret stored only in gitignored infra/terraform.tfvars when the private Key Vault data plane is unreachable from the operator workstation."
+  type        = string
+  default     = null
+  nullable    = true
+  sensitive   = true
+}
+
+variable "entra_auth_allowed_audiences" {
+  description = "Additional JWT audience values accepted by outside-in-web Easy Auth. Both entra_auth_client_id and api://<entra_auth_client_id> are always included automatically."
+  type        = list(string)
+  default     = []
+}
+
 # ---------------------------------------------------------------------------
 # Identity & RBAC Grants
 # ---------------------------------------------------------------------------
 
 variable "hosted_agent_identities" {
-  description = "Optional map of logical hosted agent name => Entra ID principal ID to receive least-privilege Storage, Foundry, Decision-1.1, and AI Search RBAC grants."
+  description = "Optional map of logical hosted agent name => Entra ID principal ID to receive least-privilege Storage, Foundry, Speech, Decision-1.1, and AI Search RBAC grants."
   type        = map(string)
   default     = {}
 }

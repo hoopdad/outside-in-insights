@@ -1,9 +1,10 @@
 """Foundry IQ (Azure AI Search) and Web IQ async client.
 
 Uses Entra ID authentication (`https://search.azure.com/.default`) with strict
-sandbox TLS (`trust_env=False`). When `search_endpoint` is unconfigured or
-`agent_mode == "stub"`, gracefully degrades to local/storage corpus retrieval
-and local Web IQ registry synchronization while emitting exact wire payloads.
+sandbox TLS (`trust_env=False`). When `search_endpoint` is configured, talks
+directly to Azure AI Search Foundry IQ / Web IQ; when `search_endpoint` is unset
+in local-only development, `retrieve_from_foundry_iq` queries the local/Azure
+Storage research corpus directly (never the public internet).
 """
 
 from __future__ import annotations
@@ -13,14 +14,14 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
-from outside_in_agents.auth import (
+from outside_in_agents.helpers.auth import (
     SEARCH_SCOPE,
     create_http_client,
     get_bearer_token,
     get_entra_credential,
 )
-from outside_in_agents.config import Settings
-from outside_in_agents.storage import StorageRepository
+from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.storage import StorageRepository
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9]{3,}")
 _STOP_WORDS: frozenset[str] = frozenset(
@@ -59,8 +60,7 @@ def _normalize_domain(value: str) -> str:
     raw = value.strip().lower()
     if "://" in raw:
         raw = urlparse(raw).hostname or raw
-    raw = raw.split("/")[0].split(":")[0].strip(".")
-    return raw
+    return raw.split("/")[0].split(":")[0].strip(".")
 
 
 def _tokenize(text: str) -> set[str]:
@@ -82,7 +82,7 @@ class FoundryIQClient:
 
     @property
     def is_live_azure(self) -> bool:
-        return self._settings.agent_mode == "real" and bool(self._settings.search_endpoint)
+        return bool(self._settings.search_endpoint)
 
     def _ensure_clients(self) -> tuple[Any, Any]:
         if self._credential is None:
@@ -111,7 +111,6 @@ class FoundryIQClient:
         """Build the exact Foundry IQ Web Knowledge Source PUT payload."""
         norm_allowed = sorted({_normalize_domain(d) for d in allowed_domains if _normalize_domain(d)})
         norm_blocked = sorted({_normalize_domain(d) for d in (blocked_domains or []) if _normalize_domain(d)})
-        # Never allow a domain to appear in both allowedDomains and blockedDomains.
         norm_allowed = [d for d in norm_allowed if d not in norm_blocked]
 
         domains_block: dict[str, Any] = {
@@ -190,7 +189,7 @@ class FoundryIQClient:
                 "synced": True,
                 "message": (
                     f"Synced {len(norm_allowed)} allowed and {len(norm_blocked)} blocked domains "
-                    "in local Web IQ registry (set OUTSIDE_IN_AGENT_MODE=real and OUTSIDE_IN_SEARCH_ENDPOINT for live Azure Web IQ)."
+                    "in local Web IQ registry (configure OUTSIDE_IN_SEARCH_ENDPOINT for live Azure Web IQ)."
                 ),
             }
 
@@ -265,7 +264,7 @@ class FoundryIQClient:
         top: int = 5,
         exclude_article_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Retrieve related stored research from Foundry IQ (Azure Blob KB) with local corpus fallback.
+        """Retrieve related stored research from Foundry IQ (Azure Blob KB) or storage corpus.
 
         Strictly queries enterprise Foundry IQ / Azure Storage — NEVER the public internet.
         """
@@ -301,7 +300,7 @@ class FoundryIQClient:
                 if filtered:
                     return filtered[:top]
             except Exception:
-                # Gracefully fall back to storage-backed corpus retrieval if KB has not indexed yet.
+                # Fall back to storage-backed corpus retrieval if KB has not indexed recent blobs yet.
                 pass
 
         return await self._retrieve_from_storage_corpus(query, top=top, exclude_article_ids=excluded)
@@ -486,7 +485,7 @@ class FoundryIQClient:
             return {
                 "mode": "local_registry",
                 "provisioned": False,
-                "message": "Skipped Azure AI Search provisioning because agent_mode=stub or search_endpoint is unset.",
+                "message": "Skipped Azure AI Search provisioning because OUTSIDE_IN_SEARCH_ENDPOINT is unset.",
             }
 
         _, http_client = self._ensure_clients()
@@ -542,7 +541,7 @@ class FoundryIQClient:
             return {
                 "status": "ready",
                 "mode": "local_registry",
-                "configured": bool(self._settings.search_endpoint),
+                "configured": False,
                 "research_kb": self._settings.foundry_iq_research_kb,
                 "web_ks": self._settings.foundry_iq_web_ks,
                 "web_kb": self._settings.foundry_iq_web_kb,

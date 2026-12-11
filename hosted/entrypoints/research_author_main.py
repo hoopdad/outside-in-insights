@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from outside_in_agents.hosted_entrypoint import serve_hosted_workflow
+from outside_in_agents.helpers.hosted_entrypoint import serve_hosted_workflow
 
 os.environ.setdefault("OUTSIDE_IN_WORKFLOW", "research_author")
 os.environ["OUTSIDE_IN_ALLOW_DIRECT_INTERNET"] = "false"

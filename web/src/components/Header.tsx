@@ -1,12 +1,13 @@
-import { Compass, Globe, Newspaper, Settings2 } from "lucide-react";
+import { Globe, Headphones, Newspaper, Settings2 } from "lucide-react";
 import type { A11yPreferences } from "../types/api";
 import { A11yControls } from "./A11yControls";
 
-export type PrimaryView = "news" | "sites";
+export type PrimaryView = "news" | "podcast" | "sites";
 
 interface HeaderProps {
   activeView: PrimaryView;
   onSelectView: (view: PrimaryView) => void;
+  podcastsCount?: number;
   suggestedSitesCount: number;
   unreachableCount: number;
   agentModeLabel?: string;
@@ -18,6 +19,7 @@ interface HeaderProps {
 export function Header({
   activeView,
   onSelectView,
+  podcastsCount = 0,
   suggestedSitesCount,
   unreachableCount,
   agentModeLabel,
@@ -30,12 +32,21 @@ export function Header({
       <div className="container masthead-inner">
         <div className="brand-group">
           <div className="brand-mark" aria-hidden="true">
-            <Compass size={20} />
+            <svg viewBox="0 0 28 28" width="22" height="22" fill="none">
+              <circle cx="14" cy="14" r="11.2" stroke="currentColor" strokeWidth="1.35" opacity="0.45" />
+              <path
+                d="M4.8 17.6C9.2 11.4 18.8 11.4 23.2 17.6"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+              <circle cx="14" cy="12.2" r="2.25" fill="var(--accent-brass)" />
+            </svg>
           </div>
           <div className="brand-text">
             <h1 className="brand-title">Outside-in Insights</h1>
             <span className="brand-subtitle">
-              Executive Intelligence Briefing{agentModeLabel ? ` • ${agentModeLabel}` : ""}
+              Executive Intelligence Briefing{agentModeLabel ? ` · ${agentModeLabel}` : ""}
             </span>
           </div>
         </div>
@@ -56,6 +67,25 @@ export function Header({
                 title={`${unreachableCount} unreachable site alert${unreachableCount === 1 ? "" : "s"}`}
               >
                 {unreachableCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="nav-tab"
+            aria-current={activeView === "podcast" ? "page" : undefined}
+            onClick={() => onSelectView("podcast")}
+          >
+            <Headphones size={15} aria-hidden="true" />
+            <span>Weekly Podcast</span>
+            {podcastsCount > 0 && (
+              <span
+                className="nav-count-pill"
+                aria-label={`${podcastsCount} podcast ${podcastsCount === 1 ? "episode" : "episodes"}`}
+                title={`${podcastsCount} podcast ${podcastsCount === 1 ? "episode" : "episodes"}`}
+              >
+                {podcastsCount}
               </span>
             )}
           </button>
@@ -94,6 +124,21 @@ export function Header({
           <A11yControls preferences={preferences} onChange={onChangePreferences} />
         </div>
       </div>
+
+      <svg
+        className="masthead-horizon-wave"
+        viewBox="0 0 1200 14"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <path
+          className="masthead-horizon-path"
+          d="M -40 9 C 280 2, 760 13, 1240 5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.15"
+        />
+      </svg>
     </header>
   );
 }

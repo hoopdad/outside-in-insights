@@ -20,8 +20,8 @@ from urllib.parse import quote
 
 import httpx
 from azure.core.credentials_async import AsyncTokenCredential
-from outside_in_agents.auth import AI_FOUNDRY_SCOPE, get_entra_credential
-from outside_in_agents.config import Settings
+from outside_in_agents.helpers.auth import AI_FOUNDRY_SCOPE, get_entra_credential
+from outside_in_agents.helpers.config import Settings
 
 from .security import _sandbox_ssl_context
 

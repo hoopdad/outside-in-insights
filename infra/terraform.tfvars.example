@@ -36,6 +36,10 @@ decision_deployment_name  = "Decision-1.1"
 decision_model_name       = "Microsoft-Decision-1.1"
 embedding_deployment_name = "text-embedding-3-large"
 
+# Weekly Podcast Producer Hosted Agent & Foundry Speech TTS (Entra ID RBAC, Private Link)
+hosted_podcast_producer_name = "outside-in-podcast-producer"
+podcast_tts_output_format    = "audio-24khz-160kbitrate-mono-mp3"
+
 # Container images (leave null on first bootstrap apply to use placeholder_image,
 # then update to immutable ACR digests after pushing images)
 api_image = null # e.g. "<your-acr-name>.azurecr.io/outside-in-api@sha256:<digest>"
@@ -54,6 +58,18 @@ enable_scheduled_jobs   = true
 news_scout_cron         = "0 6 * * *"  # Daily at 06:00 UTC
 research_author_cron    = "30 6 * * *" # Daily at 06:30 UTC (after News Scout)
 trusted_site_scout_cron = "0 7 * * 1"  # Weekly Mondays at 07:00 UTC
+podcast_producer_cron   = "0 8 * * 0"  # Weekly Sundays at 08:00 UTC
+
+# Microsoft Entra ID Authentication (REQUIRED — no unauthenticated web apps allowed)
+# Run `.\scripts\New-OutsideInEntraApp.ps1` before `terraform plan`/`apply` to register
+# the single-tenant Entra App Registration and populate these values in gitignored
+# `infra/terraform.tfvars`.
+require_entra_auth              = true
+entra_auth_tenant_id            = "<entra-tenant-id>"
+entra_auth_client_id            = "<entra-app-client-id>"
+entra_auth_client_secret_kv_uri = null # Preferred when Key Vault is reachable: "https://<your-key-vault>.vault.azure.net/secrets/outside-in-entra-client-secret"
+entra_auth_client_secret        = null # Fallback in gitignored tfvars when private Key Vault data plane is unreachable
+entra_auth_allowed_audiences    = []   # Client ID and api://<client-id> are included automatically
 
 # Optional Entra ID RBAC assignments
 operator_principal_object_id = "<operator-entra-object-id>"
@@ -62,6 +78,7 @@ hosted_agent_identities = {
   # "trusted-site-scout" = "<hosted-agent-principal-id>"
   # "research-author"    = "<hosted-agent-principal-id>"
   # "feedback-provider"  = "<hosted-agent-principal-id>"
+  # "podcast-producer"   = "<hosted-agent-principal-id>"
 }
 
 # Recommended internal ACA deployment keeps the reference SWA disabled

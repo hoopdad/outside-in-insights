@@ -7,7 +7,7 @@ import uuid
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, HTTPException, status
-from outside_in_agents.models import SiteRecord, UnreachableAlert
+from outside_in_agents.helpers.models import SiteRecord, UnreachableAlert
 from pydantic import BaseModel, Field, field_validator
 
 from ..deps import (
@@ -97,6 +97,17 @@ class SiteMutationResponse(BaseModel):
     site: SiteRecord
     web_iq_synced: bool
     web_iq_detail: dict[str, Any]
+
+
+class SiteTrustLinksPayload(BaseModel):
+    trust_linked_sites: bool
+
+
+class SiteTrustLinksResponse(BaseModel):
+    site: SiteRecord
+    auto_trusted_children: list[SiteRecord]
+    web_iq_synced: bool
+    message: str
 
 
 class NotificationActionPayload(BaseModel):
@@ -276,6 +287,182 @@ async def exclude_site_alias(
     )
 
 
+@router.patch("/api/sites/{site_id}/trust-links", response_model=SiteTrustLinksResponse)
+async def update_site_trust_links(
+    site_id: str,
+    payload: SiteTrustLinksPayload,
+    container: ContainerDep,
+) -> SiteTrustLinksResponse:
+    """Toggle `trust_linked_sites` and promote valid linked public HTTPS sites into Web IQ."""
+    site = await container.storage.get_site(site_id)
+    if site is None:
+        raise HTTPException(status_code=404, detail=f"Site '{site_id}' not found.")
+
+    timestamp = utc_now_iso()
+    updated_parent = site.model_copy(
+        update={
+            "trust_linked_sites": payload.trust_linked_sites,
+            "notes": (
+                f"Enabled 'Trust sites linked by this site' on {timestamp}."
+                if payload.trust_linked_sites
+                else f"Disabled 'Trust sites linked by this site' on {timestamp}."
+            ),
+        }
+    )
+    saved_parent = await container.storage.save_site(updated_parent)
+
+    auto_trusted_children: list[SiteRecord] = []
+    web_iq_synced = False
+
+    if payload.trust_linked_sites and saved_parent.status == "trusted":
+        all_sites = await container.storage.list_sites()
+        parent_crawls = await container.storage.list_crawl_items(
+            site_id=saved_parent.id
+        )
+
+        # Collect public HTTPS outbound links tracked from this parent site's crawled pages.
+        outbound_by_domain: dict[str, str] = {}
+        for item in parent_crawls:
+            for link in item.outbound_links:
+                try:
+                    norm_url, norm_domain = validate_public_url(link)
+                except UnsafeURLError:
+                    continue
+                if not norm_url.startswith("https://"):
+                    continue
+                if norm_domain not in outbound_by_domain:
+                    outbound_by_domain[norm_domain] = norm_url
+
+        parent_domain_bare = saved_parent.domain.lower().removeprefix("www.")
+        known_trusted_or_excluded: set[str] = {parent_domain_bare}
+        for existing in all_sites:
+            if existing.status in {"trusted", "excluded"}:
+                known_trusted_or_excluded.add(
+                    existing.domain.lower().removeprefix("www.")
+                )
+
+        promoted_domains: set[str] = set()
+
+        # 1. Promote matching existing "suggested" sites discovered from this parent.
+        for candidate in all_sites:
+            if candidate.status != "suggested":
+                continue
+            cand_bare = candidate.domain.lower().removeprefix("www.")
+            if cand_bare in known_trusted_or_excluded or cand_bare in promoted_domains:
+                continue
+
+            matches_parent = (
+                candidate.discovered_from_site_id == saved_parent.id
+                or (
+                    candidate.discovered_from is not None
+                    and candidate.discovered_from.strip().lower()
+                    == saved_parent.name.strip().lower()
+                )
+                or cand_bare in outbound_by_domain
+            )
+            if not matches_parent:
+                continue
+            if candidate.ai_slop_risk == "high" or candidate.plagiarism_risk == "high":
+                continue
+
+            try:
+                norm_url, _norm_dom = validate_public_url(candidate.url)
+            except UnsafeURLError:
+                continue
+            if not norm_url.startswith("https://"):
+                continue
+
+            promoted = candidate.model_copy(
+                update={
+                    "status": "trusted",
+                    "in_web_iq": True,
+                    "health_status": "healthy",
+                    "paused": False,
+                    "consecutive_error_days": 0,
+                    "first_failed_at": None,
+                    "last_error": None,
+                    "auto_approved": True,
+                    "auto_approval_rule": "linked_from_trusted_parent",
+                    "auto_approval_reason": (
+                        f"Auto-approved because trusted parent '{saved_parent.name}' "
+                        "has 'Trust sites linked by this site' enabled."
+                    ),
+                    "trusted_via_parent_site_id": saved_parent.id,
+                    "trusted_via_parent_name": saved_parent.name,
+                    "notes": f"Auto-trusted via parent '{saved_parent.name}' on {timestamp}.",
+                }
+            )
+            saved_child = await container.storage.save_site(promoted)
+            auto_trusted_children.append(saved_child)
+            promoted_domains.add(cand_bare)
+
+        # 2. Promote any remaining valid public HTTPS outbound links tracked on this parent's crawls.
+        for out_domain, out_url in outbound_by_domain.items():
+            if (
+                out_domain in known_trusted_or_excluded
+                or out_domain in promoted_domains
+            ):
+                continue
+            new_child = SiteRecord(
+                id=_make_site_id(out_domain),
+                name=out_domain,
+                domain=out_domain,
+                url=out_url,
+                status="trusted",
+                in_web_iq=True,
+                health_status="healthy",
+                description=(
+                    f"Auto-trusted outbound domain linked from {saved_parent.name}."
+                ),
+                goal_relevance_score=80,
+                ai_slop_risk="low",
+                plagiarism_risk="low",
+                discovered_from=saved_parent.name,
+                discovered_from_site_id=saved_parent.id,
+                auto_approved=True,
+                auto_approval_rule="linked_from_trusted_parent",
+                auto_approval_reason=(
+                    f"Auto-approved because trusted parent '{saved_parent.name}' "
+                    "has 'Trust sites linked by this site' enabled."
+                ),
+                trusted_via_parent_site_id=saved_parent.id,
+                trusted_via_parent_name=saved_parent.name,
+                notes=f"Auto-trusted from outbound link on '{saved_parent.name}' on {timestamp}.",
+            )
+            saved_child = await container.storage.save_site(new_child)
+            auto_trusted_children.append(saved_child)
+            promoted_domains.add(out_domain)
+
+        if auto_trusted_children:
+            refreshed_sites = await container.storage.list_sites()
+            web_iq_synced, _detail = await container.sync_web_iq_for_sites(
+                refreshed_sites
+            )
+
+    if payload.trust_linked_sites:
+        if auto_trusted_children:
+            message = (
+                f"Enabled 'Trust sites linked by this site' for '{saved_parent.name}', "
+                f"auto-trusted {len(auto_trusted_children)} linked site(s), and synced Web IQ."
+            )
+        else:
+            message = (
+                f"Enabled 'Trust sites linked by this site' for '{saved_parent.name}'. "
+                "Future public HTTPS links discovered from this site will be auto-approved."
+            )
+    else:
+        message = (
+            f"Disabled 'Trust sites linked by this site' for '{saved_parent.name}'."
+        )
+
+    return SiteTrustLinksResponse(
+        site=saved_parent,
+        auto_trusted_children=auto_trusted_children,
+        web_iq_synced=web_iq_synced,
+        message=message,
+    )
+
+
 @router.post(
     "/api/notifications/{site_id}/action", response_model=NotificationActionResponse
 )
@@ -297,6 +484,7 @@ async def handle_notification_action(
             update={
                 "consecutive_error_days": 0,
                 "paused": False,
+                "health_status": "healthy",
                 "first_failed_at": None,
                 "last_error": None,
                 "last_attempted_at": now,
@@ -309,6 +497,7 @@ async def handle_notification_action(
         updated = site.model_copy(
             update={
                 "paused": True,
+                "health_status": "paused",
                 "notes": f"Owner acknowledged unreachable alert and kept '{site.name}' paused on {now}.",
             }
         )

@@ -7,7 +7,7 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Query
-from outside_in_agents.models import FeedbackRecord, FeedbackRequest
+from outside_in_agents.helpers.models import FeedbackRecord, FeedbackRequest
 from pydantic import BaseModel, Field, field_validator
 
 from ..deps import ContainerDep, utc_now_iso

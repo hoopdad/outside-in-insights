@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from fastapi import APIRouter
-from outside_in_agents.models import AddendumRule, GoalConfig
+from outside_in_agents.helpers.models import AddendumRule, GoalConfig
 from pydantic import BaseModel, Field, field_validator
 
 from ..deps import CANONICAL_WORKFLOWS, ContainerDep, utc_now_iso

@@ -28,6 +28,11 @@ output "foundry_project_endpoint" {
   value       = local.foundry_project_endpoint
 }
 
+output "foundry_speech_endpoint" {
+  description = "Data-plane endpoint of the shared Microsoft Foundry account used for Speech TTS over Private Link."
+  value       = local.foundry_speech_endpoint
+}
+
 output "foundry_project_principal_id" {
   description = "System-assigned managed identity principal ID of the Foundry project."
   value       = azapi_resource.foundry_project.identity[0].principal_id
@@ -51,6 +56,21 @@ output "web_fqdn" {
 output "web_origin" {
   description = "HTTPS origin URL for the private web Container App."
   value       = "https://${azurerm_container_app.web.ingress[0].fqdn}"
+}
+
+output "web_entra_auth_enabled" {
+  description = "Whether Microsoft Entra ID built-in authentication is enforced on the web Container App."
+  value       = var.require_entra_auth
+}
+
+output "web_entra_redirect_uri" {
+  description = "Microsoft Entra ID OAuth2/OIDC callback redirect URI for outside-in-web built-in authentication."
+  value       = "https://${azurerm_container_app.web.ingress[0].fqdn}/.auth/login/aad/callback"
+}
+
+output "web_entra_client_id" {
+  description = "Non-secret Microsoft Entra ID Application (client) ID configured on outside-in-web."
+  value       = local.entra_auth_client_id_clean
 }
 
 output "api_app_name" {

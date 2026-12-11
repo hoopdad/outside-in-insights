@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Contrast, Moon, SlidersHorizontal, Sun, X } from "lucide-react";
-import type { A11yPreferences, MotionMode, TextSizeMode, ThemeMode } from "../types/api";
+import { Contrast, Moon, SlidersHorizontal, Sun, Type, X } from "lucide-react";
+import type {
+  A11yPreferences,
+  HeadlineFontMode,
+  MotionMode,
+  TextSizeMode,
+  ThemeMode,
+} from "../types/api";
 
 interface A11yControlsProps {
   preferences: A11yPreferences;
@@ -17,6 +23,11 @@ const TEXT_SIZE_OPTIONS: { value: TextSizeMode; label: string }[] = [
   { value: "standard", label: "100%" },
   { value: "large", label: "112%" },
   { value: "xlarge", label: "125%" },
+];
+
+const HEADLINE_FONT_OPTIONS: { value: HeadlineFontMode; label: string }[] = [
+  { value: "editorial", label: "Editorial" },
+  { value: "hyperlegible", label: "All-Sans" },
 ];
 
 const MOTION_OPTIONS: { value: MotionMode; label: string }[] = [
@@ -130,6 +141,34 @@ export function A11yControls({ preferences, onChange }: A11yControlsProps) {
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="a11y-group">
+            <span className="a11y-label" id="a11y-headline-font-label">
+              Hyperlegible Headlines
+            </span>
+            <div
+              className="segmented-control"
+              role="group"
+              aria-labelledby="a11y-headline-font-label"
+            >
+              {HEADLINE_FONT_OPTIONS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  className="segmented-btn"
+                  aria-pressed={preferences.headlineFont === option.value}
+                  onClick={() => onChange({ ...preferences, headlineFont: option.value })}
+                >
+                  <Type size={13} aria-hidden="true" />
+                  <span>{option.label}</span>
+                </button>
+              ))}
+            </div>
+            <p className="a11y-help">
+              Body uses Atkinson Hyperlegible Next. Switch headlines between Literata editorial serif
+              and all-sans Atkinson Hyperlegible.
+            </p>
           </div>
 
           <div className="a11y-group">

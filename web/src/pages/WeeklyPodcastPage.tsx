@@ -1,0 +1,650 @@
+import { useCallback, useEffect, useId, useState } from "react";
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  FileText,
+  Headphones,
+  Mic,
+  Play,
+  Radio,
+  ShieldCheck,
+  User,
+  Volume2,
+  X,
+  XCircle,
+} from "lucide-react";
+import { apiClient, ApiError } from "../api/client";
+import { FeedbackCard, FeedbackToggleButton } from "../components/FeedbackCard";
+import type { PodcastEpisode, PodcastsResponse } from "../types/api";
+import {
+  formatAudioFormat,
+  formatDateShort,
+  formatDuration,
+  formatFileSize,
+  isSafeMediaUrl,
+  normalizeScorePercent,
+  parseRichBlocks,
+} from "../utils/format";
+
+interface WeeklyPodcastPageProps {
+  refreshToken: number;
+  onEpisodesCountChange?: (count: number) => void;
+  onDataMutated?: () => void;
+}
+
+const ROTATION_REGIONS = ["US", "UK", "AUS"] as const;
+
+interface PodcastEpisodeCardProps {
+  episode: PodcastEpisode;
+  isLead: boolean;
+}
+
+function PodcastEpisodeCard({ episode, isLead }: PodcastEpisodeCardProps) {
+  const uid = useId();
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [showEvaluation, setShowEvaluation] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+
+  const feedbackPanelId = `${uid}-feedback`;
+  const transcriptPanelId = `${uid}-transcript`;
+  const evalPanelId = `${uid}-eval`;
+
+  const safeAudioUrl = isSafeMediaUrl(episode.audio_url) ? episode.audio_url : null;
+  const audioFormat = formatAudioFormat(episode.audio_content_type);
+  const evaluation = episode.evaluation ?? null;
+
+  const evalChecks = evaluation
+    ? [
+        {
+          key: "format_match",
+          label: "Format matches instructions",
+          check: evaluation.checks.format_match,
+        },
+        {
+          key: "goal_alignment",
+          label: "Clearly connected to owner goals",
+          check: evaluation.checks.goal_alignment,
+        },
+        {
+          key: "language_match",
+          label: "Matches owner preferred language",
+          check: evaluation.checks.language_match,
+        },
+        {
+          key: "instruction_compliance",
+          label: "Follows core & feedback instructions",
+          check: evaluation.checks.instruction_compliance,
+        },
+      ]
+    : [];
+
+  const renderScriptBlocks = (text: string) => {
+    const blocks = parseRichBlocks(text);
+    if (blocks.length === 0) {
+      return <p>{text}</p>;
+    }
+    return blocks.map((block, index) => {
+      if (block.type === "heading") {
+        return <h4 key={index}>{block.text}</h4>;
+      }
+      if (block.type === "list") {
+        return (
+          <ul key={index}>
+            {block.items.map((item, itemIndex) => (
+              <li key={itemIndex}>{item}</li>
+            ))}
+          </ul>
+        );
+      }
+      return <p key={index}>{block.text}</p>;
+    });
+  };
+
+  const voiceLine = `${episode.voice_name} (${episode.voice_region}${
+    episode.voice_family ? ` · ${episode.voice_family}` : ""
+  })`;
+  const showClosingSeparately =
+    Boolean(episode.closing_text?.trim()) &&
+    !episode.script_markdown.includes(episode.closing_text.trim());
+
+  return (
+    <article
+      id={`podcast-${episode.id}`}
+      className={`article-card podcast-card${isLead ? " article-card-top-story podcast-card-lead" : ""}`}
+      aria-labelledby={`${uid}-headline`}
+    >
+      <div className="article-top-bar">
+        <div className="article-meta-ribbon">
+          {isLead && (
+            <span className="meta-flag meta-flag-top-story">
+              <Radio size={13} aria-hidden="true" />
+              <span>Latest Episode</span>
+            </span>
+          )}
+
+          <div className="podcast-provenance-meta">
+            <time dateTime={episode.published_at}>{formatDateShort(episode.published_at)}</time>
+            <span className="meta-sep" aria-hidden="true">
+              ·
+            </span>
+            <span>{voiceLine}</span>
+            <span className="meta-sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="mono">{formatDuration(episode.duration_seconds)}</span>
+          </div>
+
+          {evaluation && (
+            <button
+              type="button"
+              className={`meta-verify-btn ${evaluation.passed ? "is-verified" : "is-review"}`}
+              aria-expanded={showEvaluation}
+              aria-controls={evalPanelId}
+              onClick={() => setShowEvaluation((prev) => !prev)}
+            >
+              <ShieldCheck size={13} aria-hidden="true" />
+              <span>{evaluation.passed ? "Decision-1.1 Verified" : "Decision-1.1 Review"}</span>
+              {showEvaluation ? (
+                <ChevronUp size={12} aria-hidden="true" />
+              ) : (
+                <ChevronDown size={12} aria-hidden="true" />
+              )}
+            </button>
+          )}
+        </div>
+
+        <FeedbackToggleButton
+          expanded={feedbackOpen}
+          onToggle={() => setFeedbackOpen((prev) => !prev)}
+          targetLabel={episode.title}
+          controlsId={feedbackPanelId}
+        />
+      </div>
+
+      <div className="article-title-block">
+        <h3 id={`${uid}-headline`} className="article-headline">
+          {episode.title}
+        </h3>
+        {episode.greeting_text && (
+          <blockquote className="podcast-greeting">
+            &ldquo;{episode.greeting_text}&rdquo;
+          </blockquote>
+        )}
+      </div>
+
+      {showEvaluation && evaluation && (
+        <div id={evalPanelId} className="evaluator-panel" aria-label="Decision-1.1 evaluation checklist">
+          <div className="evaluator-header">
+            <h4 className="evaluator-title">Evaluator Quality Gate ({evaluation.model})</h4>
+            <span className="badge badge-neutral">
+              {evaluation.revisions === 0
+                ? "Passed first pass"
+                : `${evaluation.revisions} revision${evaluation.revisions === 1 ? "" : "s"}`}
+            </span>
+          </div>
+          <ul className="evaluator-list">
+            {evalChecks.map(({ key, label, check }) => (
+              <li key={key} className="evaluator-check">
+                {check.passed ? (
+                  <CheckCircle2 size={15} className="check-pass" aria-hidden="true" />
+                ) : (
+                  <XCircle size={15} className="check-fail" aria-hidden="true" />
+                )}
+                <div>
+                  <strong>{label}</strong>{" "}
+                  <span className="mono">({normalizeScorePercent(check.confidence)}%)</span>
+                  {check.rationale && <div>{check.rationale}</div>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div className="podcast-player" role="region" aria-label={`Audio player for ${episode.title}`}>
+        <div className="podcast-player-meta">
+          <span className="podcast-stream-label">
+            <Volume2 size={15} aria-hidden="true" />
+            <span>Streamed via HTTP Range · {audioFormat}</span>
+          </span>
+          <span className="podcast-player-stats mono">
+            {formatDuration(episode.duration_seconds)} · {formatFileSize(episode.audio_size_bytes)}
+          </span>
+        </div>
+
+        {safeAudioUrl ? (
+          <audio
+            className="podcast-audio"
+            controls
+            preload="metadata"
+            src={safeAudioUrl}
+            aria-label={`Play ${episode.title}`}
+          >
+            Your browser does not support native audio playback.
+          </audio>
+        ) : (
+          <p className="feedback-hint">Audio stream URL is unavailable for this episode.</p>
+        )}
+      </div>
+
+      {episode.stories.length > 0 && (
+        <section
+          className="podcast-chapters"
+          aria-labelledby={`${uid}-chapters-heading`}
+        >
+          <h4 id={`${uid}-chapters-heading`} className="podcast-subhead">
+            Covered Stories ({episode.stories.length})
+          </h4>
+          <ol className="podcast-chapter-list">
+            {episode.stories.map((story, idx) => {
+              const chapterNum = String(idx + 1).padStart(2, "0");
+              const topics = story.topics.slice(0, 3);
+              return (
+                <li key={story.article_id} className="podcast-chapter-item">
+                  <span className="podcast-chapter-num mono" aria-hidden="true">
+                    {chapterNum}
+                  </span>
+                  <div className="podcast-chapter-body">
+                    <div className="podcast-chapter-title">{story.title}</div>
+                    <div className="podcast-chapter-meta">
+                      <time dateTime={story.published_at}>{formatDateShort(story.published_at)}</time>
+                      <span className="meta-sep" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="mono">
+                        Importance {normalizeScorePercent(story.importance_score)}/100
+                      </span>
+                      {topics.length > 0 && (
+                        <>
+                          <span className="meta-sep" aria-hidden="true">
+                            ·
+                          </span>
+                          <span>{topics.join(" · ")}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      )}
+
+      <div className="podcast-transcript-section">
+        <button
+          type="button"
+          className="podcast-disclosure-btn"
+          aria-expanded={transcriptOpen}
+          aria-controls={transcriptPanelId}
+          onClick={() => setTranscriptOpen((prev) => !prev)}
+        >
+          <FileText size={15} aria-hidden="true" />
+          <span>Full Script / Transcript</span>
+          {transcriptOpen ? (
+            <ChevronUp size={15} aria-hidden="true" />
+          ) : (
+            <ChevronDown size={15} aria-hidden="true" />
+          )}
+        </button>
+
+        {transcriptOpen && (
+          <div id={transcriptPanelId} className="podcast-transcript-body article-body">
+            {episode.script_markdown ? (
+              renderScriptBlocks(episode.script_markdown)
+            ) : (
+              <p>Transcript not available for this broadcast.</p>
+            )}
+            {showClosingSeparately && (
+              <p className="podcast-closing-line">
+                <em>{episode.closing_text}</em>
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      <FeedbackCard
+        targetType="adhoc"
+        targetId={episode.id}
+        targetLabel={`Weekly Podcast: ${episode.title}`}
+        expanded={feedbackOpen}
+        panelId={feedbackPanelId}
+        placeholder={`Share feedback on "${episode.title}" pacing, topics, or narration and press Enter…`}
+      />
+    </article>
+  );
+}
+
+export function WeeklyPodcastPage({
+  refreshToken,
+  onEpisodesCountChange,
+  onDataMutated,
+}: WeeklyPodcastPageProps) {
+  const [data, setData] = useState<PodcastsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [producing, setProducing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [queueExpanded, setQueueExpanded] = useState(true);
+
+  const loadPodcasts = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await apiClient.getPodcasts();
+      setData(response);
+      onEpisodesCountChange?.(response.episodes.length);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Unable to load Weekly Podcast episodes and Top-Story Stock.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [onEpisodesCountChange]);
+
+  useEffect(() => {
+    void loadPodcasts();
+  }, [loadPodcasts, refreshToken]);
+
+  const handleProduceNow = async () => {
+    if (producing) return;
+    setProducing(true);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const run = await apiClient.runWorkflow("podcast_producer");
+      const summarySuffix = run.summary ? ` — ${run.summary}` : "";
+      setStatusMessage(`Podcast Producer completed (${run.status})${summarySuffix}`);
+      await loadPodcasts();
+      onDataMutated?.();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Unable to produce a new Weekly Podcast episode right now.",
+      );
+    } finally {
+      setProducing(false);
+    }
+  };
+
+  const stockMax = Math.max(1, data?.stock.max_size ?? 7);
+  const stockCount = Math.max(0, data?.stock.count ?? 0);
+  const retentionLimit = Math.max(1, data?.retention_limit ?? 4);
+  const sortedEpisodes = [...(data?.episodes ?? [])]
+    .sort(
+      (a, b) => new Date(b.published_at).getTime() - new Date(a.published_at).getTime(),
+    )
+    .slice(0, retentionLimit);
+
+  const activeRegion = (data?.next_voice.voice_region ?? "US").toUpperCase();
+  const listenerName = data?.last_listener_name?.trim() || "friend";
+
+  return (
+    <div className="page-stack">
+      <div className="section-header">
+        <div>
+          <h2 className="section-title">Weekly Podcast</h2>
+          <p className="section-lead">
+            Sunday audio digest draining the 7-day Top-Story Stock into a narrated broadcast with
+            rotating US, UK, and AUS hosts, streamed directly via HTTP Range from Azure Blob
+            Storage.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={producing}
+          onClick={() => void handleProduceNow()}
+        >
+          <Play size={14} aria-hidden="true" />
+          <span>{producing ? "Producing Episode…" : "Produce Episode Now"}</span>
+        </button>
+      </div>
+
+      <div className="live-region-slot" aria-live="polite" aria-atomic="true">
+        {statusMessage && (
+          <div className="live-notice">
+            <span>{statusMessage}</span>
+            <button
+              type="button"
+              className="btn-icon"
+              aria-label="Dismiss podcast status notice"
+              onClick={() => setStatusMessage(null)}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {error && (
+        <div className="live-notice live-notice-error" role="alert">
+          <span>{error}</span>
+          <button type="button" className="btn btn-sm" onClick={() => void loadPodcasts()}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      {loading && !data ? (
+        <div className="state-card" role="status">
+          Loading Weekly Podcast broadcasts and 7-day Top-Story Stock…
+        </div>
+      ) : (
+        <>
+          {data && (
+            <section
+              className="podcast-ribbon"
+              aria-label="Weekly Podcast Stock and Flow status"
+            >
+              <div className="podcast-ribbon-main">
+                <div className="podcast-ribbon-eyebrow">7-Day Top-Story Stock &amp; Flow</div>
+
+                <div
+                  className="podcast-stock-meter"
+                  role="progressbar"
+                  aria-label="Top-Story Stock queue"
+                  aria-valuenow={Math.min(stockCount, stockMax)}
+                  aria-valuemin={0}
+                  aria-valuemax={stockMax}
+                >
+                  <div className="podcast-stock-nodes" aria-hidden="true">
+                    {Array.from({ length: stockMax }, (_, idx) => {
+                      const isFilled = idx < stockCount;
+                      const isTip = stockCount > 0 && idx === Math.min(stockCount, stockMax) - 1;
+                      const entry = data.stock.entries[idx];
+                      return (
+                        <span
+                          key={idx}
+                          className={`podcast-stock-node${isFilled ? " is-filled" : ""}${
+                            isTip ? " is-tip" : ""
+                          }`}
+                          title={entry ? `${idx + 1}. ${entry.title}` : `Slot ${idx + 1} open`}
+                        >
+                          <span className="podcast-stock-node-index mono">{idx + 1}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                  <div className="podcast-stock-summary">
+                    <strong className="tabular-num">
+                      {stockCount} / {stockMax} stories queued for next broadcast
+                    </strong>
+                    <span className="podcast-stock-flow-meta mono">
+                      Inflow {data.stock.inflow_total} · Drained {data.stock.drained_total} ·
+                      Retention {retentionLimit} episodes
+                    </span>
+                  </div>
+                </div>
+
+                {data.stock.entries.length > 0 ? (
+                  <div className="podcast-stock-queue">
+                    <button
+                      type="button"
+                      className="podcast-queue-toggle"
+                      aria-expanded={queueExpanded}
+                      aria-controls="podcast-queued-stories"
+                      onClick={() => setQueueExpanded((prev) => !prev)}
+                    >
+                      <span>
+                        {queueExpanded ? "Hide queued stories" : "Show queued stories"} (
+                        {data.stock.entries.length})
+                      </span>
+                      {queueExpanded ? (
+                        <ChevronUp size={14} aria-hidden="true" />
+                      ) : (
+                        <ChevronDown size={14} aria-hidden="true" />
+                      )}
+                    </button>
+
+                    {queueExpanded && (
+                      <ol
+                        id="podcast-queued-stories"
+                        className="podcast-stock-list"
+                        aria-label="Queued top stories for next broadcast"
+                      >
+                        {data.stock.entries.map((entry, idx) => (
+                          <li key={entry.article_id} className="podcast-stock-list-item">
+                            <span className="podcast-stock-item-num mono" aria-hidden="true">
+                              {String(idx + 1).padStart(2, "0")}
+                            </span>
+                            <span className="podcast-stock-item-title">{entry.title}</span>
+                            <span className="podcast-stock-item-meta mono">
+                              {formatDateShort(entry.recorded_at)}
+                              {typeof entry.importance_score === "number"
+                                ? ` · ${normalizeScorePercent(entry.importance_score)}/100`
+                                : ""}
+                            </span>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+                ) : (
+                  <p className="podcast-stock-empty-note">
+                    Stock is currently empty — each day&apos;s Top Story from Research Author flows
+                    into this 7-story queue automatically.
+                  </p>
+                )}
+              </div>
+
+              <div className="podcast-ribbon-aside">
+                <div className="podcast-ribbon-stat">
+                  <span className="podcast-ribbon-eyebrow">
+                    <Mic size={13} aria-hidden="true" />
+                    <span>Next Host in Rotation</span>
+                  </span>
+                  <div className="podcast-ribbon-value">
+                    {data.next_voice.voice_name} · {data.next_voice.voice_region}
+                  </div>
+                  <div className="podcast-ribbon-sub">
+                    <span>{data.next_voice.voice_family}</span>
+                    <span className="meta-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="podcast-rotation-sequence" aria-label="Voice region rotation US to UK to AUS">
+                      {ROTATION_REGIONS.map((region, idx) => (
+                        <span key={region}>
+                          {idx > 0 && <span aria-hidden="true"> → </span>}
+                          <span
+                            className={
+                              activeRegion === region ? "podcast-region-active" : undefined
+                            }
+                          >
+                            {region}
+                          </span>
+                        </span>
+                      ))}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="podcast-ribbon-stat">
+                  <span className="podcast-ribbon-eyebrow">
+                    <User size={13} aria-hidden="true" />
+                    <span>Greeting Listener</span>
+                  </span>
+                  <div className="podcast-ribbon-value">{listenerName}</div>
+                  <div className="podcast-ribbon-sub">
+                    Personalized from Entra ID sign-in profile
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {sortedEpisodes.length === 0 ? (
+            <section
+              className="state-card empty-news-card"
+              aria-label="No weekly podcast episodes produced yet"
+            >
+              <div className="empty-news-icon" aria-hidden="true">
+                <Headphones size={26} />
+              </div>
+              <h3 className="empty-news-title">No weekly podcast episodes produced yet</h3>
+              <p className="empty-news-copy">
+                Each day&apos;s Top Story flows into the 7-day <strong>Top-Story Stock</strong>.
+                Every Sunday at <strong>08:00 UTC</strong>, <strong>Podcast Producer</strong> drains
+                the queue into a narrated broadcast with rotating <strong>US → UK → AUS</strong>{" "}
+                hosts, retaining the latest {retentionLimit} episodes in Azure Blob Storage.
+              </p>
+              <p className="empty-news-schedule tabular-num">
+                Currently <strong>{stockCount}</strong> of <strong>{stockMax}</strong> top stories
+                in stock for the next broadcast.
+              </p>
+              <div className="empty-news-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={producing}
+                  onClick={() => void handleProduceNow()}
+                >
+                  <Play size={15} aria-hidden="true" />
+                  <span>{producing ? "Producing Episode…" : "Produce Episode Now"}</span>
+                </button>
+              </div>
+            </section>
+          ) : (
+            <section
+              aria-labelledby="podcast-episodes-heading"
+              className="page-stack"
+              style={{ gap: "1.15rem" }}
+            >
+              <div className="section-header section-header-compact">
+                <h3 id="podcast-episodes-heading" className="drawer-title">
+                  Latest {retentionLimit} Broadcasts
+                </h3>
+                <span className="section-meta-note">
+                  {sortedEpisodes.length} retained in Azure Blob Storage · Newest first
+                </span>
+              </div>
+
+              <div className="page-stack" style={{ gap: "1.2rem" }}>
+                {sortedEpisodes.map((episode, index) => (
+                  <PodcastEpisodeCard
+                    key={episode.id}
+                    episode={episode}
+                    isLead={index === 0}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+        </>
+      )}
+
+      <FeedbackCard
+        targetType="adhoc"
+        alwaysExpanded
+        placeholder="Share steering feedback for Weekly Podcast tone, stories, or any agent and press Enter…"
+      />
+    </div>
+  );
+}

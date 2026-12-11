@@ -2,16 +2,126 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import base64
+import json
+import logging
+import re
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
-from outside_in_agents.config import Settings
+from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.models import LastUserProfile
 
 from . import APP_VERSION, SERVICE_NAME
-from .deps import AppContainer, ContainerDep, compute_unreachable_alerts
-from .routers import articles, feedback, goals, sites, workflows
+from .deps import AppContainer, ContainerDep, compute_unreachable_alerts, utc_now_iso
+from .routers import articles, feedback, goals, podcasts, sites, workflows
+
+logger = logging.getLogger(__name__)
+
+_GUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
+)
+_MACHINE_NAME_RE = re.compile(
+    r"^(?:svc|app|sp|spn|bot|msi|managed|system|anonymous|unknown|service|admin|root|azure)[-_.]?",
+    re.IGNORECASE,
+)
+_HUMAN_FIRST_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z'\-]{1,39}$")
+_MAX_PRINCIPAL_HEADER_LEN = 32768
+
+
+def _clean_first_name_candidate(raw: str) -> str | None:
+    cleaned = re.sub(r"\s+", " ", (raw or "")).strip()
+    if not cleaned or len(cleaned) < 2 or _GUID_RE.fullmatch(cleaned):
+        return None
+    if _MACHINE_NAME_RE.match(cleaned):
+        return None
+
+    # Handle email / UPN formats: e.g. "mike.olivieri@example.com" -> "Mike"
+    if "@" in cleaned:
+        local_part = cleaned.split("@", 1)[0].strip()
+        if not local_part or _MACHINE_NAME_RE.match(local_part):
+            return None
+        parts = [p for p in re.split(r"[._\-+\s]+", local_part) if p]
+        for token in parts:
+            if _HUMAN_FIRST_NAME_RE.fullmatch(token):
+                return token[0].upper() + token[1:].lower()
+        return None
+
+    # Handle "Last, First" format
+    if "," in cleaned:
+        after_comma = cleaned.split(",", 1)[1].strip()
+        first_token = after_comma.split(" ", 1)[0].strip()
+        if _HUMAN_FIRST_NAME_RE.fullmatch(first_token):
+            return first_token[0].upper() + first_token[1:].lower()
+
+    first_token = cleaned.split(" ", 1)[0].strip()
+    if _HUMAN_FIRST_NAME_RE.fullmatch(first_token):
+        return first_token[0].upper() + first_token[1:].lower()
+    return None
+
+
+def extract_listener_profile_from_headers(
+    headers: Mapping[str, str],
+) -> tuple[str, str] | None:
+    """Extract clean (display_name, first_name) from ACA Entra ID EasyAuth headers.
+
+    Never stores or logs raw tokens, base64 payloads, or full claim sets.
+    Returns None when headers are absent, malformed, or belong to a machine identity.
+    """
+    principal_b64 = (headers.get("x-ms-client-principal") or "").strip()
+    principal_name = (headers.get("x-ms-client-principal-name") or "").strip()
+
+    given_name = ""
+    full_name = ""
+    preferred_username = ""
+
+    if principal_b64 and len(principal_b64) <= _MAX_PRINCIPAL_HEADER_LEN:
+        try:
+            padded = principal_b64 + "=" * (-len(principal_b64) % 4)
+            decoded = base64.b64decode(padded, validate=False).decode("utf-8")
+            parsed = json.loads(decoded)
+            claims = parsed.get("claims") if isinstance(parsed, dict) else None
+            if isinstance(claims, list):
+                for entry in claims:
+                    if not isinstance(entry, dict):
+                        continue
+                    typ = str(entry.get("typ") or "").strip().lower()
+                    val = str(entry.get("val") or "").strip()
+                    if not val:
+                        continue
+                    if not given_name and (
+                        typ == "given_name" or typ.endswith("/givenname")
+                    ):
+                        given_name = val
+                    elif not full_name and (typ == "name" or typ.endswith("/name")):
+                        full_name = val
+                    elif not preferred_username and (
+                        typ in {"preferred_username", "upn", "email"}
+                        or typ.endswith("/emailaddress")
+                    ):
+                        preferred_username = val
+        except Exception as exc:  # noqa: BLE001 — ignore malformed auth headers cleanly
+            logger.debug(
+                "Ignoring malformed Entra principal header: %s", type(exc).__name__
+            )
+
+    first_name: str | None = None
+    for candidate in (given_name, full_name, preferred_username, principal_name):
+        if candidate:
+            first_name = _clean_first_name_candidate(candidate)
+            if first_name:
+                break
+
+    if not first_name:
+        return None
+
+    display_candidate = full_name or given_name or principal_name or preferred_username
+    display_clean = re.sub(r"\s+", " ", (display_candidate or first_name)).strip()
+    if "@" in display_clean or _GUID_RE.fullmatch(display_clean):
+        display_clean = first_name
+    return display_clean[:120], first_name
 
 
 def create_app(
@@ -42,13 +152,41 @@ def create_app(
     application.state.container = app_container
 
     @application.middleware("http")
+    async def entra_listener_capture_middleware(
+        request: Request, call_next: Any
+    ) -> Response:
+        try:
+            extracted = extract_listener_profile_from_headers(request.headers)
+            if extracted is not None:
+                display_name, first_name = extracted
+                active_container: AppContainer = request.app.state.container
+                if active_container._last_captured_user != (display_name, first_name):
+                    existing = await active_container.storage.get_last_user()
+                    if (
+                        existing is None
+                        or existing.first_name != first_name
+                        or existing.display_name != display_name
+                    ):
+                        await active_container.storage.save_last_user(
+                            LastUserProfile(
+                                display_name=display_name,
+                                first_name=first_name,
+                                updated_at=utc_now_iso(),
+                            )
+                        )
+                    active_container._last_captured_user = (display_name, first_name)
+        except Exception as exc:  # noqa: BLE001 — never block requests on listener name capture
+            logger.debug("Skipping listener name capture: %s", type(exc).__name__)
+        return await call_next(request)
+
+    @application.middleware("http")
     async def security_headers_middleware(request: Request, call_next: Any) -> Response:
         response: Response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("X-Frame-Options", "DENY")
         if request.url.path.startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
+            response.headers.setdefault("Cache-Control", "no-store")
         return response
 
     @application.get("/health", tags=["system"])
@@ -66,6 +204,8 @@ def create_app(
         all_sites = await dep.storage.list_sites()
         all_feedback = await dep.storage.list_feedback(limit=500)
         all_runs = await dep.storage.list_workflow_runs(limit=100)
+        all_podcasts = await dep.storage.list_podcast_episodes(limit=20)
+        top_story_stock = await dep.storage.get_top_story_stock()
         alerts = compute_unreachable_alerts(all_sites, s.unreachable_pause_days)
         iq_health = await dep.check_foundry_iq_health()
 
@@ -73,7 +213,7 @@ def create_app(
             "status": "ok",
             "service": SERVICE_NAME,
             "version": APP_VERSION,
-            "agent_mode": s.agent_mode,
+            "agent_mode": "real",
             "storage_mode": s.storage_mode,
             "workflow_backend": s.workflow_backend,
             "auth_mode": s.auth_mode,
@@ -96,6 +236,29 @@ def create_app(
                     "trusted_site_scout": s.hosted_trusted_site_scout,
                     "research_author": s.hosted_research_author,
                     "feedback_provider": s.hosted_feedback_provider,
+                    "podcast_producer": s.hosted_podcast_producer_name,
+                },
+            },
+            "schedules": {
+                "news_scout": {
+                    "cron": "0 6 * * *",
+                    "timezone": "UTC",
+                    "label": "Daily 06:00 UTC",
+                },
+                "research_author": {
+                    "cron": "30 6 * * *",
+                    "timezone": "UTC",
+                    "label": "Daily 06:30 UTC",
+                },
+                "trusted_site_scout": {
+                    "cron": "0 7 * * 1",
+                    "timezone": "UTC",
+                    "label": "Weekly Mon 07:00 UTC",
+                },
+                "podcast_producer": {
+                    "cron": "0 8 * * 0",
+                    "timezone": "UTC",
+                    "label": "Weekly Sun 08:00 UTC",
                 },
             },
             "foundry_iq_health": iq_health,
@@ -113,6 +276,8 @@ def create_app(
                 "unreachable_alerts": len(alerts),
                 "feedback_items": len(all_feedback),
                 "workflow_runs": len(all_runs),
+                "podcasts": len(all_podcasts),
+                "top_story_stock": len(top_story_stock.entries),
             },
         }
 
@@ -120,6 +285,7 @@ def create_app(
     application.include_router(feedback.router)
     application.include_router(sites.router)
     application.include_router(goals.router)
+    application.include_router(podcasts.router)
     application.include_router(workflows.router)
 
     return application

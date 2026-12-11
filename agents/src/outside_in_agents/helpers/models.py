@@ -5,15 +5,24 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 AgentName = Literal[
     "news_scout",
     "trusted_site_scout",
     "research_author",
     "feedback_provider",
+    "podcast_producer",
 ]
 SiteStatus = Literal["trusted", "suggested", "excluded"]
+HealthStatus = Literal["healthy", "degraded", "paused"]
+AutoApprovalRule = Literal[
+    "gov_domain",
+    "fortune500_ssl_gov_filing",
+    "curated_trusted",
+    "linked_from_trusted_parent",
+]
+VoiceRegion = Literal["US", "UK", "AUS"]
 RiskLevel = Literal["low", "medium", "high"]
 FeedbackTargetType = Literal["article", "site", "adhoc"]
 FeedbackStatus = Literal[
@@ -37,6 +46,7 @@ class EvaluationCheck(BaseModel):
     passed: bool
     confidence: float = Field(ge=0.0, le=1.0)
     rationale: str = ""
+    probabilities: dict[str, float] = Field(default_factory=dict)
 
 
 class EvaluationResult(BaseModel):
@@ -47,6 +57,7 @@ class EvaluationResult(BaseModel):
     model: str = "Microsoft-Decision-1.1"
     checks: dict[str, EvaluationCheck] = Field(default_factory=dict)
     revision_feedback: str = ""
+    request_id: str | None = None
 
 
 class GoalConfig(BaseModel):
@@ -92,6 +103,16 @@ class SiteRecord(BaseModel):
     ai_slop_risk: RiskLevel = "low"
     plagiarism_risk: RiskLevel = "low"
     discovered_from: str | None = None
+    discovered_from_site_id: str | None = None
+    health_status: HealthStatus = "healthy"
+    trust_linked_sites: bool = False
+    auto_approved: bool = False
+    auto_approval_rule: AutoApprovalRule | None = None
+    auto_approval_reason: str | None = None
+    ssl_cert_org: str | None = None
+    gov_filing_reference: str | None = None
+    trusted_via_parent_site_id: str | None = None
+    trusted_via_parent_name: str | None = None
     notes: str = ""
 
 
@@ -204,3 +225,98 @@ class WorkflowRun(BaseModel):
     summary: str
     artifacts_created: int = Field(default=0, ge=0)
     details: dict[str, Any] = Field(default_factory=dict)
+
+
+class TopStoryRef(BaseModel):
+    """Lightweight Top Story reference flowing into the Weekly Podcast Stock."""
+
+    article_id: str
+    title: str
+    published_at: str
+    recorded_at: str = Field(default_factory=utc_now_iso)
+    topics: list[str] = Field(default_factory=list)
+    importance_score: float = Field(default=0.0, ge=0.0, le=100.0)
+
+
+class TopStoryStock(BaseModel):
+    """Systems Dynamics Stock & Flow state bounded at the 7 most recent distinct Top Stories."""
+
+    max_size: int = Field(default=7, ge=1, le=30)
+    entries: list[TopStoryRef] = Field(default_factory=list)
+    inflow_queue: list[TopStoryRef] = Field(default_factory=list)
+    inflow_total: int = Field(default=0, ge=0)
+    drained_total: int = Field(default=0, ge=0)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+    @computed_field
+    @property
+    def count(self) -> int:
+        return len(self.entries)
+
+
+class LastUserProfile(BaseModel):
+    """Minimal authenticated listener name captured from ACA Entra ID headers (zero tokens/claims)."""
+
+    display_name: str
+    first_name: str
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class VoiceProfile(BaseModel):
+    """Microsoft Foundry Speech neural voice configuration for US -> UK -> AUS rotation."""
+
+    voice_name: str
+    voice_id: str
+    voice_region: VoiceRegion
+    voice_locale: str
+    voice_family: str
+    style: str = ""
+
+
+class VoiceRotationState(BaseModel):
+    """Durable rotation pointer and recent greeting history for Weekly Podcast hosts."""
+
+    next_index: int = Field(default=0, ge=0)
+    recent_greetings: list[str] = Field(default_factory=list)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class PodcastStorySegment(BaseModel):
+    """One grounded story segment drained from the Top-Story Stock and synthesized into MP3."""
+
+    article_id: str
+    title: str
+    published_at: str
+    topics: list[str] = Field(default_factory=list)
+    importance_score: float = Field(default=0.0, ge=0.0, le=100.0)
+    script_text: str
+    segment_blob_path: str | None = None
+    duration_seconds: float = Field(default=0.0, ge=0.0)
+
+
+class PodcastEpisode(BaseModel):
+    """Published weekly podcast episode metadata backed by a single streamable MP3 blob."""
+
+    id: str
+    title: str
+    published_at: str = Field(default_factory=utc_now_iso)
+    week_label: str = ""
+    listener_name: str = "friend"
+    voice_name: str
+    voice_id: str
+    voice_region: VoiceRegion
+    voice_locale: str
+    voice_family: str
+    greeting_text: str
+    closing_text: str
+    script_markdown: str = ""
+    summary: str
+    story_count: int = Field(default=0, ge=0)
+    stories: list[PodcastStorySegment] = Field(default_factory=list)
+    audio_blob_path: str
+    audio_url: str
+    audio_content_type: str = "audio/mpeg"
+    audio_size_bytes: int = Field(default=0, ge=0)
+    duration_seconds: float = Field(default=0.0, ge=0.0)
+    language: str = "en"
+    evaluation: EvaluationResult | None = None

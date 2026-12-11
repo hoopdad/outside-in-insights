@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, HTTPException, Query
-from outside_in_agents.models import FeedbackRequest, WorkflowRun
+from outside_in_agents.helpers.models import FeedbackRequest, WorkflowRun
 from pydantic import BaseModel, Field
 
 from ..deps import CANONICAL_WORKFLOWS, ContainerDep

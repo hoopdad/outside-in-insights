@@ -6,8 +6,8 @@ non-zero exit code on any configuration, HTTP, or workflow execution error, and
 never logs credentials, bearer tokens, cookies, or environment secrets.
 
 Usage:
-    python -m outside_in_agents.job_runner --workflow news_scout
-    python -m outside_in_agents.job_runner research_author
+    python -m outside_in_agents.helpers.job_runner --workflow news_scout
+    python -m outside_in_agents.helpers.job_runner research_author
 """
 
 from __future__ import annotations
@@ -25,17 +25,27 @@ from urllib.parse import urlparse
 
 import httpx
 
-from outside_in_agents.auth import sandbox_ssl_context
-from outside_in_agents.models import utc_now_iso
+from outside_in_agents.helpers.auth import sandbox_ssl_context
+from outside_in_agents.helpers.models import utc_now_iso
 
 VALID_WORKFLOWS: tuple[str, ...] = (
     "news_scout",
     "trusted_site_scout",
     "research_author",
     "feedback_provider",
+    "podcast_producer",
 )
 MAX_TIMEOUT_SECONDS: float = 600.0
+MAX_PODCAST_TIMEOUT_SECONDS: float = 900.0
 DEFAULT_TIMEOUT_SECONDS: float = 600.0
+
+
+def max_timeout_for_workflow(workflow: str) -> float:
+    """Return the maximum permitted timeout for a workflow (900s for podcast_producer TTS)."""
+    if workflow == "podcast_producer":
+        return MAX_PODCAST_TIMEOUT_SECONDS
+    return MAX_TIMEOUT_SECONDS
+
 
 _SENSITIVE_PATTERN = re.compile(
     r"(?:bearer\s+[A-Za-z0-9._\-+/=]+|(?:api[_-]?key|token|secret|password|sig|sv|authorization)\s*[=:]\s*[^\s,;\"']+)",
@@ -70,15 +80,21 @@ def _sanitize_text(text: str, *, max_len: int = 300) -> str:
     return redacted[:max_len]
 
 
-def _resolve_timeout(cli_timeout: float | None, environ: dict[str, str]) -> float:
+def _resolve_timeout(
+    cli_timeout: float | None,
+    environ: dict[str, str],
+    *,
+    workflow: str = "",
+) -> float:
     raw = cli_timeout
     if raw is None:
         env_val = (
             environ.get("OUTSIDE_IN_JOB_TIMEOUT_S") or environ.get("OUTSIDE_IN_JOB_TIMEOUT_SECONDS") or ""
         ).strip()
         raw = float(env_val) if env_val else DEFAULT_TIMEOUT_SECONDS
-    if raw <= 0 or raw > MAX_TIMEOUT_SECONDS:
-        raise ValueError(f"Timeout must be > 0 and <= {int(MAX_TIMEOUT_SECONDS)} seconds (got {raw}).")
+    limit = max_timeout_for_workflow(workflow)
+    if raw <= 0 or raw > limit:
+        raise ValueError(f"Timeout must be > 0 and <= {int(limit)} seconds (got {raw}).")
     return float(raw)
 
 
@@ -118,10 +134,9 @@ async def trigger_workflow(
     try:
         request_base = _build_request_base(api_base_url)
         origin = _sanitize_origin(api_base_url)
-        if timeout_seconds <= 0 or timeout_seconds > MAX_TIMEOUT_SECONDS:
-            raise ValueError(
-                f"Timeout must be > 0 and <= {int(MAX_TIMEOUT_SECONDS)} seconds (got {timeout_seconds})."
-            )
+        limit = max_timeout_for_workflow(workflow)
+        if timeout_seconds <= 0 or timeout_seconds > limit:
+            raise ValueError(f"Timeout must be > 0 and <= {int(limit)} seconds (got {timeout_seconds}).")
     except ValueError as exc:
         _emit_log(
             {
@@ -265,7 +280,7 @@ async def trigger_workflow(
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="outside_in_agents.job_runner",
+        prog="outside_in_agents.helpers.job_runner",
         description="Trigger an Outside-in Insights workflow via internal API HTTP.",
     )
     parser.add_argument(
@@ -354,7 +369,7 @@ def main(
         return 2
 
     try:
-        timeout_seconds = _resolve_timeout(args.timeout, env)
+        timeout_seconds = _resolve_timeout(args.timeout, env, workflow=workflow)
     except ValueError as exc:
         _emit_log(
             {

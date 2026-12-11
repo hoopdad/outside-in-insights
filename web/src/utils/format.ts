@@ -3,6 +3,7 @@ const AGENT_LABELS: Record<string, string> = {
   trusted_site_scout: "Trusted Site Scout",
   trusted_source_scout: "Trusted Source Scout",
   research_author: "Research Author",
+  podcast_producer: "Podcast Producer",
   feedback_provider: "Feedback Provider",
   evaluator: "Decision-1.1 Evaluator",
 };
@@ -63,6 +64,48 @@ export function isSafeHttpUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isSafeMediaUrl(rawUrl: string): boolean {
+  if (!rawUrl || !rawUrl.trim()) return false;
+  if (rawUrl.startsWith("/") && !rawUrl.startsWith("//")) {
+    return true;
+  }
+  return isSafeHttpUrl(rawUrl);
+}
+
+export function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "0:00";
+  const rounded = Math.round(seconds);
+  const hours = Math.floor(rounded / 3600);
+  const mins = Math.floor((rounded % 3600) / 60);
+  const secs = rounded % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(1)} MB`;
+}
+
+export function formatAudioFormat(contentType: string): string {
+  const lower = (contentType || "").toLowerCase();
+  if (lower.includes("mpeg") || lower.includes("mp3")) return "MP3";
+  if (lower.includes("wav")) return "WAV";
+  if (lower.includes("ogg")) return "OGG";
+  if (lower.includes("mp4") || lower.includes("aac") || lower.includes("m4a")) return "M4A";
+  const slashIdx = lower.indexOf("/");
+  if (slashIdx >= 0 && slashIdx < lower.length - 1) {
+    return lower.slice(slashIdx + 1).toUpperCase();
+  }
+  return "AUDIO";
 }
 
 export function extractHostname(rawUrl: string): string | null {

@@ -62,6 +62,13 @@ const WORKFLOW_LIST: {
     scheduleKind: "cron",
   },
   {
+    key: "podcast_producer",
+    label: "Podcast Producer",
+    desc: "Drains the 7-day Top-Story Stock into a narrated weekly podcast with rotating US → UK → AUS hosts.",
+    schedule: "Scheduled • Weekly Sun 08:00 UTC",
+    scheduleKind: "cron",
+  },
+  {
     key: "feedback_provider",
     label: "Feedback Provider",
     desc: "Validates & reconciles feedback addendums against core goals.",
@@ -74,6 +81,7 @@ const AGENT_KEYS: AgentKey[] = [
   "news_scout",
   "trusted_site_scout",
   "research_author",
+  "podcast_producer",
   "feedback_provider",
 ];
 

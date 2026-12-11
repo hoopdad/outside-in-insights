@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { apiClient } from "./api/client";
 import {
   GoalsAndWorkflowsDrawer,
@@ -7,7 +7,14 @@ import {
 import { Header, type PrimaryView } from "./components/Header";
 import { TodaysNewsPage } from "./pages/TodaysNewsPage";
 import { TrustedSitesPage } from "./pages/TrustedSitesPage";
-import type { A11yPreferences, MotionMode, TextSizeMode, ThemeMode } from "./types/api";
+import { WeeklyPodcastPage } from "./pages/WeeklyPodcastPage";
+import type {
+  A11yPreferences,
+  HeadlineFontMode,
+  MotionMode,
+  TextSizeMode,
+  ThemeMode,
+} from "./types/api";
 
 const PREFS_STORAGE_KEY = "outside-in-a11y-prefs";
 
@@ -25,6 +32,7 @@ function readInitialPreferences(): A11yPreferences {
     theme: prefersDark ? "dark" : "light",
     textSize: "standard",
     motion: prefersReduced ? "reduced" : "standard",
+    headlineFont: "editorial",
   };
 
   try {
@@ -34,6 +42,7 @@ function readInitialPreferences(): A11yPreferences {
     const validThemes: ThemeMode[] = ["light", "dark", "high-contrast"];
     const validSizes: TextSizeMode[] = ["standard", "large", "xlarge"];
     const validMotions: MotionMode[] = ["standard", "reduced"];
+    const validHeadlines: HeadlineFontMode[] = ["editorial", "hyperlegible"];
 
     return {
       theme: parsed.theme && validThemes.includes(parsed.theme) ? parsed.theme : fallback.theme,
@@ -43,6 +52,10 @@ function readInitialPreferences(): A11yPreferences {
           : fallback.textSize,
       motion:
         parsed.motion && validMotions.includes(parsed.motion) ? parsed.motion : fallback.motion,
+      headlineFont:
+        parsed.headlineFont && validHeadlines.includes(parsed.headlineFont)
+          ? parsed.headlineFont
+          : fallback.headlineFont,
     };
   } catch {
     return fallback;
@@ -54,16 +67,18 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerInitialTab, setDrawerInitialTab] = useState<DrawerTab>("goals");
   const [preferences, setPreferences] = useState<A11yPreferences>(readInitialPreferences);
+  const [podcastsCount, setPodcastsCount] = useState(0);
   const [suggestedSitesCount, setSuggestedSitesCount] = useState(0);
   const [unreachableCount, setUnreachableCount] = useState(0);
   const [agentModeLabel, setAgentModeLabel] = useState<string | undefined>(undefined);
   const [refreshToken, setRefreshToken] = useState(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = preferences.theme;
     root.dataset.textSize = preferences.textSize;
     root.dataset.motion = preferences.motion;
+    root.dataset.headlineFont = preferences.headlineFont;
     try {
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(preferences));
     } catch {
@@ -74,6 +89,7 @@ export function App() {
   const loadSummaryCounts = useCallback(async () => {
     try {
       const status = await apiClient.getStatus();
+      setPodcastsCount(status.counts.podcasts ?? 0);
       setSuggestedSitesCount(status.counts.suggested_sites);
       setUnreachableCount(status.counts.unreachable_alerts);
       setAgentModeLabel(
@@ -102,6 +118,7 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <div className="ambient-light-veil" aria-hidden="true" />
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
@@ -109,6 +126,7 @@ export function App() {
       <Header
         activeView={activeView}
         onSelectView={setActiveView}
+        podcastsCount={podcastsCount}
         suggestedSitesCount={suggestedSitesCount}
         unreachableCount={unreachableCount}
         agentModeLabel={agentModeLabel}
@@ -122,7 +140,7 @@ export function App() {
 
       <main id="main-content" className="main-content" tabIndex={-1}>
         <div className="container">
-          {activeView === "news" ? (
+          {activeView === "news" && (
             <TodaysNewsPage
               refreshToken={refreshToken}
               onUnreachableCountChange={setUnreachableCount}
@@ -132,7 +150,15 @@ export function App() {
                 setDrawerOpen(true);
               }}
             />
-          ) : (
+          )}
+          {activeView === "podcast" && (
+            <WeeklyPodcastPage
+              refreshToken={refreshToken}
+              onEpisodesCountChange={setPodcastsCount}
+              onDataMutated={triggerRefresh}
+            />
+          )}
+          {activeView === "sites" && (
             <TrustedSitesPage
               refreshToken={refreshToken}
               onCountsChange={handleSiteCountsChange}

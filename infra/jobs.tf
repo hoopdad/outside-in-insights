@@ -1,11 +1,13 @@
 # ---------------------------------------------------------------------------
 # Scheduled Azure Container Apps Jobs (Zero Public IPs, Zero Extra Images)
 # ---------------------------------------------------------------------------
-# Runs the three recurring Outside-in Insights agent workflows on UTC cron
+# Runs the four recurring Outside-in Insights agent workflows on UTC cron
 # schedules inside the shared internal ACA Environment:
 #   - news_scout         (default: daily at 06:00 UTC)
 #   - research_author    (default: daily at 06:30 UTC — runs after News Scout)
 #   - trusted_site_scout (default: weekly Mondays at 07:00 UTC)
+#   - podcast_producer   (default: weekly Sundays at 08:00 UTC — extended timeout
+#                         for script evaluation + Foundry Speech TTS synthesis)
 #
 # Feedback Provider remains event-driven via owner submissions in the web UI.
 # Each job reuses `local.api_effective_image` and calls `outside-in-api` over
@@ -17,19 +19,32 @@
 locals {
   scheduled_jobs = {
     news_scout = {
-      name_suffix = "news-scout-job"
-      workflow    = "news_scout"
-      cron        = var.news_scout_cron
+      name_suffix                = "news-scout-job"
+      workflow                   = "news_scout"
+      cron                       = var.news_scout_cron
+      replica_timeout_in_seconds = 600
+      job_timeout_s              = "540"
     }
     research_author = {
-      name_suffix = "research-author-job"
-      workflow    = "research_author"
-      cron        = var.research_author_cron
+      name_suffix                = "research-author-job"
+      workflow                   = "research_author"
+      cron                       = var.research_author_cron
+      replica_timeout_in_seconds = 600
+      job_timeout_s              = "540"
     }
     trusted_site_scout = {
-      name_suffix = "site-scout-job"
-      workflow    = "trusted_site_scout"
-      cron        = var.trusted_site_scout_cron
+      name_suffix                = "site-scout-job"
+      workflow                   = "trusted_site_scout"
+      cron                       = var.trusted_site_scout_cron
+      replica_timeout_in_seconds = 600
+      job_timeout_s              = "540"
+    }
+    podcast_producer = {
+      name_suffix                = "podcast-producer-job"
+      workflow                   = "podcast_producer"
+      cron                       = var.podcast_producer_cron
+      replica_timeout_in_seconds = 900
+      job_timeout_s              = "840"
     }
   }
 
@@ -43,7 +58,7 @@ resource "azurerm_container_app_job" "scheduled" {
   location                     = data.azurerm_container_app_environment.shared.location
   resource_group_name          = azurerm_resource_group.this.name
   container_app_environment_id = data.azurerm_container_app_environment.shared.id
-  replica_timeout_in_seconds   = 600
+  replica_timeout_in_seconds   = each.value.replica_timeout_in_seconds
   replica_retry_limit          = 1
   tags                         = var.tags
 
@@ -69,7 +84,7 @@ resource "azurerm_container_app_job" "scheduled" {
       image   = local.api_effective_image
       cpu     = var.app_cpu
       memory  = var.app_memory
-      command = ["python", "-m", "outside_in_agents.job_runner", "--workflow", each.value.workflow]
+      command = ["python", "-m", "outside_in_agents.helpers.job_runner", "--workflow", each.value.workflow]
 
       env {
         name  = "OUTSIDE_IN_API_BASE_URL"
@@ -77,7 +92,7 @@ resource "azurerm_container_app_job" "scheduled" {
       }
       env {
         name  = "OUTSIDE_IN_JOB_TIMEOUT_S"
-        value = "540"
+        value = each.value.job_timeout_s
       }
     }
   }
