@@ -7,7 +7,7 @@ import uuid
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, HTTPException, status
-from outside_in_agents.models import SiteRecord, UnreachableAlert
+from outside_in_agents.helpers.models import SiteRecord, UnreachableAlert
 from pydantic import BaseModel, Field, field_validator
 
 from ..deps import (

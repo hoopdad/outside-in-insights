@@ -9,9 +9,10 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
+from test_doubles import seed_test_corpus
 
-from outside_in_agents.config import Settings
-from outside_in_agents.storage import LocalFileStorageRepository
+from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.storage import LocalFileStorageRepository
 
 _TEST_SCRATCH_ROOT = Path(__file__).resolve().parent.parent / ".test-data"
 
@@ -34,22 +35,27 @@ def work_dir() -> Iterator[Path]:
 
 
 @pytest.fixture
-def stub_settings(work_dir: Path) -> Settings:
+def test_settings(work_dir: Path) -> Settings:
+    """Validated live-shaped Settings pointing at synthetic non-routable example endpoints."""
     return Settings(
-        agent_mode="stub",
         storage_mode="local",
         local_data_dir=str(work_dir),
         workflow_backend="local",
         auth_mode="local-cli",
+        foundry_openai_endpoint="https://example-foundry.openai.azure.com",
+        foundry_services_endpoint="https://example-foundry.services.ai.azure.com",
+        gpt_deployment="gpt-6.2-sol",
+        decision_deployment="Decision-1.1",
+        decision_model_name="Microsoft-Decision-1.1",
         max_revisions=3,
         unreachable_pause_days=3,
     )
 
 
 @pytest_asyncio.fixture
-async def seeded_storage(stub_settings: Settings) -> AsyncIterator[LocalFileStorageRepository]:
-    repo = LocalFileStorageRepository(stub_settings.local_data_dir)
-    await repo.ensure_seeded(include_demo_content=True)
+async def seeded_storage(test_settings: Settings) -> AsyncIterator[LocalFileStorageRepository]:
+    repo = LocalFileStorageRepository(test_settings.local_data_dir)
+    await seed_test_corpus(repo)
     try:
         yield repo
     finally:

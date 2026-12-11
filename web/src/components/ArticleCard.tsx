@@ -113,6 +113,26 @@ export function ArticleCard({
   const relatedArticles = article.related_articles ?? [];
   const referencesCount = validSources.length + relatedArticles.length;
   const sourceSiteIds = article.source_site_ids ?? [];
+  const visibleTopics = article.topics.slice(0, 3);
+
+  const renderCompassDots = (percent: number, tone: "spruce" | "brass") => {
+    const totalDots = 20;
+    const filledCount = Math.max(0, Math.min(totalDots, Math.round((percent / 100) * totalDots)));
+    return (
+      <div className={`compass-dots compass-dots--${tone}`} aria-hidden="true">
+        {Array.from({ length: totalDots }, (_, idx) => {
+          const isFilled = idx < filledCount;
+          const isTip = filledCount > 0 && idx === filledCount - 1;
+          return (
+            <span
+              key={idx}
+              className={`compass-dot${isFilled ? " is-filled" : ""}${isTip ? " is-tip" : ""}`}
+            />
+          );
+        })}
+      </div>
+    );
+  };
 
   return (
     <article
@@ -127,25 +147,25 @@ export function ArticleCard({
       aria-labelledby={`${uid}-headline`}
     >
       <div className="article-top-bar">
-        <div className="article-badges">
+        <div className="article-meta-ribbon">
           {(isTopStory || article.is_top_story_of_day) && (
-            <span className="badge badge-amber">
+            <span className="meta-flag meta-flag-top-story">
               <Award size={13} aria-hidden="true" />
-              Top Story of the Day
+              <span>Top Story of the Day</span>
             </span>
           )}
 
           {article.is_new_highlight && (
-            <span className="badge badge-teal">
-              <Sparkles size={13} aria-hidden="true" />
-              New
+            <span className="meta-flag meta-flag-new">
+              <Sparkles size={12} aria-hidden="true" />
+              <span>New</span>
             </span>
           )}
 
           {evaluation && (
             <button
               type="button"
-              className={`badge ${evaluation.passed ? "badge-success" : "badge-amber"}`}
+              className={`meta-verify-btn ${evaluation.passed ? "is-verified" : "is-review"}`}
               aria-expanded={showEvaluation}
               aria-controls={evalPanelId}
               onClick={() => setShowEvaluation((prev) => !prev)}
@@ -160,11 +180,20 @@ export function ArticleCard({
             </button>
           )}
 
-          {article.topics.slice(0, 3).map((topic) => (
-            <span key={topic} className="badge badge-neutral">
-              {topic}
-            </span>
-          ))}
+          {visibleTopics.length > 0 && (
+            <div className="meta-topics" aria-label="Topics">
+              {visibleTopics.map((topic, idx) => (
+                <span key={topic} className="meta-topic-item">
+                  {idx > 0 && (
+                    <span className="meta-sep" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <span>{topic}</span>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         <FeedbackToggleButton
@@ -175,11 +204,11 @@ export function ArticleCard({
         />
       </div>
 
-      <div>
+      <div className="article-title-block">
         <h3 id={`${uid}-headline`} className="article-headline">
           {article.title}
         </h3>
-        <div className="article-meta" style={{ marginTop: "0.45rem" }}>
+        <div className="article-meta">
           <span className="article-meta-item">
             <Calendar size={14} aria-hidden="true" />
             <time dateTime={article.published_at}>{formatDateShort(article.published_at)}</time>
@@ -187,10 +216,10 @@ export function ArticleCard({
 
           {!isTopStory && (
             <>
-              <span className="article-meta-item mono">
+              <span className="article-meta-item tabular-num">
                 Impact {formatScoreLabel(article.breadth_of_impact_score)}
               </span>
-              <span className="article-meta-item mono">
+              <span className="article-meta-item tabular-num">
                 Novelty {formatScoreLabel(article.novelty_score)}
               </span>
             </>
@@ -207,41 +236,47 @@ export function ArticleCard({
       </div>
 
       {isTopStory && (
-        <div className="score-strip" aria-label="Importance scoring">
-          <div className="score-metric">
-            <div className="score-metric-row">
-              <span className="score-metric-label">Breadth of Impact</span>
-              <span className="score-metric-val">{breadthPct}/100</span>
+        <div className="botanical-scales" aria-label="Importance scoring">
+          <div className="compass-scale">
+            <div className="compass-scale-row">
+              <span className="compass-scale-label">Breadth of Impact</span>
+              <span className="compass-scale-val tabular-num">{breadthPct}/100</span>
             </div>
             <div
-              className="score-bar-track"
+              className="compass-scale-track"
               role="progressbar"
               aria-label="Breadth of Impact score"
               aria-valuenow={breadthPct}
               aria-valuemin={0}
               aria-valuemax={100}
             >
-              <div className="score-bar-fill" style={{ width: `${breadthPct}%` }} />
+              {renderCompassDots(breadthPct, "spruce")}
+              <div className="compass-hairline">
+                <div className="compass-hairline-fill" style={{ width: `${breadthPct}%` }} />
+              </div>
             </div>
           </div>
 
-          <div className="score-metric">
-            <div className="score-metric-row">
-              <span className="score-metric-label">Novelty</span>
-              <span className="score-metric-val">{noveltyPct}/100</span>
+          <div className="compass-scale">
+            <div className="compass-scale-row">
+              <span className="compass-scale-label">Novelty</span>
+              <span className="compass-scale-val tabular-num">{noveltyPct}/100</span>
             </div>
             <div
-              className="score-bar-track"
+              className="compass-scale-track"
               role="progressbar"
               aria-label="Novelty score"
               aria-valuenow={noveltyPct}
               aria-valuemin={0}
               aria-valuemax={100}
             >
-              <div
-                className="score-bar-fill score-bar-fill-amber"
-                style={{ width: `${noveltyPct}%` }}
-              />
+              {renderCompassDots(noveltyPct, "brass")}
+              <div className="compass-hairline">
+                <div
+                  className="compass-hairline-fill compass-hairline-fill--brass"
+                  style={{ width: `${noveltyPct}%` }}
+                />
+              </div>
             </div>
           </div>
         </div>

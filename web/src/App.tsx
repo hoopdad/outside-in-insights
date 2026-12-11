@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { apiClient } from "./api/client";
 import {
   GoalsAndWorkflowsDrawer,
@@ -7,7 +7,13 @@ import {
 import { Header, type PrimaryView } from "./components/Header";
 import { TodaysNewsPage } from "./pages/TodaysNewsPage";
 import { TrustedSitesPage } from "./pages/TrustedSitesPage";
-import type { A11yPreferences, MotionMode, TextSizeMode, ThemeMode } from "./types/api";
+import type {
+  A11yPreferences,
+  HeadlineFontMode,
+  MotionMode,
+  TextSizeMode,
+  ThemeMode,
+} from "./types/api";
 
 const PREFS_STORAGE_KEY = "outside-in-a11y-prefs";
 
@@ -25,6 +31,7 @@ function readInitialPreferences(): A11yPreferences {
     theme: prefersDark ? "dark" : "light",
     textSize: "standard",
     motion: prefersReduced ? "reduced" : "standard",
+    headlineFont: "editorial",
   };
 
   try {
@@ -34,6 +41,7 @@ function readInitialPreferences(): A11yPreferences {
     const validThemes: ThemeMode[] = ["light", "dark", "high-contrast"];
     const validSizes: TextSizeMode[] = ["standard", "large", "xlarge"];
     const validMotions: MotionMode[] = ["standard", "reduced"];
+    const validHeadlines: HeadlineFontMode[] = ["editorial", "hyperlegible"];
 
     return {
       theme: parsed.theme && validThemes.includes(parsed.theme) ? parsed.theme : fallback.theme,
@@ -43,6 +51,10 @@ function readInitialPreferences(): A11yPreferences {
           : fallback.textSize,
       motion:
         parsed.motion && validMotions.includes(parsed.motion) ? parsed.motion : fallback.motion,
+      headlineFont:
+        parsed.headlineFont && validHeadlines.includes(parsed.headlineFont)
+          ? parsed.headlineFont
+          : fallback.headlineFont,
     };
   } catch {
     return fallback;
@@ -59,11 +71,12 @@ export function App() {
   const [agentModeLabel, setAgentModeLabel] = useState<string | undefined>(undefined);
   const [refreshToken, setRefreshToken] = useState(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = preferences.theme;
     root.dataset.textSize = preferences.textSize;
     root.dataset.motion = preferences.motion;
+    root.dataset.headlineFont = preferences.headlineFont;
     try {
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(preferences));
     } catch {
@@ -102,6 +115,7 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <div className="ambient-light-veil" aria-hidden="true" />
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>

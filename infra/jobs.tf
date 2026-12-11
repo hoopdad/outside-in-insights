@@ -69,7 +69,7 @@ resource "azurerm_container_app_job" "scheduled" {
       image   = local.api_effective_image
       cpu     = var.app_cpu
       memory  = var.app_memory
-      command = ["python", "-m", "outside_in_agents.job_runner", "--workflow", each.value.workflow]
+      command = ["python", "-m", "outside_in_agents.helpers.job_runner", "--workflow", each.value.workflow]
 
       env {
         name  = "OUTSIDE_IN_API_BASE_URL"

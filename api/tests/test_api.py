@@ -4,30 +4,55 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from app import APP_VERSION, SERVICE_NAME
+from app.deps import AppContainer
 from app.hosted_client import HostedAgentClient, HostedAgentError
 from app.main import create_app
 from fastapi.testclient import TestClient
-from outside_in_agents.config import Settings
+from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.storage import LocalFileStorageRepository
+
+_AGENTS_TESTS = Path(__file__).resolve().parents[2] / "agents" / "tests"
+if str(_AGENTS_TESTS) not in sys.path:
+    sys.path.insert(0, str(_AGENTS_TESTS))
+
+from test_doubles import (
+    make_decision_client,
+    make_test_llm,
+    seed_test_corpus,
+)
 
 
 @pytest.fixture()
 def client(tmp_path: Path) -> TestClient:
-    """Provide an isolated FastAPI TestClient backed by temporary local storage."""
+    """Provide an isolated FastAPI TestClient using DI test doubles (zero stub runtime mode)."""
+    data_dir = tmp_path / "data"
     settings = Settings(
-        agent_mode="stub",
         storage_mode="local",
-        local_data_dir=str(tmp_path / "data"),
+        local_data_dir=str(data_dir),
         workflow_backend="local",
         auth_mode="local-cli",
+        foundry_openai_endpoint="https://example-foundry.openai.azure.com",
+        foundry_services_endpoint="https://example-foundry.services.ai.azure.com",
         allow_direct_internet=False,
     )
-    app = create_app(settings=settings)
+    storage = LocalFileStorageRepository(data_dir)
+    asyncio.run(seed_test_corpus(storage))
+    llm, _chat = make_test_llm(settings)
+    decision = make_decision_client(settings, always_pass=True)
+    container = AppContainer(
+        settings=settings,
+        storage=storage,
+        llm=llm,
+        decision_client=decision,
+    )
+    app = create_app(settings=settings, container=container)
     with TestClient(app) as test_client:
         yield test_client
 
@@ -54,7 +79,7 @@ def test_health_version_and_status(client: TestClient) -> None:
     body = status_res.json()
     assert body["status"] == "ok"
     assert body["service"] == SERVICE_NAME
-    assert body["agent_mode"] == "stub"
+    assert body["agent_mode"] == "real"
     assert body["storage_mode"] == "local"
     assert body["workflow_backend"] == "local"
     assert "gpt_deployment" in body["models"]
@@ -532,7 +557,6 @@ def test_real_mode_is_default_and_fails_fast_without_foundry_llm_config(
     tmp_path: Path,
 ) -> None:
     default_settings = Settings.from_env({"OUTSIDE_IN_LOCAL_DATA_DIR": str(tmp_path)})
-    assert default_settings.agent_mode == "real"
 
     with pytest.raises(ValueError, match="OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT"):
         default_settings.validate_live_llm_config()
@@ -549,7 +573,6 @@ def test_real_mode_startup_seeds_zero_demo_articles_and_healthy_web_iq_sites(
     tmp_path: Path,
 ) -> None:
     live_settings = Settings(
-        agent_mode="real",
         storage_mode="local",
         local_data_dir=str(tmp_path / "live-store"),
         workflow_backend="local",

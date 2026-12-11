@@ -6,7 +6,7 @@ import math
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Query
-from outside_in_agents.models import ResearchArticle, UnreachableAlert
+from outside_in_agents.helpers.models import ResearchArticle, UnreachableAlert
 from pydantic import BaseModel
 
 from ..deps import ContainerDep, compute_unreachable_alerts

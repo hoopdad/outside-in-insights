@@ -53,6 +53,21 @@ output "web_origin" {
   value       = "https://${azurerm_container_app.web.ingress[0].fqdn}"
 }
 
+output "web_entra_auth_enabled" {
+  description = "Whether Microsoft Entra ID built-in authentication is enforced on the web Container App."
+  value       = var.require_entra_auth
+}
+
+output "web_entra_redirect_uri" {
+  description = "Microsoft Entra ID OAuth2/OIDC callback redirect URI for outside-in-web built-in authentication."
+  value       = "https://${azurerm_container_app.web.ingress[0].fqdn}/.auth/login/aad/callback"
+}
+
+output "web_entra_client_id" {
+  description = "Non-secret Microsoft Entra ID Application (client) ID configured on outside-in-web."
+  value       = local.entra_auth_client_id_clean
+}
+
 output "api_app_name" {
   description = "Azure Container App name for the internal-only FastAPI/MAF backend."
   value       = azurerm_container_app.api.name

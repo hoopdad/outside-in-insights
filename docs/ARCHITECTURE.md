@@ -17,43 +17,58 @@ flowchart TB
     subgraph Access["Enterprise Private Access"]
         Browser["User Browser"]
         NetAccess["Corporate VPN / ExpressRoute<br/>or VNet Jump Host / Azure Bastion"]
+        EntraAuth["Microsoft Entra ID<br/>ACA Built-in Auth on outside-in-web"]
         Browser --> NetAccess
+        Browser -.->|Entra ID OIDC sign-in| EntraAuth
     end
 
-    subgraph AzureNet["Private Azure Environment (&lt;azure-region&gt; Hub-and-Spoke VNet)"]
-        subgraph ACAEnv["Internal ACA Environment (&lt;aca-private-static-ip&gt;)"]
-            Web["outside-in-web (nginx-unprivileged :8080)<br/>VNet-Only HTTPS Ingress<br/>SPA + Same-Origin /api/* Proxy"]
+    subgraph AzureNet["Azure Hub-and-Spoke VNet"]
+        subgraph ACAEnv["Internal ACA Environment"]
+            Web["outside-in-web (nginx :8080)<br/>VNet HTTPS + Entra ID Built-in Auth<br/>Private IP: aca-private-static-ip<br/>SPA and Same-Origin /api Proxy"]
             API["outside-in-api (FastAPI + MAF :8000)<br/>Environment-Internal Ingress Only<br/>UAMI: outside-in-id"]
-            Jobs["3 Scheduled ACA Jobs (infra/jobs.tf)<br/>News Scout 06:00 UTC | Research Author 06:30 UTC<br/>Trusted Source Scout Mon 07:00 UTC"]
-            Web -- "HTTP internal mesh<br/>API_UPSTREAM=outside-in-api:80" --> API
-            Jobs -- "HTTP internal mesh<br/>http://outside-in-api" --> API
+            Jobs["3 Scheduled ACA Jobs (infra/jobs.tf)<br/>News Scout 06:00 UTC<br/>Research Author 06:30 UTC<br/>Trusted Source Scout Mon 07:00 UTC"]
+            Web -->|Internal mesh /api| API
+            Jobs -->|Internal mesh HTTP| API
         end
 
-        subgraph Workflows["4 MAF Workflows (In-Process local or Foundry Hosted Agents)"]
-            W1["1. News Scout Workflow<br/>News Scout &lt;-&gt; Microsoft-Decision-1.1"]
-            W2["2. Trusted Source Scout Workflow<br/>Trusted Source Scout &lt;-&gt; Microsoft-Decision-1.1"]
-            W3["3. Research Author Workflow<br/>Research Author &lt;-&gt; Microsoft-Decision-1.1"]
-            W4["4. Feedback Provider Workflow<br/>Feedback Provider &lt;-&gt; Microsoft-Decision-1.1"]
+        subgraph Workflows["4 MAF Workflows"]
+            W1["News Scout Workflow<br/>News Scout + Decision-1.1"]
+            W2["Trusted Source Scout<br/>Site Scout + Decision-1.1"]
+            W3["Research Author Workflow<br/>Research Author + Decision-1.1"]
+            W4["Feedback Provider Workflow<br/>Feedback Provider + Decision-1.1"]
         end
 
-        subgraph PrivateServices["Shared Azure Services (Private Link Only, Entra ID RBAC)"]
-            Foundry["Microsoft Foundry Account<br/>Project: outside-in-insights<br/>Models: gpt-6.2-sol, Microsoft-Decision-1.1, text-embedding-3-large"]
-            Search["Foundry IQ (Azure AI Search)<br/>Blob KS (azureBlob): outside-in-blob-ks<br/>Web IQ KS (web): outside-in-web-iq"]
-            Blob["Azure Storage Account<br/>Container: outside-in-insights<br/>(publicNetworkAccess=Disabled)"]
+        subgraph PrivateServices["Private Link Azure Services"]
+            Foundry["Microsoft Foundry Account<br/>Project: outside-in-insights<br/>gpt-6.2-sol, Microsoft-Decision-1.1<br/>text-embedding-3-large"]
+            Search["Foundry IQ (Azure AI Search)<br/>Blob KS: outside-in-blob-ks<br/>Web IQ KS: outside-in-web-iq"]
+            Blob["Azure Storage Account<br/>Container: outside-in-insights<br/>publicNetworkAccess Disabled"]
             ACR["Azure Container Registry<br/>Private Pull via AcrPull"]
             KV["Azure Key Vault<br/>Private Link"]
         end
     end
 
-    NetAccess -- "Private VNet HTTPS (&lt;web-fqdn&gt;)" --> Web
-    API --> W1 & W2 & W3 & W4
-    W1 & W2 -- "Web IQ over Private Link<br/>(zero container Internet egress)" --> Search
-    W3 -- "Foundry IQ Blob KB Only<br/>(Strictly offline / zero Internet)" --> Search
-    W1 & W2 & W3 & W4 -- "Entra ID MI Inference" --> Foundry
-    W1 & W2 & W3 & W4 -- "State, Articles, Addendums" --> Blob
-    Search -- "Managed Identity Indexing" --> Blob
-    ACAEnv -. "Private Image Pull" .-> ACR
-    API -. "Optional Secrets" .-> KV
+    NetAccess -->|Private HTTPS via web-fqdn| Web
+    EntraAuth -.->|ACA Built-in Auth| Web
+    API --> W1
+    API --> W2
+    API --> W3
+    API --> W4
+    W1 -->|Web IQ| Search
+    W2 -->|Web IQ| Search
+    W3 -->|Blob KB offline| Search
+    W1 -->|MI inference| Foundry
+    W2 -->|MI inference| Foundry
+    W3 -->|MI inference| Foundry
+    W4 -->|MI inference| Foundry
+    W1 -->|Crawl state| Blob
+    W2 -->|Candidate sites| Blob
+    W3 -->|Research briefs| Blob
+    W4 -->|Goals, addendums| Blob
+    Search -->|MI indexing| Blob
+    Web -.->|Image pull| ACR
+    API -.->|Image pull| ACR
+    Jobs -.->|Image pull| ACR
+    API -.->|Optional secrets| KV
 ```
 
 ### ASCII Flow Summary
@@ -62,10 +77,11 @@ flowchart TB
   [Enterprise User Browser]
               │
               ▼ (Corporate VPN / ExpressRoute or Azure Bastion / VNet Jump Host -> VNet)
+              ▼ (Microsoft Entra ID sign-in via ACA Built-in Auth)
   ┌─────────────────────────────────────────────────────────────────────┐
   │ Internal ACA Environment (private static IP, ZERO Public IP)        │
   │                                                                     │
-  │   outside-in-web (HTTPS VNet ingress, nginx :8080)                  │
+  │   outside-in-web (HTTPS VNet ingress, Entra ID Auth, nginx :8080)   │
   │        │  GET /             -> React/Vite SPA                       │
   │        │  /api/*            -> proxy_pass http://outside-in-api:80  │
   │        ▼                                                            │
@@ -134,7 +150,7 @@ The initial conceptual design in `README.md` described serving the UI from Azure
 
 | Dimension | Option A (Selected): Internal ACA (`outside-in-web` + `outside-in-api`) | Option B (Reference Only): Azure Static Web Apps + Azure Functions |
 | --- | --- | --- |
-| **Zero Public IPs & Azure Policy Compliance** | **Zero Public IPs** and **zero Azure Policy exemptions**. `outside-in-web` exposes VNet-only HTTPS on the internal ACA environment's existing private static IP. | Public SWA violates no-public-endpoint policies; Private Link SWA requires `Standard` SKU plus a dedicated Private Endpoint and still introduces SWA control-plane/public edge constraints that may require formal policy exceptions. |
+| **Zero Public IPs & Azure Policy Compliance** | **Zero Public IPs** and **zero Azure Policy exemptions**. `outside-in-web` exposes VNet-only HTTPS on the internal ACA environment's existing private static IP and enforces **Microsoft Entra ID authentication** via ACA Built-in Auth. | Public SWA violates no-public-endpoint policies; Private Link SWA requires `Standard` SKU plus a dedicated Private Endpoint and still introduces SWA control-plane/public edge constraints that may require formal policy exceptions. |
 | **Regional Alignment** | Co-located natively in **`<azure-region>`** inside the exact same region and VNet as Microsoft Foundry, Foundry IQ / Azure AI Search, Azure Storage, ACR, and Key Vault. | Azure Static Web Apps is only available in a subset of Azure regions; when the target Foundry region lacks SWA availability, cross-region SWA deployment adds cross-region Private Link latency and routing complexity. |
 | **Same-Origin `/api/*` Proxy & Zero CORS** | **`outside-in-web`** (`nginx-unprivileged`) serves the SPA on `/` and proxies `/api/*` to `http://outside-in-api:80` over the internal ACA mesh. Strict **same-origin** (`connect-src 'self'`), zero CORS headers, and `outside-in-api` is completely unreachable outside the ACA environment. | Requires SWA Managed Functions (limited runtimes, no VNet/Private Link integration on basic tiers) or Bring-Your-Own (BYO) Azure Functions with VNet Integration, Private Endpoint, and linked backend configuration. |
 | **Private DNS Zone Reuse** | **Zero new Private DNS zones.** Reuses the existing `<your-aca-domain>.<azure-region>.azurecontainerapps.io` wildcard Private DNS record pointing to `<aca-private-static-ip>`, exposing a single `<web-fqdn>` for client DNS resolution. | Requires provisioning and hub-linking additional Private DNS zones (`privatelink.azurestaticapps.net` and `privatelink.azurewebsites.net`) and resolving both SWA and Functions FQDNs. |
@@ -161,29 +177,33 @@ Choosing **Internal Azure Container Apps** keeps both web and API tiers 100% off
 
 ```mermaid
 flowchart LR
-    subgraph CorpNet["Enterprise Network / Private Access"]
+    subgraph CorpNet["Enterprise Private Access"]
         Users["Corporate Users / Operators"]
         CorpDNS["Corporate DNS Forwarder"]
         VPN["VPN Gateway / ExpressRoute"]
+        EntraID["Microsoft Entra ID<br/>ACA Built-in Auth OIDC"]
         Users --> VPN
-        Users -. "DNS Query (&lt;web-fqdn&gt;)" .-> CorpDNS
+        Users -.->|DNS query web-fqdn| CorpDNS
+        Users -.->|Entra ID sign-in| EntraID
     end
 
-    subgraph HubVNet["Hub VNet (&lt;hub-cidr&gt;) — &lt;azure-region&gt;"]
-        Bastion["Azure Bastion / VNet Jump Host<br/>(Optional Operator Access)"]
-        DNSPR["Azure DNS Private Resolver<br/>Inbound IP: &lt;hub-dns-resolver-ip&gt;"]
-        PDNS["Linked Private DNS Zones<br/>• &lt;aca-domain&gt;.&lt;azure-region&gt;.azurecontainerapps.io<br/>• privatelink.blob.core.windows.net<br/>• privatelink.search.windows.net<br/>• privatelink.openai.azure.com<br/>• privatelink.services.ai.azure.com<br/>• privatelink.cognitiveservices.azure.com<br/>• privatelink.azurecr.io<br/>• privatelink.vaultcore.azure.net"]
+    subgraph HubVNet["Hub VNet (hub-cidr)"]
+        Bastion["Azure Bastion / Jump Host<br/>Optional Operator Access"]
+        DNSPR["Azure DNS Private Resolver<br/>IP: hub-dns-resolver-ip"]
+        PDNS["Linked Private DNS Zones<br/>aca.region.azurecontainerapps.io<br/>privatelink.blob.core.windows.net<br/>privatelink.search.windows.net<br/>privatelink.openai.azure.com<br/>privatelink.services.ai.azure.com<br/>privatelink.cognitiveservices.azure.com<br/>privatelink.azurecr.io<br/>privatelink.vaultcore.azure.net"]
         DNSPR --- PDNS
     end
 
-    subgraph SpokeVNet["Workload Spoke VNet (&lt;spoke-cidr&gt;) — &lt;azure-region&gt;"]
-        subgraph ACASubnet["ACA Subnet (&lt;aca-subnet-cidr&gt;) — deny-internet-outbound"]
-            WebApp["outside-in-web<br/>HTTPS :443 -&gt; :8080<br/>Private IP: &lt;aca-private-static-ip&gt;"]
-            ApiApp["outside-in-api<br/>Internal-only :80 -&gt; :8000<br/>OUTSIDE_IN_ALLOW_DIRECT_INTERNET=false"]
-            WebApp --> ApiApp
+    subgraph SpokeVNet["Spoke VNet (spoke-cidr)"]
+        subgraph ACASubnet["ACA Subnet (no egress)"]
+            JobsApp["Scheduled ACA Jobs<br/>News, Research, Site Scout"]
+            WebApp["outside-in-web<br/>HTTPS 443 to 8080 + Entra ID<br/>IP: aca-private-static-ip"]
+            ApiApp["outside-in-api<br/>Internal-only 80 to 8000<br/>ALLOW_DIRECT_INTERNET=false"]
+            JobsApp -->|Internal mesh HTTP| ApiApp
+            WebApp -->|Internal mesh /api| ApiApp
         end
 
-        subgraph PESubnet["Private Endpoints Subnet (&lt;pe-subnet-cidr&gt;)"]
+        subgraph PESubnet["Private Endpoints Subnet"]
             PEFoundry["PE: Microsoft Foundry"]
             PESearch["PE: Foundry IQ / Web IQ"]
             PEBlob["PE: Azure Blob Storage"]
@@ -192,11 +212,17 @@ flowchart LR
         end
     end
 
-    VPN -- "VNet Peering / Private HTTPS" --> WebApp
-    Bastion -- "Private HTTPS (&lt;web-fqdn&gt;)" --> WebApp
-    CorpDNS -. "Conditional Forward" .-> DNSPR
-    ApiApp -- "Private Link" --> PEFoundry & PESearch & PEBlob & PEKV
-    ACASubnet -. "Private Pull" .-> PEACR
+    VPN -->|VNet peering HTTPS| WebApp
+    Bastion -->|Private HTTPS web-fqdn| WebApp
+    EntraID -.->|ACA Built-in Auth| WebApp
+    CorpDNS -.->|Conditional forward| DNSPR
+    ApiApp -->|Private Link| PEFoundry
+    ApiApp -->|Private Link| PESearch
+    ApiApp -->|Private Link| PEBlob
+    ApiApp -->|Private Link| PEKV
+    WebApp -.->|Private pull| PEACR
+    ApiApp -.->|Private pull| PEACR
+    JobsApp -.->|Private pull| PEACR
 ```
 
 ### Zero-Trust Private Endpoints Reused
@@ -251,6 +277,13 @@ Outside-in Insights runs with **zero storage account keys**, **zero Foundry API 
 | Hosted Agent MIs (`var.hosted_agent_identities`) | Container `outside-in-insights`, Shared Foundry Account, Foundry Project, Shared AI Search | Same least-privilege runtime set as project MI | Supports independent per-workflow Entra identities once Hosted Agents are published. |
 | Shared AI Search MI (`var.search_managed_identity_principal_id`) | Container `outside-in-insights` | `Storage Blob Data Contributor` | Allows Foundry IQ (`azureBlob` Knowledge Source) to index curated blobs using managed identity with zero storage keys. |
 | Optional Operator (`var.operator_principal_object_id`) | Foundry Project + Container `outside-in-insights` | `Foundry User`, `Azure AI Project Manager` (`eadc314b-1a2d-4efa-be10-5d325db5065e`), `Storage Blob Data Contributor` | Operator administration of the Foundry project and blob container over private VNet access. |
+
+### End-User Authentication (ACA Built-in Microsoft Entra ID Auth)
+
+- **Mandatory Entra ID Sign-In on `outside-in-web`:** `outside-in-web` enforces **Microsoft Entra ID authentication** via **Azure Container Apps Built-in Authentication** (OpenID Connect against `https://login.microsoftonline.com/<tenant-id>/v2.0` with an enterprise Entra ID app registration `<client-id>`).
+- **Zero Anonymous App Access:** Unauthenticated browser requests to `https://<web-fqdn>` are intercepted by the ACA Built-in Auth platform layer and redirected to Microsoft Entra ID before reaching `nginx-unprivileged` or proxying `/api/*` to `outside-in-api`.
+- **Same-Origin Identity Propagation & Probe Continuity:** Authenticated requests carry platform-verified Entra ID identity headers (such as `X-MS-CLIENT-PRINCIPAL`) through the same-origin `/api/*` proxy while `outside-in-api` remains isolated inside the ACA mesh; ACA readiness probes continue to validate `/health` internally.
+- **Zero Committed Auth Secrets:** Tenant IDs, client IDs, and secret references remain strictly in gitignored deployment configuration (`infra/terraform.tfvars`) or Key Vault-backed ACA secrets—never in source control.
 
 ### Container, Network & Application Hardening
 

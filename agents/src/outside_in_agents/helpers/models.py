@@ -37,6 +37,7 @@ class EvaluationCheck(BaseModel):
     passed: bool
     confidence: float = Field(ge=0.0, le=1.0)
     rationale: str = ""
+    probabilities: dict[str, float] = Field(default_factory=dict)
 
 
 class EvaluationResult(BaseModel):
@@ -47,6 +48,7 @@ class EvaluationResult(BaseModel):
     model: str = "Microsoft-Decision-1.1"
     checks: dict[str, EvaluationCheck] = Field(default_factory=dict)
     revision_feedback: str = ""
+    request_id: str | None = None
 
 
 class GoalConfig(BaseModel):

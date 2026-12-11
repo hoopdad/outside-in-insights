@@ -16,8 +16,8 @@ from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-from outside_in_agents.auth import create_http_client
-from outside_in_agents.models import GoalConfig, RiskLevel
+from outside_in_agents.helpers.auth import create_http_client
+from outside_in_agents.helpers.models import GoalConfig, RiskLevel
 
 _BLOCKED_HOSTNAMES: frozenset[str] = frozenset(
     {
@@ -69,12 +69,7 @@ def _is_public_ip(ip_str: str) -> bool:
 
 
 def validate_public_url(url: str, *, resolve_dns: bool = False) -> str:
-    """Validate that a URL uses http(s) and points strictly to a public host.
-
-    Blocks loopback, RFC 1918 private networks, cloud metadata link-local IPs
-    (169.254.169.254), IPv6 unique-local/link-local addresses, credentialed URLs,
-    and internal hostnames.
-    """
+    """Validate that a URL uses http(s) and points strictly to a public host."""
     cleaned = url.strip()
     parsed = urlparse(cleaned)
     if parsed.scheme not in {"http", "https"}:
@@ -87,7 +82,6 @@ def validate_public_url(url: str, *, resolve_dns: bool = False) -> str:
     if hostname in _BLOCKED_HOSTNAMES or any(hostname.endswith(sfx) for sfx in _BLOCKED_SUFFIXES):
         raise UnsafeUrlError(f"Host {hostname!r} is not a public internet host.")
 
-    # Check if hostname is a literal IP address (IPv4 or IPv6).
     try:
         ipaddress.ip_address(hostname)
     except ValueError:
@@ -162,19 +156,16 @@ def assess_candidate_quality(
     words = re.findall(r"[a-z]{3,}", lowered)
     word_count = len(words)
 
-    # 1. AI-slop detection heuristics
     slop_signals: list[str] = []
     phrase_hits = [p for p in _AI_SLOP_PHRASES if p in lowered]
     if phrase_hits:
         slop_signals.append(f"Matched {len(phrase_hits)} synthetic cliché phrase(s)")
 
-    # Lexical diversity (type-token ratio on normalized window)
     window = words[:250]
     ttr = len(set(window)) / max(len(window), 1)
     if word_count >= 60 and ttr < 0.34:
         slop_signals.append(f"Low lexical diversity (TTR={ttr:.2f})")
 
-    # Repeated sentence openings / template repetition
     sentences = [s.strip().lower() for s in re.split(r"[.!?]+", cleaned) if len(s.strip().split()) >= 5]
     if len(sentences) >= 5:
         starts = [" ".join(s.split()[:3]) for s in sentences]
@@ -182,7 +173,6 @@ def assess_candidate_quality(
         if unique_ratio < 0.55:
             slop_signals.append("High sentence-template repetition")
 
-    # Lack of concrete data/dates/citations combined with clichés
     has_numbers_or_dates = bool(re.search(r"\b(?:19|20)\d{2}\b|\b\d+(?:\.\d+)?%|\$\d+", cleaned))
     if (
         len(phrase_hits) >= 3
@@ -195,7 +185,6 @@ def assess_candidate_quality(
     else:
         ai_slop_risk = "low"
 
-    # 2. Plagiarism / syndicated-copy n-gram overlap against existing corpus
     cand_shingles = _shingles(cleaned, k=5)
     max_overlap = 0.0
     if cand_shingles:
@@ -215,7 +204,6 @@ def assess_candidate_quality(
     else:
         plagiarism_risk = "low"
 
-    # 3. Goal relevance score (0-100)
     domain_keywords = {
         "insurance",
         "insurer",

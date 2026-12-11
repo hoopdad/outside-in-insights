@@ -284,6 +284,7 @@ describe("Outside-in Insights Web App", () => {
     document.documentElement.dataset.theme = "light";
     document.documentElement.dataset.textSize = "standard";
     document.documentElement.dataset.motion = "standard";
+    document.documentElement.dataset.headlineFont = "editorial";
 
     sitesState = makeInitialSites();
     unreachableState = [UNREACHABLE_ALERT];
@@ -737,7 +738,34 @@ describe("Outside-in Insights Web App", () => {
     ).toBeInTheDocument();
   });
 
-  it("toggles Light, Dark, and High Contrast themes plus text size and reduced motion", async () => {
+  it("renders the compact museum-matted HeroBanner and accessible compass dot-scales on Today's News", async () => {
+    render(<App />);
+
+    expect(
+      await screen.findByText("Parametric Wildfire Reinsurance Accelerates Payout Cycles"),
+    ).toBeInTheDocument();
+
+    const heroFigure = screen.getByRole("figure", {
+      name: /Outside-in Insights sunlit library scene/i,
+    });
+    const heroImg = within(heroFigure).getByRole("img", {
+      name: /Sunlit botanical library/i,
+    });
+    expect(heroImg).toHaveAttribute("src");
+    expect(heroImg.getAttribute("src")).toBeTruthy();
+
+    const topStoryCard = document.getElementById("article-art-top-1") as HTMLElement;
+    const impactBar = within(topStoryCard).getByRole("progressbar", {
+      name: "Breadth of Impact score",
+    });
+    expect(impactBar).toHaveAttribute("aria-valuenow", "94");
+    const noveltyBar = within(topStoryCard).getByRole("progressbar", {
+      name: "Novelty score",
+    });
+    expect(noveltyBar).toHaveAttribute("aria-valuenow", "89");
+  });
+
+  it("toggles Light, Dark, and High Contrast themes plus text size, hyperlegible headlines, and reduced motion", async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -757,6 +785,9 @@ describe("Outside-in Insights Web App", () => {
     await user.click(within(dialog).getByRole("button", { name: "125%" }));
     expect(document.documentElement.dataset.textSize).toBe("xlarge");
 
+    await user.click(within(dialog).getByRole("button", { name: "All-Sans" }));
+    expect(document.documentElement.dataset.headlineFont).toBe("hyperlegible");
+
     await user.click(within(dialog).getByRole("button", { name: "Reduced" }));
     expect(document.documentElement.dataset.motion).toBe("reduced");
 
@@ -765,6 +796,7 @@ describe("Outside-in Insights Web App", () => {
       theme: "high-contrast",
       textSize: "xlarge",
       motion: "reduced",
+      headlineFont: "hyperlegible",
     });
   });
 

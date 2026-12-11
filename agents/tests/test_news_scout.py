@@ -1,4 +1,4 @@
-"""Tests for News Scout 3-consecutive-day error pause, alert surfacing, and owner retry."""
+"""Tests for News Scout MAF workflow, 3-day error pause, Web IQ tool invocation, and disk handoffs."""
 
 from __future__ import annotations
 
@@ -7,13 +7,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from test_doubles import make_decision_client, make_test_llm
 
-from outside_in_agents.config import Settings
-from outside_in_agents.foundry_iq import FoundryIQClient
-from outside_in_agents.models import SiteRecord
-from outside_in_agents.storage import LocalFileStorageRepository
-from outside_in_agents.web_crawler import FetchedPage, WebCrawler
-from outside_in_agents.workflows.news_scout import run_news_scout_workflow
+from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.foundry_iq import FoundryIQClient
+from outside_in_agents.helpers.models import SiteRecord
+from outside_in_agents.helpers.storage import LocalFileStorageRepository
+from outside_in_agents.helpers.web_crawler import FetchedPage, WebCrawler
+from outside_in_agents.news_scout_workflow import run_news_scout
 
 
 class _FailingCrawler(WebCrawler):
@@ -50,7 +51,7 @@ class _RecoveringCrawler(WebCrawler):
 
 @pytest.mark.asyncio
 async def test_news_scout_three_consecutive_days_pauses_and_alerts_then_retry_recovers(
-    stub_settings: Settings,
+    test_settings: Settings,
     seeded_storage: LocalFileStorageRepository,
 ) -> None:
     target = SiteRecord(
@@ -65,14 +66,17 @@ async def test_news_scout_three_consecutive_days_pauses_and_alerts_then_retry_re
     )
     await seeded_storage.save_site(target)
 
+    llm, _chat = make_test_llm(test_settings)
+    decision = make_decision_client(test_settings, always_pass=True)
     failing = _FailingCrawler("HTTP 504 Gateway Timeout")
     base_day = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
 
-    # Day 1 failure -> consecutive_error_days=1, NOT paused yet
-    await run_news_scout_workflow(
-        stub_settings,
+    await run_news_scout(
+        test_settings,
         seeded_storage,
         site_ids=[target.id],
+        llm=llm,
+        decision_client=decision,
         crawler=failing,
         now=base_day,
     )
@@ -82,11 +86,12 @@ async def test_news_scout_three_consecutive_days_pauses_and_alerts_then_retry_re
     assert day1.paused is False
     assert "504" in (day1.last_error or "")
 
-    # Day 2 failure -> consecutive_error_days=2, NOT paused yet
-    await run_news_scout_workflow(
-        stub_settings,
+    await run_news_scout(
+        test_settings,
         seeded_storage,
         site_ids=[target.id],
+        llm=llm,
+        decision_client=decision,
         crawler=failing,
         now=base_day + timedelta(days=1),
     )
@@ -95,11 +100,12 @@ async def test_news_scout_three_consecutive_days_pauses_and_alerts_then_retry_re
     assert day2.consecutive_error_days == 2
     assert day2.paused is False
 
-    # Day 3 failure -> consecutive_error_days=3, AUTO-PAUSED + UnreachableAlert surfaced
-    run3 = await run_news_scout_workflow(
-        stub_settings,
+    run3 = await run_news_scout(
+        test_settings,
         seeded_storage,
         site_ids=[target.id],
+        llm=llm,
+        decision_client=decision,
         crawler=failing,
         now=base_day + timedelta(days=2),
     )
@@ -108,27 +114,30 @@ async def test_news_scout_three_consecutive_days_pauses_and_alerts_then_retry_re
     assert day3.consecutive_error_days == 3
     assert day3.paused is True
     assert target.id in run3.details["newly_paused_site_ids"]
+    assert run3.evaluation is not None and run3.evaluation.passed is True
 
     alerts = await seeded_storage.list_unreachable_alerts(threshold_days=3)
     assert any(a.site_id == target.id and a.paused and a.consecutive_error_days == 3 for a in alerts)
 
-    # Day 4 routine run (no explicit site_ids) MUST skip the paused site automatically
     failing.calls.clear()
-    run4 = await run_news_scout_workflow(
-        stub_settings,
+    run4 = await run_news_scout(
+        test_settings,
         seeded_storage,
+        llm=llm,
+        decision_client=decision,
         crawler=failing,
         now=base_day + timedelta(days=3),
     )
     assert target.id in run4.details["skipped_paused"]
     assert target.url not in failing.calls
 
-    # Owner triggers explicit Retry -> site recovers, counters & alert reset, CrawlItem saved
     recovering = _RecoveringCrawler()
-    retry_run = await run_news_scout_workflow(
-        stub_settings,
+    retry_run = await run_news_scout(
+        test_settings,
         seeded_storage,
         site_ids=[target.id],
+        llm=llm,
+        decision_client=decision,
         crawler=recovering,
         now=base_day + timedelta(days=4),
     )
@@ -140,6 +149,9 @@ async def test_news_scout_three_consecutive_days_pauses_and_alerts_then_retry_re
     assert recovered.first_failed_at is None
     assert retry_run.artifacts_created == 1
 
+    assert await seeded_storage.read_artifact(retry_run.details["draft_path"]) is not None
+    assert await seeded_storage.read_artifact(retry_run.details["eval_path"]) is not None
+
     alerts_after = await seeded_storage.list_unreachable_alerts(threshold_days=3)
     assert all(a.site_id != target.id for a in alerts_after)
     crawls = await seeded_storage.list_crawl_items(site_id=target.id)
@@ -148,7 +160,7 @@ async def test_news_scout_three_consecutive_days_pauses_and_alerts_then_retry_re
 
 
 class _MockWebIQClient(FoundryIQClient):
-    """Simulates live Azure Web IQ responses to verify metadata cleaning and attribution."""
+    """Simulates live Azure Web IQ responses to verify Web IQ tool invocation and metadata cleaning."""
 
     def __init__(
         self,
@@ -158,6 +170,7 @@ class _MockWebIQClient(FoundryIQClient):
     ) -> None:
         super().__init__(settings, storage=storage)
         self._responses_by_domain = responses_by_domain
+        self.web_iq_queries: list[tuple[str, list[str] | None]] = []
 
     @property
     def is_live_azure(self) -> bool:
@@ -169,6 +182,7 @@ class _MockWebIQClient(FoundryIQClient):
         allowed_domains: list[str] | None = None,
         top: int = 5,
     ) -> list[dict[str, Any]]:
+        self.web_iq_queries.append((query, allowed_domains))
         domain = (allowed_domains or [""])[0]
         raw = self._responses_by_domain.get(domain)
         if not raw:
@@ -177,17 +191,17 @@ class _MockWebIQClient(FoundryIQClient):
 
 
 @pytest.mark.asyncio
-async def test_news_scout_web_iq_capture_cleans_metadata_and_extracts_outbound_links(
-    stub_settings: Settings,
+async def test_news_scout_web_iq_tool_capture_cleans_metadata_and_writes_to_disk(
+    test_settings: Settings,
     work_dir: Path,
 ) -> None:
     repo = LocalFileStorageRepository(work_dir)
     try:
-        await repo.ensure_seeded()  # 7 healthy trusted sites, 0 demo articles/crawls
-        stub_settings.allow_direct_internet = False
+        await repo.ensure_seeded()
+        test_settings.allow_direct_internet = False
 
         mock_web_iq = _MockWebIQClient(
-            stub_settings,
+            test_settings,
             repo,
             responses_by_domain={
                 "www.iii.org": {
@@ -207,14 +221,12 @@ async def test_news_scout_web_iq_capture_cleans_metadata_and_extracts_outbound_l
                             },
                         },
                         {
-                            # Cross-domain trusted hit returned by Web IQ should attribute to Swiss Re, not III.
                             "docKey": "ref-1",
                             "title": "ref-1",
                             "url": "https://www.swissre.com/institute/sigma-catastrophe-outlook-2026.html",
                             "snippet": "Swiss Re Institute projects $145B in global insured catastrophe losses.",
                         },
                         {
-                            # Unsafe URL must be rejected cleanly.
                             "docKey": "ref-bad",
                             "title": "Internal Metadata",
                             "url": "http://169.254.169.254/latest/meta-data/",
@@ -225,7 +237,6 @@ async def test_news_scout_web_iq_capture_cleans_metadata_and_extracts_outbound_l
                 "www.swissre.com": {
                     "references": [
                         {
-                            # Duplicate of the URL already captured above must be deduplicated cleanly.
                             "docKey": "ref-dup",
                             "title": "Sigma Catastrophe Outlook 2026",
                             "url": "https://www.swissre.com/institute/sigma-catastrophe-outlook-2026.html",
@@ -235,16 +246,24 @@ async def test_news_scout_web_iq_capture_cleans_metadata_and_extracts_outbound_l
                 },
             },
         )
+        llm, chat = make_test_llm(test_settings)
+        decision = make_decision_client(test_settings, always_pass=True)
 
-        run = await run_news_scout_workflow(
-            stub_settings,
+        run = await run_news_scout(
+            test_settings,
             repo,
             site_ids=["site-iii", "site-swissre"],
             foundry_iq=mock_web_iq,
+            llm=llm,
+            decision_client=decision,
         )
 
         assert run.status == "succeeded"
         assert run.artifacts_created == 2
+        assert len(mock_web_iq.web_iq_queries) == 2
+        tool_names = [name for name, _ in chat.tool_calls_made]
+        assert "read_storage_artifact" in tool_names
+        assert "write_storage_artifact" in tool_names
 
         crawls = await repo.list_crawl_items()
         assert len(crawls) == 2

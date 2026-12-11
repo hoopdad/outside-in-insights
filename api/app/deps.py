@@ -8,22 +8,25 @@ from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
-from outside_in_agents.config import Settings
-from outside_in_agents.foundry_iq import FoundryIQClient
-from outside_in_agents.models import (
+from outside_in_agents.feedback_provider import run_feedback_provider
+from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.foundry_iq import FoundryIQClient
+from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
+from outside_in_agents.helpers.models import (
     FeedbackRecord,
     FeedbackRequest,
     SiteRecord,
     UnreachableAlert,
     WorkflowRun,
 )
-from outside_in_agents.storage import StorageRepository, create_storage_repository
-from outside_in_agents.workflows import (
-    run_feedback_provider_workflow,
-    run_news_scout_workflow,
-    run_research_author_workflow,
-    run_trusted_site_scout_workflow,
+from outside_in_agents.helpers.storage import (
+    StorageRepository,
+    create_storage_repository,
 )
+from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
+from outside_in_agents.news_scout_workflow import run_news_scout
+from outside_in_agents.research_author import run_research_author
+from outside_in_agents.trusted_site_scout_workflow import run_trusted_site_scout
 
 from .hosted_client import HostedAgentClient, HostedAgentError
 
@@ -89,11 +92,16 @@ class WorkflowDispatcher:
         storage: StorageRepository,
         foundry_iq: FoundryIQClient,
         hosted_client: HostedAgentClient,
+        *,
+        llm: FoundryLLMClient | None = None,
+        decision_client: SystemOneDecisionClient | None = None,
     ) -> None:
         self._settings = settings
         self._storage = storage
         self._foundry_iq = foundry_iq
         self._hosted_client = hosted_client
+        self._llm = llm
+        self._decision_client = decision_client
 
     def _resolve_hosted_agent_name(self, workflow_name: str) -> str:
         helper = getattr(self._settings, "hosted_agent_name", None)
@@ -164,22 +172,28 @@ class WorkflowDispatcher:
             return await self._run_hosted_workflow(workflow_name, site_ids=site_ids)
 
         if workflow_name == "news_scout":
-            return await run_news_scout_workflow(
+            return await run_news_scout(
                 self._settings,
                 self._storage,
                 site_ids=site_ids,
                 foundry_iq=self._foundry_iq,
+                llm=self._llm,
+                decision_client=self._decision_client,
             )
         if workflow_name == "trusted_site_scout":
-            return await run_trusted_site_scout_workflow(
+            return await run_trusted_site_scout(
                 self._settings,
                 self._storage,
                 foundry_iq=self._foundry_iq,
+                llm=self._llm,
+                decision_client=self._decision_client,
             )
-        return await run_research_author_workflow(
+        return await run_research_author(
             self._settings,
             self._storage,
             foundry_iq=self._foundry_iq,
+            llm=self._llm,
+            decision_client=self._decision_client,
         )
 
     async def _run_hosted_workflow(
@@ -227,10 +241,12 @@ class WorkflowDispatcher:
         if self._settings.workflow_backend == "hosted":
             return await self._run_hosted_feedback(feedback_request)
 
-        return await run_feedback_provider_workflow(
+        return await run_feedback_provider(
             self._settings,
             self._storage,
             feedback_request,
+            llm=self._llm,
+            decision_client=self._decision_client,
         )
 
     async def _run_hosted_feedback(
@@ -328,6 +344,8 @@ class AppContainer:
         storage: StorageRepository | None = None,
         foundry_iq: FoundryIQClient | None = None,
         hosted_client: HostedAgentClient | None = None,
+        llm: FoundryLLMClient | None = None,
+        decision_client: SystemOneDecisionClient | None = None,
     ) -> None:
         if settings is None:
             try:
@@ -346,23 +364,25 @@ class AppContainer:
                 logger.debug("Skipping .env preload: %s", exc)
         self.settings = settings or Settings.from_env()
         self.storage = storage or create_storage_repository(self.settings)
-        if foundry_iq is not None:
-            self.foundry_iq = foundry_iq
-        else:
-            try:
-                self.foundry_iq = FoundryIQClient(self.settings, self.storage)
-            except TypeError:
-                self.foundry_iq = FoundryIQClient(self.settings)
+        self.foundry_iq = foundry_iq or FoundryIQClient(self.settings, self.storage)
         self.hosted_client = hosted_client or HostedAgentClient(self.settings)
+        self._owns_llm = llm is None
+        self._owns_decision = decision_client is None
+        self.llm = llm
+        self.decision_client = decision_client
         self.dispatcher = WorkflowDispatcher(
             self.settings,
             self.storage,
             self.foundry_iq,
             self.hosted_client,
+            llm=self.llm,
+            decision_client=self.decision_client,
         )
         self.last_web_iq_sync: dict[str, Any] = {
             "synced": False,
-            "mode": self.settings.agent_mode,
+            "mode": "azure_web_iq"
+            if self.foundry_iq.is_live_azure
+            else "local_registry",
             "knowledge_source": self.settings.foundry_iq_web_ks,
             "allowed_domains": [],
             "blocked_domains": [],
@@ -372,29 +392,27 @@ class AppContainer:
 
     async def startup(self) -> None:
         self.settings.validate_live_llm_config()
-        await self.storage.ensure_seeded(
-            include_demo_content=(self.settings.agent_mode == "stub")
-        )
+        await self.storage.ensure_seeded()
         sites = await self.storage.list_sites()
         allowed, blocked = compute_domain_lists(sites)
         self.last_web_iq_sync = {
-            "synced": self.settings.agent_mode == "stub",
-            "mode": self.settings.agent_mode,
+            "synced": False,
+            "mode": "azure_web_iq"
+            if self.foundry_iq.is_live_azure
+            else "local_registry",
             "knowledge_source": self.settings.foundry_iq_web_ks,
             "allowed_domains": allowed,
             "blocked_domains": blocked,
-            "last_synced_at": utc_now_iso()
-            if self.settings.agent_mode == "stub"
-            else None,
-            "detail": (
-                "Stub Web IQ state synchronized with local storage."
-                if self.settings.agent_mode == "stub"
-                else "Ready to synchronize allowed/blocked domains with Foundry Web IQ."
-            ),
+            "last_synced_at": None,
+            "detail": "Ready to synchronize allowed/blocked domains with Foundry Web IQ.",
         }
 
     async def shutdown(self) -> None:
         await self.hosted_client.close()
+        if not self._owns_llm and self.llm is not None:
+            await self.llm.close()
+        if not self._owns_decision and self.decision_client is not None:
+            await self.decision_client.close()
         close_iq = getattr(self.foundry_iq, "close", None)
         if callable(close_iq):
             await close_iq()
@@ -407,6 +425,9 @@ class AppContainer:
     ) -> tuple[bool, dict[str, Any]]:
         allowed, blocked = compute_domain_lists(sites)
         now = utc_now_iso()
+        default_mode = (
+            "azure_web_iq" if self.foundry_iq.is_live_azure else "local_registry"
+        )
         try:
             detail = await self.foundry_iq.sync_web_iq_domains(allowed, blocked)
             synced = (
@@ -415,14 +436,14 @@ class AppContainer:
             result_detail = detail if isinstance(detail, dict) else {"result": detail}
             self.last_web_iq_sync = {
                 "synced": synced,
-                "mode": str(result_detail.get("mode") or self.settings.agent_mode),
+                "mode": str(result_detail.get("mode") or default_mode),
                 "knowledge_source": self.settings.foundry_iq_web_ks,
                 "allowed_domains": allowed,
                 "blocked_domains": blocked,
                 "last_synced_at": now,
                 "detail": str(
                     result_detail.get("detail")
-                    or result_detail.get("status")
+                    or result_detail.get("message")
                     or f"Synchronized {len(allowed)} allowed and {len(blocked)} blocked domains."
                 ),
             }
@@ -431,7 +452,7 @@ class AppContainer:
             logger.warning("Web IQ sync failed (%s)", type(exc).__name__)
             error_detail = {
                 "synced": False,
-                "mode": self.settings.agent_mode,
+                "mode": default_mode,
                 "knowledge_source": self.settings.foundry_iq_web_ks,
                 "allowed_domains": allowed,
                 "blocked_domains": blocked,
@@ -439,7 +460,7 @@ class AppContainer:
             }
             self.last_web_iq_sync = {
                 "synced": False,
-                "mode": self.settings.agent_mode,
+                "mode": default_mode,
                 "knowledge_source": self.settings.foundry_iq_web_ks,
                 "allowed_domains": allowed,
                 "blocked_domains": blocked,
@@ -457,7 +478,7 @@ class AppContainer:
                     merged = dict(res)
                     merged.setdefault(
                         "detail",
-                        f"Foundry IQ ({merged.get('mode', self.settings.agent_mode)}) "
+                        f"Foundry IQ ({merged.get('mode', 'azure_foundry_iq')}) "
                         f"status: {merged.get('status', 'ok')}.",
                     )
                     return merged
@@ -471,12 +492,6 @@ class AppContainer:
                     "detail": "Foundry IQ health check failed.",
                 }
         configured = bool((self.settings.search_endpoint or "").strip())
-        if self.settings.agent_mode == "stub":
-            return {
-                "status": "stub",
-                "configured": configured,
-                "detail": "Running with isolated unit-test mock fixtures.",
-            }
         return {
             "status": "configured" if configured else "unconfigured",
             "configured": configured,

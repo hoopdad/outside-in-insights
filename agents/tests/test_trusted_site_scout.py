@@ -1,14 +1,15 @@
-"""Tests for Trusted Site Scout anti-AI-slop, anti-plagiarism, and legitimate candidate discovery."""
+"""Tests for Trusted Site Scout MAF workflow, anti-AI-slop/plagiarism guardrails, and Web IQ tools."""
 
 from __future__ import annotations
 
 import pytest
+from test_doubles import make_decision_client, make_test_llm
 
-from outside_in_agents.config import Settings
-from outside_in_agents.models import CrawlItem
-from outside_in_agents.storage import LocalFileStorageRepository
-from outside_in_agents.web_crawler import FetchedPage, WebCrawler
-from outside_in_agents.workflows.trusted_site_scout import run_trusted_site_scout_workflow
+from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.models import CrawlItem
+from outside_in_agents.helpers.storage import LocalFileStorageRepository
+from outside_in_agents.helpers.web_crawler import FetchedPage, WebCrawler
+from outside_in_agents.trusted_site_scout_workflow import run_trusted_site_scout
 
 
 class _CandidateMockCrawler(WebCrawler):
@@ -24,10 +25,9 @@ class _CandidateMockCrawler(WebCrawler):
 
 @pytest.mark.asyncio
 async def test_trusted_site_scout_rejects_slop_and_plagiarism_but_suggests_legitimate_site(
-    stub_settings: Settings,
+    test_settings: Settings,
     seeded_storage: LocalFileStorageRepository,
 ) -> None:
-    # Seed a crawl item with 3 outbound public links: 1 AI-slop farm, 1 plagiarizer, 1 authoritative research institute.
     existing_articles = await seeded_storage.list_articles()
     copied_text = existing_articles[0].two_paragraphs + "\n\n" + existing_articles[0].two_pages[:1200]
 
@@ -91,15 +91,26 @@ async def test_trusted_site_scout_rejects_slop_and_plagiarism_but_suggests_legit
         }
     )
 
-    run = await run_trusted_site_scout_workflow(
-        stub_settings,
+    llm, chat = make_test_llm(test_settings)
+    decision = make_decision_client(test_settings, always_pass=True)
+
+    run = await run_trusted_site_scout(
+        test_settings,
         seeded_storage,
+        llm=llm,
+        decision_client=decision,
         crawler=crawler,
     )
 
     assert run.status == "succeeded"
     assert run.evaluation is not None and run.evaluation.passed is True
     assert run.artifacts_created == 1
+    assert await seeded_storage.read_artifact(run.details["draft_path"]) is not None
+    assert await seeded_storage.read_artifact(run.details["eval_path"]) is not None
+
+    tool_names = [name for name, _ in chat.tool_calls_made]
+    assert "read_storage_artifact" in tool_names
+    assert "write_storage_artifact" in tool_names
 
     suggested = await seeded_storage.list_sites(status="suggested")
     suggested_domains = {s.domain for s in suggested}

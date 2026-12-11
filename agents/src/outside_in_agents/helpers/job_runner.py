@@ -6,8 +6,8 @@ non-zero exit code on any configuration, HTTP, or workflow execution error, and
 never logs credentials, bearer tokens, cookies, or environment secrets.
 
 Usage:
-    python -m outside_in_agents.job_runner --workflow news_scout
-    python -m outside_in_agents.job_runner research_author
+    python -m outside_in_agents.helpers.job_runner --workflow news_scout
+    python -m outside_in_agents.helpers.job_runner research_author
 """
 
 from __future__ import annotations
@@ -25,8 +25,8 @@ from urllib.parse import urlparse
 
 import httpx
 
-from outside_in_agents.auth import sandbox_ssl_context
-from outside_in_agents.models import utc_now_iso
+from outside_in_agents.helpers.auth import sandbox_ssl_context
+from outside_in_agents.helpers.models import utc_now_iso
 
 VALID_WORKFLOWS: tuple[str, ...] = (
     "news_scout",
@@ -265,7 +265,7 @@ async def trigger_workflow(
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="outside_in_agents.job_runner",
+        prog="outside_in_agents.helpers.job_runner",
         description="Trigger an Outside-in Insights workflow via internal API HTTP.",
     )
     parser.add_argument(

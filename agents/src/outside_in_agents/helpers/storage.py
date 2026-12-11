@@ -1,6 +1,7 @@
-"""Storage abstraction for Outside-in Insights (Local JSON & Azure Blob Storage).
+"""Durable storage abstraction for Outside-in Insights (Local JSON & Azure Blob Storage).
 
-Blob / relative file layout:
+All inter-agent artifacts are persisted to durable storage rather than passed
+in memory across workflow edges:
 - config/goals.json
 - sites/registry.json
 - addendums/{agent}.json
@@ -8,6 +9,9 @@ Blob / relative file layout:
 - articles/{article_id}.json
 - feedback/{feedback_id}.json
 - workflows/{run_id}.json
+- contexts/{workflow}/{run_id}/*.json
+- drafts/{workflow}/{run_id}/*.json
+- evaluations/{workflow}/{run_id}/*.json
 """
 
 from __future__ import annotations
@@ -22,9 +26,9 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, TypeAdapter
 
-from outside_in_agents.auth import get_entra_credential
-from outside_in_agents.config import Settings
-from outside_in_agents.models import (
+from outside_in_agents.helpers.auth import get_entra_credential
+from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.models import (
     AddendumRule,
     CrawlItem,
     FeedbackRecord,
@@ -35,16 +39,7 @@ from outside_in_agents.models import (
     UnreachableAlert,
     WorkflowRun,
 )
-from outside_in_agents.seed_data import (
-    build_initial_trusted_sites,
-    build_seed_addendums,
-    build_seed_articles,
-    build_seed_crawl_items,
-    build_seed_feedback,
-    build_seed_goals,
-    build_seed_sites,
-    build_seed_workflow_runs,
-)
+from outside_in_agents.helpers.seed_data import build_initial_trusted_sites, build_seed_goals
 
 TModel = TypeVar("TModel", bound=BaseModel)
 
@@ -66,8 +61,20 @@ def _safe_segment(value: str) -> str:
     return cleaned
 
 
+def normalize_storage_key(key: str) -> str:
+    """Validate and normalize a logical POSIX-style storage key (prevents traversal)."""
+    raw = (key or "").strip().replace("\\", "/").lstrip("/")
+    if not raw:
+        raise ValueError("Storage artifact path must not be empty.")
+    parts = [part for part in raw.split("/") if part]
+    if not parts or any(part in {".", ".."} for part in parts):
+        raise ValueError(f"Unsafe storage artifact path: {key!r}")
+    safe_parts = [_safe_segment(part) for part in parts]
+    return "/".join(safe_parts)
+
+
 class StorageRepository(ABC):
-    """Async repository interface shared by LocalFile and AzureBlob backends."""
+    """Async durable repository shared by LocalFile and AzureBlob backends."""
 
     @abstractmethod
     async def _read_json(self, key: str) -> Any | None:
@@ -85,14 +92,26 @@ class StorageRepository(ABC):
     async def close(self) -> None:
         """Release underlying clients/credentials."""
 
-    async def ensure_seeded(self, *, include_demo_content: bool = False) -> bool:
-        """Seed initial Owner Goals and trusted Web IQ sites when the store is empty.
+    async def read_artifact(self, path: str) -> Any | None:
+        """Read a durable JSON artifact written to disk or Azure Blob Storage."""
+        return await self._read_json(normalize_storage_key(path))
 
-        When ``include_demo_content=False`` (the live/default mode), seeds ONLY
-        ``config/goals.json`` and the initial healthy trusted Web IQ sites—with
-        zero demo articles, zero fake suggested sites, zero unreachable alerts,
-        zero crawl items, zero addendums, zero feedback, and zero workflow runs.
-        Pass ``include_demo_content=True`` explicitly in isolated test fixtures.
+    async def write_artifact(self, path: str, payload: Any) -> str:
+        """Persist a durable JSON artifact and return its normalized storage path."""
+        key = normalize_storage_key(path)
+        await self._write_json(key, payload)
+        return key
+
+    async def list_artifacts(self, prefix: str) -> list[str]:
+        """List durable JSON artifact keys under a logical prefix."""
+        norm = normalize_storage_key(prefix.rstrip("/")) + "/" if prefix.strip("/") else ""
+        return await self._list_keys(norm)
+
+    async def ensure_seeded(self) -> bool:
+        """Seed ONLY Owner Goals and the 7 healthy initial Web IQ trusted sites.
+
+        Never seeds demo articles, fake suggested sites, fake unreachable alerts,
+        fake crawl items, or fake workflow history.
         """
         existing_goals = await self._read_json("config/goals.json")
         existing_sites = await self._read_json("sites/registry.json")
@@ -101,36 +120,8 @@ class StorageRepository(ABC):
 
         if existing_goals is None:
             await self.save_goals(build_seed_goals())
-
-        if not include_demo_content:
-            if existing_sites is None:
-                await self.save_sites(build_initial_trusted_sites())
-            return True
-
         if existing_sites is None:
-            await self.save_sites(build_seed_sites())
-
-        seed_addendums = build_seed_addendums()
-        for agent, rules in seed_addendums.items():
-            if await self._read_json(f"addendums/{_safe_segment(agent)}.json") is None:
-                await self.save_addendums(agent, rules)
-
-        if not await self._list_keys("articles/"):
-            for article in build_seed_articles():
-                await self.save_article(article)
-
-        if not await self._list_keys("crawls/"):
-            for item in build_seed_crawl_items():
-                await self.save_crawl_item(item)
-
-        if not await self._list_keys("feedback/"):
-            for fb in build_seed_feedback():
-                await self.save_feedback(fb)
-
-        if not await self._list_keys("workflows/"):
-            for run in build_seed_workflow_runs():
-                await self.save_workflow_run(run)
-
+            await self.save_sites(build_initial_trusted_sites())
         return True
 
     async def get_goals(self) -> GoalConfig:

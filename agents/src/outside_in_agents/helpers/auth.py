@@ -1,4 +1,4 @@
-"""Entra ID authentication and TLS helpers for Outside-in Insights.
+"""Entra ID authentication and strict sandbox TLS helpers for Outside-in Insights.
 
 All Azure service calls use Microsoft Entra ID tokens (Managed Identity in Azure,
 Azure CLI in local development). API keys are intentionally unsupported.
@@ -15,7 +15,7 @@ import httpx
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.identity.aio import AzureCliCredential, ManagedIdentityCredential
 
-from outside_in_agents.config import Settings
+from outside_in_agents.helpers.config import Settings
 
 COGNITIVE_SERVICES_SCOPE = "https://cognitiveservices.azure.com/.default"
 AI_FOUNDRY_SCOPE = "https://ai.azure.com/.default"
@@ -38,13 +38,12 @@ def detect_cloud_runtime_markers(environ: dict[str, str] | None = None) -> list[
     return [marker for marker in _CLOUD_ENV_MARKERS if env.get(marker, "").strip()]
 
 
-def _sandbox_ssl_context() -> ssl.SSLContext:
-    """Create a strict TLS context combining platform CA roots and certifi.
+def sandbox_ssl_context() -> ssl.SSLContext:
+    """Build a strict TLS context combining platform CA roots and certifi.
 
     Foundry Hosted Agent sandboxes inject platform CA certificates via SSL_CERT_FILE
     or SSL_CERT_DIR. Loading certifi on top of ssl.create_default_context() preserves
-    those sandbox certificates while ensuring public Azure/web roots also verify.
-    TLS verification is never disabled.
+    sandbox CAs while ensuring public Azure/web roots verify cleanly.
     """
     ctx = ssl.create_default_context()
     ctx.check_hostname = True
@@ -55,25 +54,24 @@ def _sandbox_ssl_context() -> ssl.SSLContext:
     return ctx
 
 
-def sandbox_ssl_context() -> ssl.SSLContext:
-    """Public alias for the sandbox-safe strict TLS context."""
-    return _sandbox_ssl_context()
-
-
 def create_http_client(
     *,
     timeout: float = 30.0,
     follow_redirects: bool = True,
     headers: dict[str, str] | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> httpx.AsyncClient:
     """Build an httpx.AsyncClient with trust_env=False and strict sandbox TLS."""
-    return httpx.AsyncClient(
-        trust_env=False,
-        verify=_sandbox_ssl_context(),
-        timeout=httpx.Timeout(timeout),
-        follow_redirects=follow_redirects,
-        headers=headers,
-    )
+    kwargs: dict[str, object] = {
+        "trust_env": False,
+        "verify": sandbox_ssl_context(),
+        "timeout": httpx.Timeout(timeout),
+        "follow_redirects": follow_redirects,
+        "headers": headers,
+    }
+    if transport is not None:
+        kwargs["transport"] = transport
+    return httpx.AsyncClient(**kwargs)  # type: ignore[arg-type]
 
 
 def get_entra_credential(
@@ -83,7 +81,7 @@ def get_entra_credential(
 ) -> AsyncTokenCredential:
     """Construct the Entra ID async credential for the configured auth_mode.
 
-    In `local-cli` mode, fails closed if cloud hosting environment markers are detected
+    In ``local-cli`` mode, fails closed if cloud hosting environment markers are detected
     so local developer credentials can never be requested inside Azure runtimes.
     """
     if settings.auth_mode == "managed-identity":

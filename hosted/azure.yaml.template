@@ -31,7 +31,6 @@ services:
       resources: { cpu: "0.5", memory: "1Gi" }
     env:
       OUTSIDE_IN_WORKFLOW: news_scout
-      OUTSIDE_IN_AGENT_MODE: ${OUTSIDE_IN_AGENT_MODE:-real}
       OUTSIDE_IN_STORAGE_MODE: azure_blob
       OUTSIDE_IN_AUTH_MODE: managed-identity
       OUTSIDE_IN_ALLOW_DIRECT_INTERNET: "false"
@@ -63,7 +62,6 @@ services:
       resources: { cpu: "0.5", memory: "1Gi" }
     env:
       OUTSIDE_IN_WORKFLOW: trusted_site_scout
-      OUTSIDE_IN_AGENT_MODE: ${OUTSIDE_IN_AGENT_MODE:-real}
       OUTSIDE_IN_STORAGE_MODE: azure_blob
       OUTSIDE_IN_AUTH_MODE: managed-identity
       OUTSIDE_IN_ALLOW_DIRECT_INTERNET: "false"
@@ -95,7 +93,6 @@ services:
       resources: { cpu: "0.5", memory: "1Gi" }
     env:
       OUTSIDE_IN_WORKFLOW: research_author
-      OUTSIDE_IN_AGENT_MODE: ${OUTSIDE_IN_AGENT_MODE:-real}
       OUTSIDE_IN_STORAGE_MODE: azure_blob
       OUTSIDE_IN_AUTH_MODE: managed-identity
       OUTSIDE_IN_ALLOW_DIRECT_INTERNET: "false"
@@ -126,7 +123,6 @@ services:
       resources: { cpu: "0.5", memory: "1Gi" }
     env:
       OUTSIDE_IN_WORKFLOW: feedback_provider
-      OUTSIDE_IN_AGENT_MODE: ${OUTSIDE_IN_AGENT_MODE:-real}
       OUTSIDE_IN_STORAGE_MODE: azure_blob
       OUTSIDE_IN_AUTH_MODE: managed-identity
       OUTSIDE_IN_ALLOW_DIRECT_INTERNET: "false"

@@ -1,6 +1,6 @@
 # Outside-in Insights
 
-![Outside-in Insights — Sustainable Long-Running Agents & Live Feedback Loops](docs/assets/outside-in-insights-hero.png)
+![Outside-in Insights — Sustainable Long-Running Agents & Live Feedback Loops](docs/assets/outside-in-insights-hero-banner.png)
 
 Example implementation of the Outside-in Insights Agent pattern for uncovering insights that drive agent activity.
 
@@ -75,9 +75,7 @@ and deviations from core goals.
 
 ## Web Views on Outside-in Insights
 
-This is the main page, served up by Azure Static Pages, with feedback from the owner to the agents
-done via Azure Functions. The page has sections to help the owner focus. These are clean designs
-with light and dark modes, with accessibility issues considered and easily configurable.
+The web application is served from an authenticated private **Internal Azure Container App** (`outside-in-web`, enforcing **Microsoft Entra ID Built-in Authentication** before any traffic reaches the SPA or same-origin `/api/*` backend). The interface uses the **Botanical Folio** aesthetic across **Day (Light)**, **Night (Dark)**, and **High-Contrast** modes—pairing self-hosted **Literata** display typography with **Atkinson Hyperlegible Next** & **Atkinson Hyperlegible Mono** (zero external font CDNs, WCAG AAA body ink, one-click All-Sans headlines, text scaling, and Reduced Motion) alongside a compact, museum-matted dynamic hero banner.
 
 ### Today's News
 
@@ -103,14 +101,15 @@ News feedback. The user can choose to include or exclude a site; inclusions are 
 - **Azure Storage Account** with dedicated private blob container (`outside-in-insights`) for goals, agent addendums, crawled items, research articles, feedback audit history, and workflow traces
 - **Foundry IQ (Azure AI Search)** with an **`azureBlob` Knowledge Source** + Knowledge Base (`outside-in-research-kb`) for strictly offline Research Author grounding
 - **Microsoft Web IQ** (`web` Knowledge Source `outside-in-web-iq` + `outside-in-web-kb`) over Private Link for trusted-domain news discovery and one-click Include/Exclude domain synchronization
-- **Internal Azure Container Apps (`outside-in-web` + `outside-in-api`)** simplifying Static Web App + Azure Functions into a single private HTTPS origin with zero Public IPs (see [ADR-001 in `docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md))
-- **Scheduled Azure Container Apps Jobs (`infra/jobs.tf`)** reusing the shared internal ACA environment and `outside-in-api` image (zero Public IPs, zero extra images) for recurring UTC runs — **News Scout** (`0 6 * * *`), **Research Author** (`30 6 * * *`), and **Trusted Source Scout** (`0 7 * * 1`) — while **Feedback Provider** stays event-driven via owner UI submissions
+- **Internal Azure Container Apps (`outside-in-web` + `outside-in-api`)** simplifying Static Web App + Azure Functions into a single private HTTPS origin with zero Public IPs (see [ADR-001 in `docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)), enforced by **Microsoft Entra ID Built-in Authentication (`authConfigs`)** provisioned via `scripts/New-OutsideInEntraApp.ps1` (no unauthenticated web deployments permitted)
+- **Scheduled Azure Container Apps Jobs (`infra/jobs.tf`)** reusing the shared internal ACA environment and `outside-in-api` image (zero Public IPs, zero extra images) for recurring UTC runs (`python -m outside_in_agents.helpers.job_runner`) — **News Scout** (`0 6 * * *`), **Research Author** (`30 6 * * *`), and **Trusted Source Scout** (`0 7 * * 1`) — while **Feedback Provider** stays event-driven via owner UI submissions
 - **Private Link enabled** across Foundry, Storage, Foundry IQ / Web IQ, Container Registry, and Key Vault
-- **Foundry Hosted Agents** (`hosted/`) for **Microsoft Agent Framework Workflows** where each primary agent performs work and the **Decision-1.1 Evaluator** either returns revision guidance or declares success:
-  - News Scout Workflow (`outside-in-news-scout`)
-  - Trusted Site Scout Workflow (`outside-in-trusted-site-scout`)
-  - Research Author Workflow (`outside-in-research-author`)
-  - Feedback Provider Workflow (`outside-in-feedback-provider`)
+- **Teaching-First MAF Workflows (`agents/src/outside_in_agents/`)** & **Foundry Hosted Agents** (`hosted/`) implementing real cyclic **Microsoft Agent Framework (`WorkflowBuilder`)** graphs (`agent -> eval [-> agent -> eval ... up to 4 cycles]`) with durable disk/Blob storage handoffs, scoped MAF `@tool` bindings (Storage, Web IQ for scouts only, Foundry IQ for Research Author), and **Microsoft Decision 1.1** (`POST /providers/microsoft/v1/systemone`) in `eval.py`:
+  - `news_scout_workflow.py` + `news_scout_agent.py` (`outside-in-news-scout`)
+  - `trusted_site_scout_workflow.py` + `trusted_site_scout_agent.py` (`outside-in-trusted-site-scout`)
+  - `research_author.py` + `research_author_agent.py` (`outside-in-research-author`)
+  - `feedback_provider.py` + `feedback_provider_agent.py` (`outside-in-feedback-provider`)
+  - `eval.py` (shared `EvalAgent` driven by each workflow's `EVAL_INSTRUCTIONS` rubric) + `helpers/`
 
 ## Screenshots
 

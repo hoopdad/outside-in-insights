@@ -6,9 +6,11 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+from test_doubles import make_decision_client, make_test_llm, seed_test_corpus
 
-from outside_in_agents.config import Settings
-from outside_in_agents.hosted_entrypoint import dispatch_invocation
+from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.hosted_entrypoint import dispatch_invocation
+from outside_in_agents.helpers.storage import LocalFileStorageRepository
 
 
 def _load_packager():
@@ -25,10 +27,8 @@ def test_hosted_packager_builds_verifies_and_detects_tampering(work_dir: Path) -
     packager, repo_root = _load_packager()
     dist_dir = work_dir / "hosted-dist"
 
-    # Pre-build template & entrypoint check
     assert packager.check_packages(repo_root, dist_dir=dist_dir, require_dist=False) == []
 
-    # Build all 4 bundles into isolated test dist directory
     manifests = packager.build_all_packages(repo_root, dist_dir=dist_dir)
     assert set(manifests.keys()) == {
         "news_scout",
@@ -40,20 +40,29 @@ def test_hosted_packager_builds_verifies_and_detects_tampering(work_dir: Path) -
         assert (dist_dir / wf / "main.py").is_file()
         assert (dist_dir / wf / "requirements.txt").is_file()
         assert (dist_dir / wf / "manifest.json").is_file()
-        assert (dist_dir / wf / "outside_in_agents" / "hosted_entrypoint.py").is_file()
+        assert (dist_dir / wf / "outside_in_agents" / "eval.py").is_file()
+        assert (dist_dir / wf / "outside_in_agents" / "helpers" / "hosted_entrypoint.py").is_file()
+        assert (dist_dir / wf / "outside_in_agents" / "helpers" / "job_runner.py").is_file()
 
-    # Check mode verifies SHA256 hashes cleanly
     assert packager.check_packages(repo_root, dist_dir=dist_dir, require_dist=True) == []
 
-    # Tamper with a file and confirm --check catches SHA256 drift
     (dist_dir / "research_author" / "main.py").write_text("# tampered\n", encoding="utf-8")
     errors = packager.check_packages(repo_root, dist_dir=dist_dir, require_dist=True)
     assert any("SHA256 mismatch" in err and "research_author" in err for err in errors)
 
 
 @pytest.mark.asyncio
-async def test_hosted_dispatch_invocation_runs_workflows(stub_settings: Settings) -> None:
-    res_research = await dispatch_invocation("research_author", {}, settings=stub_settings)
+async def test_hosted_dispatch_invocation_runs_workflows(test_settings: Settings) -> None:
+    repo = LocalFileStorageRepository(test_settings.local_data_dir)
+    await seed_test_corpus(repo)
+    await repo.close()
+
+    llm, _ = make_test_llm(test_settings)
+    decision = make_decision_client(test_settings, always_pass=True)
+
+    res_research = await dispatch_invocation(
+        "research_author", {}, settings=test_settings, llm=llm, decision_client=decision
+    )
     assert res_research["workflow"] == "research_author"
     assert res_research["run"]["status"] == "succeeded"
     assert res_research["run"]["artifacts_created"] == 1
@@ -64,7 +73,9 @@ async def test_hosted_dispatch_invocation_runs_workflows(stub_settings: Settings
             "message": "Highlight parametric trigger basis-risk tradeoffs in catastrophe research.",
             "target_type": "article",
         },
-        settings=stub_settings,
+        settings=test_settings,
+        llm=llm,
+        decision_client=decision,
     )
     assert res_fb["workflow"] == "feedback_provider"
     assert res_fb["feedback"]["included"] is True
@@ -72,7 +83,7 @@ async def test_hosted_dispatch_invocation_runs_workflows(stub_settings: Settings
 
 
 def test_create_hosted_app_wires_invocations_server() -> None:
-    from outside_in_agents.hosted_entrypoint import create_hosted_app
+    from outside_in_agents.helpers.hosted_entrypoint import create_hosted_app
 
     app = create_hosted_app("research_author", enable_observability=False)
     assert app is not None

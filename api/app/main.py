@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
-from outside_in_agents.config import Settings
+from outside_in_agents.helpers.config import Settings
 
 from . import APP_VERSION, SERVICE_NAME
 from .deps import AppContainer, ContainerDep, compute_unreachable_alerts
@@ -73,7 +73,7 @@ def create_app(
             "status": "ok",
             "service": SERVICE_NAME,
             "version": APP_VERSION,
-            "agent_mode": s.agent_mode,
+            "agent_mode": "real",
             "storage_mode": s.storage_mode,
             "workflow_backend": s.workflow_backend,
             "auth_mode": s.auth_mode,

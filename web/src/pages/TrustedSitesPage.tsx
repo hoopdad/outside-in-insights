@@ -135,7 +135,6 @@ export function TrustedSitesPage({
     <div className="page-stack">
       <div className="section-header">
         <div>
-          <p className="section-kicker">Microsoft Web IQ &amp; Trusted Source Scout</p>
           <h2 className="section-title">Trusted Sites</h2>
           <p className="section-lead">
             Manage the public domains crawled by News Scout and review new high-signal sources
@@ -167,7 +166,7 @@ export function TrustedSitesPage({
         </div>
       </div>
 
-      <div aria-live="polite" aria-atomic="true">
+      <div className="live-region-slot" aria-live="polite" aria-atomic="true">
         {statusMessage && (
           <div className="live-notice">
             <span>{statusMessage}</span>

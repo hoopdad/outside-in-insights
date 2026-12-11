@@ -1,4 +1,4 @@
-"""Tests for Foundry IQ / Web IQ payload serialization, SSRF URL guardrails, default seeding, and job runner."""
+"""Tests for Foundry IQ / Web IQ payloads, SSRF URL guardrails, default seeding, zero-stub layout, and job_runner."""
 
 from __future__ import annotations
 
@@ -10,19 +10,19 @@ from typing import Any
 import httpx
 import pytest
 
-from outside_in_agents.config import Settings
-from outside_in_agents.foundry_iq import FoundryIQClient
-from outside_in_agents.job_runner import main as job_runner_main
-from outside_in_agents.storage import LocalFileStorageRepository
-from outside_in_agents.web_crawler import UnsafeUrlError, validate_public_url
+from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.foundry_iq import FoundryIQClient
+from outside_in_agents.helpers.job_runner import main as job_runner_main
+from outside_in_agents.helpers.storage import LocalFileStorageRepository
+from outside_in_agents.helpers.web_crawler import UnsafeUrlError, validate_public_url
 
 
 @pytest.mark.asyncio
 async def test_web_iq_payload_serialization_and_local_sync(
-    stub_settings: Settings,
+    test_settings: Settings,
     seeded_storage: LocalFileStorageRepository,
 ) -> None:
-    client = FoundryIQClient(stub_settings, storage=seeded_storage)
+    client = FoundryIQClient(test_settings, storage=seeded_storage)
     try:
         payload = client.build_web_iq_payload(
             allowed_domains=[
@@ -96,9 +96,7 @@ async def test_ensure_seeded_default_has_zero_demo_content_and_healthy_trusted_s
 ) -> None:
     repo = LocalFileStorageRepository(work_dir)
     try:
-        seeded = await repo.ensure_seeded()
-        assert seeded is True
-        # Idempotent second call does nothing.
+        assert await repo.ensure_seeded() is True
         assert await repo.ensure_seeded() is False
 
         goals = await repo.get_goals()
@@ -124,7 +122,6 @@ async def test_ensure_seeded_default_has_zero_demo_content_and_healthy_trusted_s
             assert site.consecutive_error_days == 0
             assert site.last_error is None
 
-        # ZERO demo articles, suggested sites, unreachable alerts, crawl items, feedback, addendums, or runs.
         assert await repo.list_articles() == []
         assert await repo.list_sites(status="suggested") == []
         assert await repo.list_sites(status="excluded") == []
@@ -136,6 +133,31 @@ async def test_ensure_seeded_default_has_zero_demo_content_and_healthy_trusted_s
         assert all(len(rules) == 0 for rules in all_addendums.values())
     finally:
         await repo.close()
+
+
+def test_package_layout_and_zero_stub_runtime_code() -> None:
+    pkg_root = Path(__file__).resolve().parents[1] / "src" / "outside_in_agents"
+    top_py = sorted(p.name for p in pkg_root.glob("*.py"))
+    assert top_py == [
+        "__init__.py",
+        "eval.py",
+        "feedback_provider.py",
+        "feedback_provider_agent.py",
+        "news_scout_agent.py",
+        "news_scout_workflow.py",
+        "research_author.py",
+        "research_author_agent.py",
+        "trusted_site_scout_agent.py",
+        "trusted_site_scout_workflow.py",
+    ]
+    assert not (pkg_root / "workflows").exists()
+    assert (pkg_root / "helpers" / "job_runner.py").is_file()
+
+    for py_file in pkg_root.rglob("*.py"):
+        text = py_file.read_text(encoding="utf-8")
+        assert 'agent_mode == "stub"' not in text
+        assert "include_demo_content" not in text
+        assert "_STUB_CANDIDATE_PROFILES" not in text
 
 
 def test_job_runner_cli_success_failures_and_secret_redaction() -> None:
@@ -183,7 +205,6 @@ def test_job_runner_cli_success_failures_and_secret_redaction() -> None:
 
     transport = httpx.MockTransport(handler)
 
-    # 1. Successful invocation matching infra/jobs.tf CLI args & env vars
     out_buf, err_buf = io.StringIO(), io.StringIO()
     rc = job_runner_main(
         ["--workflow", "news_scout"],
@@ -205,7 +226,6 @@ def test_job_runner_cli_success_failures_and_secret_redaction() -> None:
     assert log_lines[-1]["artifacts_created"] == 5
     assert captured_requests[0]["url"] == "http://outside-in-api/api/workflows/news_scout/run"
 
-    # 2. HTTP 503 returns non-zero and redacts any bearer token / api_key in error text
     out_buf, err_buf = io.StringIO(), io.StringIO()
     rc = job_runner_main(
         ["--workflow", "research_author"],
@@ -222,7 +242,6 @@ def test_job_runner_cli_success_failures_and_secret_redaction() -> None:
     assert err_event["event"] == "workflow_http_error"
     assert err_event["status_code"] == 503
 
-    # 3. Workflow status='failed' returns non-zero
     out_buf, err_buf = io.StringIO(), io.StringIO()
     rc = job_runner_main(
         ["--workflow", "trusted_site_scout"],
@@ -234,7 +253,6 @@ def test_job_runner_cli_success_failures_and_secret_redaction() -> None:
     assert rc == 1
     assert json.loads(err_buf.getvalue().strip().splitlines()[-1])["event"] == "workflow_failed"
 
-    # 4. Network timeout returns non-zero
     out_buf, err_buf = io.StringIO(), io.StringIO()
     rc = job_runner_main(
         ["--workflow", "feedback_provider"],
@@ -246,7 +264,6 @@ def test_job_runner_cli_success_failures_and_secret_redaction() -> None:
     assert rc == 1
     assert json.loads(err_buf.getvalue().strip().splitlines()[-1])["event"] == "workflow_request_failed"
 
-    # 5. Missing base URL, unknown workflow, or timeout > 600s returns exit code 2
     assert (
         job_runner_main(
             ["--workflow", "news_scout"],

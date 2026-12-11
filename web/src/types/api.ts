@@ -264,9 +264,11 @@ export type ReadingDepth = "sentences" | "paragraphs" | "pages" | "references";
 export type ThemeMode = "light" | "dark" | "high-contrast";
 export type TextSizeMode = "standard" | "large" | "xlarge";
 export type MotionMode = "standard" | "reduced";
+export type HeadlineFontMode = "editorial" | "hyperlegible";
 
 export interface A11yPreferences {
   theme: ThemeMode;
   textSize: TextSizeMode;
   motion: MotionMode;
+  headlineFont: HeadlineFontMode;
 }

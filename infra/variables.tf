@@ -311,6 +311,56 @@ variable "trusted_site_scout_cron" {
 }
 
 # ---------------------------------------------------------------------------
+# Microsoft Entra ID Authentication (Web Container App — Enforced)
+# ---------------------------------------------------------------------------
+
+variable "require_entra_auth" {
+  description = "Enforces Microsoft Entra ID built-in authentication on the web Container App. Unauthenticated web apps are prohibited in this environment."
+  type        = bool
+  default     = true
+
+  validation {
+    condition     = var.require_entra_auth == true
+    error_message = "require_entra_auth must remain true: unauthenticated web apps are not allowed in this environment."
+  }
+}
+
+variable "entra_auth_tenant_id" {
+  description = "Microsoft Entra ID directory (tenant) ID used for single-tenant OpenID Connect issuer validation on outside-in-web."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "entra_auth_client_id" {
+  description = "Microsoft Entra ID Application (client) ID registered for outside-in-web built-in authentication."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "entra_auth_client_secret_kv_uri" {
+  description = "Versionless Azure Key Vault secret URI holding the Entra App Registration client secret (read via the workload UAMI's Key Vault Secrets User role)."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "entra_auth_client_secret" {
+  description = "Fallback Entra App Registration client secret stored only in gitignored infra/terraform.tfvars when the private Key Vault data plane is unreachable from the operator workstation."
+  type        = string
+  default     = null
+  nullable    = true
+  sensitive   = true
+}
+
+variable "entra_auth_allowed_audiences" {
+  description = "Additional JWT audience values accepted by outside-in-web Easy Auth. Both entra_auth_client_id and api://<entra_auth_client_id> are always included automatically."
+  type        = list(string)
+  default     = []
+}
+
+# ---------------------------------------------------------------------------
 # Identity & RBAC Grants
 # ---------------------------------------------------------------------------
 
