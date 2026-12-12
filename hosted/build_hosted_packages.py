@@ -2,10 +2,10 @@
 
 Stages self-contained source bundles under `hosted/dist/<workflow>/` with a
 deterministic SHA256 `manifest.json` ready for Foundry remote_build deployment
-(`python_3_14`, protocol `invocations` 2.0.0).
+(`python_3_14`, dual-protocol `responses` 2.0.0 + `invocations` 2.0.0).
 
 Usage:
-    python hosted/build_hosted_packages.py           # Build all 4 bundles
+    python hosted/build_hosted_packages.py           # Build all 5 bundles
     python hosted/build_hosted_packages.py --check   # Verify templates, entrypoints, and bundles
 """
 
@@ -33,14 +33,15 @@ HOSTED_REQUIREMENTS: tuple[str, ...] = (
     "agent-framework-openai>=1.8.2",
     "aiohttp>=3.13",
     "azure-identity>=1.19",
-    "azure-monitor-opentelemetry>=1.8.8",
+    "azure-monitor-opentelemetry>=1.8.12",
     "azure-storage-blob>=12.24",
     "httpx>=0.28",
     "pydantic>=2.10",
     "beautifulsoup4>=4.12",
     "certifi>=2025.1",
-    "azure-ai-agentserver-invocations==1.2.0",
-    "azure-ai-agentserver-core==2.2.0",
+    "azure-ai-agentserver-core==2.3.0",
+    "azure-ai-agentserver-invocations==1.3.0",
+    "azure-ai-agentserver-responses==2.4.0",
 )
 
 _DISALLOWED_TEMPLATE_PATTERNS: tuple[tuple[str, str], ...] = (
@@ -80,6 +81,10 @@ def _compute_bundle_manifest(bundle_dir: Path, workflow: str) -> dict[str, Any]:
         "runtime": "python_3_14",
         "dependency_resolution": "remote_build",
         "protocol": {"protocol": "invocations", "version": "2.0.0"},
+        "protocols": [
+            {"protocol": "responses", "version": "2.0.0"},
+            {"protocol": "invocations", "version": "2.0.0"},
+        ],
         "entrypoint": "main.py",
         "bundle_sha256": combined.hexdigest(),
         "files": files,
@@ -157,6 +162,7 @@ def check_packages(
         for required_token in (
             "remote_build",
             "python_3_14",
+            "responses",
             "invocations",
             "2.0.0",
             "${FOUNDRY_PROJECT_ENDPOINT}",

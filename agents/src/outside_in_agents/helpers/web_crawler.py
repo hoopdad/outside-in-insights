@@ -1,4 +1,4 @@
-"""Safe public web crawler with SSRF protection and AI-slop / plagiarism heuristics.
+"""Safe public web crawler with SSRF protection and Decision-1.1 / fallback quality assessment.
 
 Used exclusively by News Scout and Trusted Site Scout — never imported or called
 by Research Author, which operates strictly offline over Azure Storage + Foundry IQ.
@@ -11,13 +11,14 @@ import ipaddress
 import re
 import socket
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
 from outside_in_agents.helpers.auth import create_http_client
 from outside_in_agents.helpers.models import GoalConfig, RiskLevel
+from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
 
 _BLOCKED_HOSTNAMES: frozenset[str] = frozenset(
     {
@@ -128,7 +129,7 @@ class FetchedPage:
 
 @dataclass(slots=True)
 class QualityAssessment:
-    """Deterministic assessment of a candidate website's relevance, AI-slop, and plagiarism risk."""
+    """Assessment of a candidate website's relevance, AI-slop, and plagiarism risk."""
 
     goal_relevance_score: int
     ai_slop_risk: RiskLevel
@@ -138,6 +139,76 @@ class QualityAssessment:
     rationale: str = ""
 
 
+CANDIDATE_QUALITY_QUESTIONS: dict[str, dict[str, Any]] = {
+    "goal_relevant": {
+        "type": "choice",
+        "instructions": (
+            "Does `candidate_page` provide substantive, institutional-grade industry intelligence "
+            "directly aligned with the owner's stated `industry_focus` and `goals`?"
+        ),
+        "criteria": {
+            "yes": (
+                "Substantive institutional-grade industry intelligence, regulatory release, "
+                "empirical research, or authoritative trade reporting aligned with owner goals."
+            ),
+            "no": (
+                "Consumer affiliate tips, vendor advertorials, beginner 101 glossary filler, "
+                "clickbait rumors, or off-topic content."
+            ),
+        },
+    },
+    "ai_slop_risk": {
+        "type": "choice",
+        "instructions": (
+            "What is the AI-slop or low-authenticity editorial risk of `candidate_page`? Evaluate "
+            "substance, named accountable entities, and verifiable primary facts — not merely the "
+            "presence of obvious cliché phrases."
+        ),
+        "criteria": {
+            "low": (
+                "Authentic original journalism, official regulatory release, or expert research "
+                "with named accountable entities and verifiable facts."
+            ),
+            "medium": (
+                "Thin summary, secondary trade recap, or light commentary with limited original "
+                "reporting or sparse primary sourcing."
+            ),
+            "high": (
+                "Hollow cliché-free AI-slop SEO filler, affiliate lead-gen, vendor advertorial "
+                "hype, beginner 101 keyword-stuffed glossary filler, or unsubstantiated rumor "
+                "clickbait."
+            ),
+        },
+    },
+    "plagiarism_risk": {
+        "type": "choice",
+        "instructions": (
+            "What is the plagiarism or unoriginal-copying risk of `candidate_page` relative to "
+            "`existing_corpus_excerpts` (and `deterministic_overlap_ratio`) or another specific "
+            "report? Keep this strictly orthogonal from `ai_slop_risk`: never flag original "
+            "marketing, affiliate, clickbait, or SEO slop as high plagiarism unless it copies or "
+            "spins a specific source."
+        ),
+        "criteria": {
+            "low": (
+                "Original reporting, analysis, or original copy (including original marketing, "
+                "affiliate, clickbait, or SEO slop) that does not copy, closely paraphrase, or "
+                "spin `existing_corpus_excerpts` or scrape another specific report."
+            ),
+            "medium": (
+                "Partial unattributed reuse, heavy structural echoing of "
+                "`existing_corpus_excerpts`, or lightly reworded aggregation."
+            ),
+            "high": (
+                "Verbatim copy, close paraphrase, or spun/rewritten version of "
+                "`existing_corpus_excerpts`, or unattributed scraped copy of another specific "
+                "report — explicitly NOT original marketing, affiliate, clickbait, or SEO slop."
+            ),
+        },
+    },
+}
+
+
 def _shingles(text: str, k: int = 5) -> set[tuple[str, ...]]:
     words = re.findall(r"[a-z0-9]+", text.lower())
     if len(words) < k:
@@ -145,12 +216,74 @@ def _shingles(text: str, k: int = 5) -> set[tuple[str, ...]]:
     return {tuple(words[i : i + k]) for i in range(len(words) - k + 1)}
 
 
+def _max_shingle_overlap(
+    cleaned_text: str,
+    existing_corpus_texts: list[str],
+    *,
+    k: int = 5,
+) -> float:
+    """Compute maximum k-gram shingle containment overlap against existing corpus texts."""
+    cand_shingles = _shingles(cleaned_text, k=k)
+    if not cand_shingles:
+        return 0.0
+    max_overlap = 0.0
+    for corpus_text in existing_corpus_texts:
+        ref_shingles = _shingles(corpus_text, k=k)
+        if not ref_shingles:
+            continue
+        shared = len(cand_shingles & ref_shingles)
+        containment = shared / min(len(cand_shingles), len(ref_shingles))
+        if containment > max_overlap:
+            max_overlap = containment
+    return max_overlap
+
+
+def _top_corpus_excerpts(
+    cleaned_text: str,
+    existing_corpus_texts: list[str],
+    *,
+    top_k: int = 3,
+    max_excerpt_chars: int = 1200,
+) -> list[str]:
+    """Select up to `top_k` corpus excerpts with 4+-char word Jaccard similarity >= 0.08."""
+    cand_words = set(re.findall(r"[a-z]{4,}", cleaned_text.lower()))
+    if not cand_words or not existing_corpus_texts or top_k <= 0:
+        return []
+
+    scored: list[tuple[float, int, str]] = []
+    for idx, corpus_text in enumerate(existing_corpus_texts):
+        cleaned_ref = re.sub(r"\s+", " ", corpus_text or "").strip()
+        if not cleaned_ref:
+            continue
+        ref_words = set(re.findall(r"[a-z]{4,}", cleaned_ref.lower()))
+        if not ref_words:
+            continue
+        union_size = len(cand_words | ref_words)
+        if union_size == 0:
+            continue
+        jaccard = len(cand_words & ref_words) / union_size
+        if jaccard >= 0.08:
+            scored.append((jaccard, idx, cleaned_ref[:max_excerpt_chars]))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    excerpts: list[str] = []
+    seen: set[str] = set()
+    for _, _, excerpt in scored:
+        if excerpt in seen:
+            continue
+        seen.add(excerpt)
+        excerpts.append(excerpt)
+        if len(excerpts) >= top_k:
+            break
+    return excerpts
+
+
 def assess_candidate_quality(
     text: str,
     existing_corpus_texts: list[str],
     goals: GoalConfig | None = None,
 ) -> QualityAssessment:
-    """Assess candidate page text for goal relevance, AI-slop indicators, and n-gram plagiarism."""
+    """Deterministic fallback assessment of candidate page text when Decision-1.1 is not supplied."""
     cleaned = re.sub(r"\s+", " ", text).strip()
     lowered = cleaned.lower()
     words = re.findall(r"[a-z]{3,}", lowered)
@@ -185,17 +318,7 @@ def assess_candidate_quality(
     else:
         ai_slop_risk = "low"
 
-    cand_shingles = _shingles(cleaned, k=5)
-    max_overlap = 0.0
-    if cand_shingles:
-        for corpus_text in existing_corpus_texts:
-            ref_shingles = _shingles(corpus_text, k=5)
-            if not ref_shingles:
-                continue
-            shared = len(cand_shingles & ref_shingles)
-            containment = shared / min(len(cand_shingles), len(ref_shingles))
-            if containment > max_overlap:
-                max_overlap = containment
+    max_overlap = _max_shingle_overlap(cleaned, existing_corpus_texts, k=5)
 
     if max_overlap >= 0.45:
         plagiarism_risk: RiskLevel = "high"
@@ -257,6 +380,122 @@ def assess_candidate_quality(
         slop_signals=slop_signals,
         max_overlap_ratio=round(max_overlap, 4),
         rationale="; ".join(reasons) + ".",
+    )
+
+
+async def assess_candidate_quality_with_decision(
+    text: str,
+    existing_corpus_texts: list[str],
+    *,
+    decision_client: SystemOneDecisionClient,
+    goals: GoalConfig | None = None,
+    title: str = "",
+    summary: str = "",
+    published_at: str | None = None,
+) -> QualityAssessment:
+    """Assess candidate page quality using Microsoft Decision-1.1 with a deterministic verbatim floor."""
+    cleaned = re.sub(r"\s+", " ", text or "").strip()
+    words = re.findall(r"[a-z]{3,}", cleaned.lower())
+    word_count = len(words)
+    max_overlap = _max_shingle_overlap(cleaned, existing_corpus_texts, k=5)
+
+    if word_count < 10:
+        short_plag_risk: RiskLevel = (
+            "high" if max_overlap >= 0.45 else ("medium" if max_overlap >= 0.22 else "low")
+        )
+        return QualityAssessment(
+            goal_relevance_score=0,
+            ai_slop_risk="high",
+            plagiarism_risk=short_plag_risk,
+            slop_signals=[f"Insufficient candidate page text ({word_count} words)"],
+            max_overlap_ratio=round(max_overlap, 4),
+            rationale=(
+                f"Decision-1.1 skipped (insufficient text: {word_count} words); "
+                f"p_relevant=0.00; ai_slop_risk=high; plagiarism_risk={short_plag_risk}; "
+                f"max_overlap={max_overlap:.0%}."
+            ),
+        )
+
+    corpus_excerpts = _top_corpus_excerpts(cleaned, existing_corpus_texts)
+    state: dict[str, Any] = {
+        "candidate_page": {
+            "title": title.strip()[:300],
+            "summary": summary.strip()[:600],
+            "published_at": published_at,
+            "word_count": word_count,
+            "text": cleaned[:8000],
+        },
+        "deterministic_overlap_ratio": round(max_overlap, 4),
+        "existing_corpus_excerpts": corpus_excerpts,
+    }
+    if goals is not None:
+        state["owner_name"] = goals.owner_name
+        state["industry_focus"] = goals.industry_focus
+        state["goals"] = list(goals.goals)
+        state["language"] = goals.language
+
+    decision = await decision_client.ask_choices(
+        state=state,
+        questions=CANDIDATE_QUALITY_QUESTIONS,
+    )
+    rel_ans = decision.answers["goal_relevant"]
+    slop_ans = decision.answers["ai_slop_risk"]
+    plag_ans = decision.answers["plagiarism_risk"]
+
+    p_rel = rel_ans.probabilities["yes"]
+    ai_slop_risk = cast(RiskLevel, slop_ans.choice)
+    plagiarism_risk = cast(RiskLevel, plag_ans.choice)
+
+    # Deterministic verbatim-plagiarism safety floor cannot be waived by the classifier.
+    verbatim_floor_applied = False
+    if max_overlap >= 0.45:
+        if plagiarism_risk != "high":
+            verbatim_floor_applied = True
+        plagiarism_risk = "high"
+    elif max_overlap >= 0.22 and plagiarism_risk == "low":
+        verbatim_floor_applied = True
+        plagiarism_risk = "medium"
+
+    raw_score = int(round(p_rel * 100))
+    if ai_slop_risk == "high":
+        raw_score = min(raw_score, 35)
+    if plagiarism_risk == "high":
+        raw_score = min(raw_score, 30)
+    if word_count < 20:
+        raw_score = min(raw_score, 25)
+    goal_relevance_score = max(0, min(100, raw_score))
+
+    slop_signals: list[str] = []
+    if ai_slop_risk in {"high", "medium"}:
+        slop_signals.append(
+            f"Decision-1.1 flagged {ai_slop_risk} AI-slop risk (conf={slop_ans.confidence:.2f})"
+        )
+    if verbatim_floor_applied:
+        slop_signals.append(
+            f"Deterministic 5-gram overlap floor enforced plagiarism_risk={plagiarism_risk} "
+            f"(max_overlap={max_overlap:.0%})"
+        )
+    elif max_overlap >= 0.45:
+        slop_signals.append(f"High verbatim 5-gram overlap ({max_overlap:.0%})")
+    elif max_overlap >= 0.22:
+        slop_signals.append(f"Moderate verbatim 5-gram overlap ({max_overlap:.0%})")
+
+    rationale_parts = [
+        f"Decision-1.1 assessment: p_relevant={p_rel:.2f}",
+        f"ai_slop_risk={ai_slop_risk} (conf={slop_ans.confidence:.2f})",
+        f"plagiarism_risk={plagiarism_risk} (conf={plag_ans.confidence:.2f})",
+        f"max_overlap={max_overlap:.0%}",
+    ]
+    if verbatim_floor_applied:
+        rationale_parts.append("deterministic verbatim floor applied")
+
+    return QualityAssessment(
+        goal_relevance_score=goal_relevance_score,
+        ai_slop_risk=ai_slop_risk,
+        plagiarism_risk=plagiarism_risk,
+        slop_signals=slop_signals,
+        max_overlap_ratio=round(max_overlap, 4),
+        rationale="; ".join(rationale_parts) + ".",
     )
 
 

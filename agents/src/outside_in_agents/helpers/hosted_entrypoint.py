@@ -1,7 +1,12 @@
-"""Microsoft Foundry Hosted Agent Invocation Server entrypoint (protocol 2.0.0).
+"""Microsoft Foundry Hosted Agent dual-protocol Server entrypoint.
 
-Serves POST /invocations via `azure.ai.agentserver.invocations.InvocationAgentServerHost`
-(installed via the `outside-in-agents[hosted]` optional extra) and dispatches to the
+Serves both:
+- `POST /invocations` (`invocations` 2.0.0 via `InvocationAgentServerHost`) for
+  backward-compatible synchronous dispatch from `outside-in-api` (`HostedAgentClient`).
+- `POST /responses` (`responses` 2.0.0 via `ResponsesAgentServerHost`) for Microsoft
+  Foundry Routines (`invoke_agent_responses_api`) in non-blocking background mode.
+
+Installed via the `outside-in-agents[hosted]` optional extra and dispatches to the
 workflow configured by `OUTSIDE_IN_WORKFLOW`.
 """
 
@@ -169,26 +174,53 @@ async def dispatch_invocation(
         await storage.close()
 
 
+def parse_responses_input_payload(workflow_name: str, raw_text: str) -> dict[str, Any]:
+    """Parse Foundry Responses API text input into a workflow invocation payload dict."""
+    cleaned = (raw_text or "").strip()
+    if not cleaned:
+        return {}
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        if workflow_name == "feedback_provider":
+            return {"message": cleaned}
+        return {"input": cleaned}
+    if isinstance(parsed, dict):
+        return parsed
+    if workflow_name == "feedback_provider":
+        return {"message": cleaned}
+    return {"input": parsed}
+
+
 def create_hosted_app(
     workflow_name: str | None = None,
     *,
     enable_observability: bool = True,
+    response_store: Any | None = None,
 ) -> Any:
-    """Create the Foundry Hosted Agent `InvocationAgentServerHost` ASGI application."""
+    """Create the Foundry Hosted Agent dual-protocol ASGI application."""
     selected = (workflow_name or os.environ.get("OUTSIDE_IN_WORKFLOW", "")).strip()
     if selected not in VALID_WORKFLOWS:
         raise ValueError(f"OUTSIDE_IN_WORKFLOW must be set to one of {VALID_WORKFLOWS}, got {selected!r}")
 
     try:
         from azure.ai.agentserver.invocations import InvocationAgentServerHost
+        from azure.ai.agentserver.responses import (
+            ResponsesAgentServerHost,
+            ResponsesServerOptions,
+            TextResponse,
+        )
         from starlette.requests import Request
         from starlette.responses import JSONResponse
     except ImportError as exc:
         raise RuntimeError(
             "Foundry Hosted Agent server dependencies are not installed. "
-            "Install `outside-in-agents[hosted]` (azure-ai-agentserver-invocations==1.2.0, "
-            "azure-ai-agentserver-core==2.2.0)."
+            "Install `outside-in-agents[hosted]` (azure-ai-agentserver-core==2.3.0, "
+            "azure-ai-agentserver-invocations==1.3.0, azure-ai-agentserver-responses==2.4.0)."
         ) from exc
+
+    class DualProtocolHostedAgentHost(InvocationAgentServerHost, ResponsesAgentServerHost):
+        pass
 
     openapi_spec = {
         "openapi": "3.1.0",
@@ -207,7 +239,14 @@ def create_hosted_app(
     }
 
     otel_disabled = os.environ.get("OTEL_SDK_DISABLED", "").strip().lower() in {"true", "1"}
-    host_kwargs: dict[str, Any] = {"openapi_spec": openapi_spec}
+    # Keep default_fetch_history_count=-1 (0 raises ValueError) and resilient_background=False
+    # so Foundry Hosted Agents use FoundryStorageProvider without preview task-runtime prerequisites.
+    host_kwargs: dict[str, Any] = {
+        "openapi_spec": openapi_spec,
+        "options": ResponsesServerOptions(),
+    }
+    if response_store is not None:
+        host_kwargs["store"] = response_store
     if not enable_observability or otel_disabled:
         host_kwargs["configure_observability"] = None
     else:
@@ -223,7 +262,8 @@ def create_hosted_app(
                 connection_string: str | None = None,
                 log_level: str | None = None,
                 enable_sensitive_data: bool = False,
-                **_extra: Any,
+                instrumentation_options: dict[str, dict[str, Any]] | None = None,
+                **extra_kwargs: Any,
             ) -> None:
                 capture_content = bool(cfg.enable_tracing_content or enable_sensitive_data)
                 os.environ["OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"] = (
@@ -240,14 +280,23 @@ def create_hosted_app(
                         configure_observability as sdk_configure_observability,
                     )
 
-                    # Preserve InvocationAgentServerHost's native _FoundryEnrichmentSpanProcessor
+                    obs_kwargs: dict[str, Any] = {
+                        "connection_string": conn_str,
+                        "log_level": log_level,
+                        "enable_sensitive_data": capture_content,
+                    }
+                    if instrumentation_options is not None and _supports_kwarg(
+                        sdk_configure_observability, "instrumentation_options"
+                    ):
+                        obs_kwargs["instrumentation_options"] = instrumentation_options
+                    for key, value in extra_kwargs.items():
+                        if _supports_kwarg(sdk_configure_observability, key):
+                            obs_kwargs[key] = value
+
+                    # Preserve AgentServerHost's native _FoundryEnrichmentSpanProcessor
                     # (microsoft.foundry.project.id, gen_ai.agent.name/id/version) as the single
                     # OTel provider owner so traces populate Foundry Build -> Agents -> Traces.
-                    sdk_configure_observability(
-                        connection_string=conn_str,
-                        log_level=log_level,
-                        enable_sensitive_data=capture_content,
-                    )
+                    sdk_configure_observability(**obs_kwargs)
                     from agent_framework.observability import (
                         enable_instrumentation,
                         enable_sensitive_telemetry,
@@ -260,7 +309,7 @@ def create_hosted_app(
                     configure_foundry_tracing(cfg)
 
             host_kwargs["configure_observability"] = _configure_hosted_observability
-    app = InvocationAgentServerHost(**host_kwargs)
+    app = DualProtocolHostedAgentHost(**host_kwargs)
 
     @app.invoke_handler
     async def handle_invocation(request: Request) -> JSONResponse:
@@ -282,6 +331,26 @@ def create_hosted_app(
             return JSONResponse({"error": str(exc)}, status_code=422)
         except Exception as exc:
             return JSONResponse({"error": str(exc), "workflow": selected}, status_code=500)
+
+    @app.response_handler
+    async def handle_response(
+        request: Any,
+        context: Any,
+        cancellation_signal: Any,
+    ) -> Any:
+        del cancellation_signal
+
+        # Defer workflow execution inside TextResponse's async text callable so
+        # response.created is emitted immediately (<100ms), satisfying Foundry
+        # Routines' 30s background acceptance timeout for long-running workflows.
+        async def _run_deferred() -> str:
+            raw_text = (await context.get_input_text() or "").strip()
+            payload = parse_responses_input_payload(selected, raw_text)
+            request_cfg = Settings.from_env()
+            result = await dispatch_invocation(selected, payload, settings=request_cfg)
+            return json.dumps(result, ensure_ascii=False)
+
+        return TextResponse(context, request, text=_run_deferred)
 
     return app
 
