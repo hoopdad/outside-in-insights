@@ -4,7 +4,7 @@
 
 Example implementation of the Outside-in Insights Agent pattern for uncovering insights that drive agent activity.
 
-> **New here?** Read the [**Systems Thinking Design Philosophy**](docs/DESIGN_PHILOSOPHY.md) (with our Microsoft Ignite Loops, Stocks & Flows diagram), follow the [**Quickstart Guide**](QUICKSTART.md) to run locally in 2 minutes or deploy into a private Azure lab, and review the [**Architecture & Networking Design**](docs/ARCHITECTURE.md) (including our Internal Azure Container Apps ADR, Private Link / Web IQ topology, and local CI/CD gates).
+> **New here?** Read the [**Systems Thinking Design Philosophy**](docs/DESIGN_PHILOSOPHY.md) (with our Microsoft Ignite Loops, Stocks & Flows diagram), explore our paired architect playbooks—[**Functional Architecture Playbook (`Needs -> Solutions`)**](docs/FUNCTIONAL_PLAYBOOK.md) and [**Technical Architecture Playbook (`Components -> When to Use Them`)**](docs/TECHNICAL_PLAYBOOK.md)—follow the [**Quickstart Guide**](QUICKSTART.md) to run locally in 2 minutes or deploy into a private Azure lab, and review the [**Architecture & Networking Design**](docs/ARCHITECTURE.md) (including our Internal Azure Container Apps ADR, Private Link / Web IQ topology, and local CI/CD gates).
 
 ## What's it do?
 
