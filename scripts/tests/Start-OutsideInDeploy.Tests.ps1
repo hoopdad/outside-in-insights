@@ -224,7 +224,7 @@ try {
     if (-not $hasSkipRoutines) { throw 'Start-OutsideInDeploy.ps1 is missing -SkipFoundryRoutines switch.' }
     Write-Host 'PASS: Start-OutsideInDeploy.ps1 exposes -SkipFoundryRoutines switch'
 
-    foreach ($fnName in @('Get-TfVarString', 'Resolve-FoundryProjectEndpoint', 'Invoke-FoundryRoutinesProvisioner')) {
+    foreach ($fnName in @('Get-TfVarString', 'Merge-PublicAzureNoProxy', 'Resolve-FoundryProjectEndpoint', 'Invoke-FoundryRoutinesProvisioner')) {
         $fnAst = $ast.Find({
             param($node)
             $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -334,6 +334,17 @@ try {
         throw 'Local workflow_backend should not run Foundry Routines verification.'
     }
     Write-Host 'PASS: Local workflow_backend skips Foundry Routines verification'
+
+    $mergedNoProxy = Merge-PublicAzureNoProxy -ExistingNoProxy 'corp.example.test,localhost'
+    foreach ($expectedHost in @('corp.example.test', 'localhost', 'login.microsoftonline.com', 'management.azure.com', 'graph.microsoft.com')) {
+        if (($mergedNoProxy -split ',') -notcontains $expectedHost) {
+            throw "Expected Merge-PublicAzureNoProxy to contain '$expectedHost'; got '$mergedNoProxy'."
+        }
+    }
+    if (@(($mergedNoProxy -split ',') | Where-Object { $_ -ieq 'localhost' }).Count -ne 1) {
+        throw "Expected Merge-PublicAzureNoProxy to deduplicate 'localhost'; got '$mergedNoProxy'."
+    }
+    Write-Host 'PASS: Merge-PublicAzureNoProxy preserves custom entries and bypasses public Azure auth/ARM hosts'
 }
 finally {
     Remove-Variable OutsideInTestBadImage, OutsideInTestWaited, OutsideInTestWaitExit, OutsideInTestEnableTracing, OutsideInTestEnableInstrumentation, OutsideInTestLastApiQuery, OutsideInTestRoutineCalls, OutsideInTestRoutineExit, OutsideInTestRoutineVerified -Scope Global -ErrorAction SilentlyContinue
