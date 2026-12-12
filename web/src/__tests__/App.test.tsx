@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -2101,5 +2102,131 @@ describe("Outside-in Insights Web App", () => {
         }),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("retries the failed notification acknowledge mutation when clicking Retry on the error alert", async () => {
+    const user = userEvent.setup();
+    notificationsState = [EVAL_TREND_NOTIFICATION];
+    let ackAttempts = 0;
+    const baseImpl = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/notifications/notif-trend-pod-1/acknowledge" && method === "POST") {
+        ackAttempts += 1;
+        if (ackAttempts === 1) {
+          return new Response("Transient 403 from auth middleware", {
+            status: 403,
+            headers: { "Content-Type": "text/plain" },
+          });
+        }
+      }
+      return baseImpl(input, init);
+    });
+
+    render(<App />);
+    const banner = await screen.findByRole("region", {
+      name: "System and instruction refinement notifications",
+    });
+
+    await user.click(within(banner).getByRole("button", { name: "Acknowledge" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Transient 403 from auth middleware");
+    expect(ackAttempts).toBe(1);
+    expect(
+      screen.getByRole("region", {
+        name: "System and instruction refinement notifications",
+      }),
+    ).toBeInTheDocument();
+
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(ackAttempts).toBe(2);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("region", {
+          name: "System and instruction refinement notifications",
+        }),
+      ).not.toBeInTheDocument();
+    });
+
+    expect(await screen.findByText("System notification acknowledged.")).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/unacknowledged system notification/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("acknowledges a system notification under React StrictMode without cross-component setState errors", async () => {
+    const user = userEvent.setup();
+    notificationsState = [EVAL_TREND_NOTIFICATION, QUARANTINE_NOTIFICATION];
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      render(
+        <StrictMode>
+          <App />
+        </StrictMode>,
+      );
+
+      const banner = await screen.findByRole("region", {
+        name: "System and instruction refinement notifications",
+      });
+      expect(
+        await screen.findByLabelText("2 unacknowledged system notifications"),
+      ).toBeInTheDocument();
+
+      const ackButtons = within(banner).getAllByRole("button", { name: "Acknowledge" });
+      await user.click(ackButtons[0]);
+
+      expect(await screen.findByText("System notification acknowledged.")).toBeInTheDocument();
+      expect(
+        await screen.findByLabelText("1 unacknowledged system notification"),
+      ).toBeInTheDocument();
+
+      const crossComponentErrors = consoleErrorSpy.mock.calls.filter((args) =>
+        args.some((arg) => String(arg).includes("Cannot update a component")),
+      );
+      expect(crossComponentErrors).toHaveLength(0);
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it("reloads articles when clicking Retry after an initial article-load failure", async () => {
+    const user = userEvent.setup();
+    let articleAttempts = 0;
+    const baseImpl = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/articles?")) {
+        articleAttempts += 1;
+        if (articleAttempts === 1) {
+          return jsonResponse({ detail: "Temporary briefings outage" }, 503);
+        }
+      }
+      return baseImpl(input, init);
+    });
+
+    render(<App />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Temporary briefings outage");
+    expect(articleAttempts).toBe(1);
+
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+
+    expect(
+      await screen.findByText("Parametric Wildfire Reinsurance Accelerates Payout Cycles"),
+    ).toBeInTheDocument();
+    expect(articleAttempts).toBe(2);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

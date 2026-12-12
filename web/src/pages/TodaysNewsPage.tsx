@@ -21,7 +21,32 @@ interface TodaysNewsPageProps {
   onOpenGoalsAndLoops?: () => void;
 }
 
+interface NotificationsState {
+  items: UserNotification[];
+  unacknowledgedCount: number | null;
+}
+
+interface ErrorState {
+  message: string;
+  retry: (() => Promise<void>) | null;
+}
+
 const PAGE_SIZE = 5;
+
+function removeNotifications(
+  prev: NotificationsState,
+  predicate: (item: UserNotification) => boolean,
+): NotificationsState {
+  const nextItems = prev.items.filter(predicate);
+  const removedCount = prev.items.length - nextItems.length;
+  return {
+    items: nextItems,
+    unacknowledgedCount:
+      prev.unacknowledgedCount !== null
+        ? Math.max(0, prev.unacknowledgedCount - removedCount)
+        : nextItems.length,
+  };
+}
 
 export function TodaysNewsPage({
   refreshToken,
@@ -34,16 +59,21 @@ export function TodaysNewsPage({
   const [searchInput, setSearchInput] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [data, setData] = useState<ArticlesResponse | null>(null);
-  const [systemNotifications, setSystemNotifications] = useState<UserNotification[]>([]);
+  const [notificationsState, setNotificationsState] = useState<NotificationsState>({
+    items: [],
+    unacknowledgedCount: null,
+  });
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<ErrorState | null>(null);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [linkedArticle, setLinkedArticle] = useState<ResearchArticle | null>(null);
 
+  const systemNotifications = notificationsState.items;
+
   const loadArticles = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setErrorState(null);
     try {
       const response = await apiClient.getArticles({
         page,
@@ -53,11 +83,13 @@ export function TodaysNewsPage({
       setData(response);
       onUnreachableCountChange?.(response.unreachable_alerts.length);
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.detail
-          : "Unable to load today's research briefings.",
-      );
+      setErrorState({
+        message:
+          err instanceof ApiError
+            ? err.detail
+            : "Unable to load today's research briefings.",
+        retry: null,
+      });
     } finally {
       setLoading(false);
     }
@@ -66,12 +98,14 @@ export function TodaysNewsPage({
   const loadSystemNotifications = useCallback(async () => {
     try {
       const res = await apiClient.fetchNotifications(false);
-      setSystemNotifications(res.notifications);
-      onSystemNotificationsCountChange?.(res.unacknowledged_count);
+      setNotificationsState({
+        items: res.notifications,
+        unacknowledgedCount: res.unacknowledged_count,
+      });
     } catch {
       // Non-blocking: primary news briefings still render if notifications fail
     }
-  }, [onSystemNotificationsCountChange]);
+  }, []);
 
   useEffect(() => {
     void loadArticles();
@@ -81,35 +115,39 @@ export function TodaysNewsPage({
     void loadSystemNotifications();
   }, [loadSystemNotifications, refreshToken]);
 
-  const handleAcknowledgeNotification = async (notificationId: string) => {
-    setError(null);
+  useEffect(() => {
+    if (notificationsState.unacknowledgedCount !== null) {
+      onSystemNotificationsCountChange?.(notificationsState.unacknowledgedCount);
+    }
+  }, [notificationsState.unacknowledgedCount, onSystemNotificationsCountChange]);
+
+  const handleAcknowledgeNotification = async (notificationId: string): Promise<void> => {
+    setErrorState(null);
     try {
       await apiClient.acknowledgeNotification(notificationId);
-      setSystemNotifications((prev) => {
-        const next = prev.filter((item) => item.id !== notificationId);
-        onSystemNotificationsCountChange?.(next.length);
-        return next;
-      });
+      setNotificationsState((prev) =>
+        removeNotifications(prev, (item) => item.id !== notificationId),
+      );
       setBannerMessage("System notification acknowledged.");
       onDataMutated?.();
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.detail
-          : "Could not acknowledge system notification.",
-      );
+      setErrorState({
+        message:
+          err instanceof ApiError
+            ? err.detail
+            : "Could not acknowledge system notification.",
+        retry: () => handleAcknowledgeNotification(notificationId),
+      });
     }
   };
 
-  const handleRevertNotification = async (notificationId: string) => {
-    setError(null);
+  const handleRevertNotification = async (notificationId: string): Promise<void> => {
+    setErrorState(null);
     try {
       const res = await apiClient.revertNotification(notificationId);
-      setSystemNotifications((prev) => {
-        const next = prev.filter((item) => item.id !== notificationId);
-        onSystemNotificationsCountChange?.(next.length);
-        return next;
-      });
+      setNotificationsState((prev) =>
+        removeNotifications(prev, (item) => item.id !== notificationId),
+      );
       setBannerMessage(
         res.reverted_rule
           ? `Reverted auto-refined instruction rule (${res.reverted_rule.id}) and deactivated addendum.`
@@ -117,57 +155,66 @@ export function TodaysNewsPage({
       );
       onDataMutated?.();
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.detail
-          : "Could not revert auto-refined instruction rule.",
-      );
+      setErrorState({
+        message:
+          err instanceof ApiError
+            ? err.detail
+            : "Could not revert auto-refined instruction rule.",
+        retry: () => handleRevertNotification(notificationId),
+      });
     }
   };
 
-  const handleRequeueDevelopment = async (developmentId: string, notificationId: string) => {
-    setError(null);
+  const handleRequeueDevelopment = async (
+    developmentId: string,
+    notificationId: string,
+  ): Promise<void> => {
+    setErrorState(null);
     try {
       const res = await apiClient.requeueDevelopment(developmentId);
-      setSystemNotifications((prev) => {
-        const next = prev.filter(
+      setNotificationsState((prev) =>
+        removeNotifications(
+          prev,
           (item) =>
             item.id !== notificationId &&
             item.development_id !== developmentId &&
             item.details?.development_id !== developmentId,
-        );
-        onSystemNotificationsCountChange?.(next.length);
-        return next;
-      });
+        ),
+      );
       setBannerMessage(res.message || `Development '${developmentId}' requeued for drafting.`);
       onDataMutated?.();
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.detail
-          : "Could not requeue quarantined development.",
-      );
+      setErrorState({
+        message:
+          err instanceof ApiError
+            ? err.detail
+            : "Could not requeue quarantined development.",
+        retry: () => handleRequeueDevelopment(developmentId, notificationId),
+      });
     }
   };
 
-  const handleRequeueCrawlItem = async (itemId: string, notificationId: string) => {
-    setError(null);
+  const handleRequeueCrawlItem = async (
+    itemId: string,
+    notificationId: string,
+  ): Promise<void> => {
+    setErrorState(null);
     try {
       await apiClient.requeueCrawlItem(itemId);
       await apiClient.acknowledgeNotification(notificationId).catch(() => undefined);
-      setSystemNotifications((prev) => {
-        const next = prev.filter((item) => item.id !== notificationId);
-        onSystemNotificationsCountChange?.(next.length);
-        return next;
-      });
+      setNotificationsState((prev) =>
+        removeNotifications(prev, (item) => item.id !== notificationId),
+      );
       setBannerMessage(`Crawl item '${itemId}' requeued for processing.`);
       onDataMutated?.();
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.detail
-          : "Could not requeue quarantined crawl item.",
-      );
+      setErrorState({
+        message:
+          err instanceof ApiError
+            ? err.detail
+            : "Could not requeue quarantined crawl item.",
+        retry: () => handleRequeueCrawlItem(itemId, notificationId),
+      });
     }
   };
 
@@ -183,8 +230,11 @@ export function TodaysNewsPage({
     setPage(1);
   };
 
-  const handleUnreachableAction = async (siteId: string, action: NotificationAction) => {
-    setError(null);
+  const handleUnreachableAction = async (
+    siteId: string,
+    action: NotificationAction,
+  ): Promise<void> => {
+    setErrorState(null);
     try {
       const res = await apiClient.actOnUnreachableAlert(siteId, action);
       setBannerMessage(res.message);
@@ -194,15 +244,18 @@ export function TodaysNewsPage({
       onUnreachableCountChange?.(res.unreachable_alerts.length);
       onDataMutated?.();
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.detail
-          : "Could not apply unreachable-site action.",
-      );
+      setErrorState({
+        message:
+          err instanceof ApiError
+            ? err.detail
+            : "Could not apply unreachable-site action.",
+        retry: () => handleUnreachableAction(siteId, action),
+      });
     }
   };
 
-  const handleSelectRelatedArticle = async (articleId: string) => {
+  const handleSelectRelatedArticle = async (articleId: string): Promise<void> => {
+    setErrorState(null);
     const existingEl = document.getElementById(`article-${articleId}`);
     if (existingEl) {
       setHighlightedId(articleId);
@@ -215,11 +268,13 @@ export function TodaysNewsPage({
       setLinkedArticle(fetched);
       setHighlightedId(fetched.id);
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.detail
-          : "Unable to open the linked Foundry IQ report.",
-      );
+      setErrorState({
+        message:
+          err instanceof ApiError
+            ? err.detail
+            : "Unable to open the linked Foundry IQ report.",
+        retry: () => handleSelectRelatedArticle(articleId),
+      });
     }
   };
 
@@ -305,13 +360,13 @@ export function TodaysNewsPage({
         />
       )}
 
-      {error && (
+      {errorState && (
         <div className="live-notice live-notice-error" role="alert">
-          <span>{error}</span>
+          <span>{errorState.message}</span>
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => void loadArticles()}
+            onClick={() => void (errorState.retry ?? loadArticles)()}
           >
             Retry
           </button>
