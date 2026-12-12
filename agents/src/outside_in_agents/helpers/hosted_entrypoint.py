@@ -218,15 +218,23 @@ def create_hosted_app(
             if not os.environ.get("OTEL_SERVICE_NAME", "").strip():
                 cfg.otel_service_name = f"outside-in-{selected.replace('_', '-')}"
 
-            def _configure_hosted_observability() -> None:
+            def _configure_hosted_observability(
+                *,
+                connection_string: str | None = None,
+                log_level: str | None = None,
+                enable_sensitive_data: bool = False,
+                **_extra: Any,
+            ) -> None:
+                capture_content = bool(cfg.enable_tracing_content or enable_sensitive_data)
                 os.environ["OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"] = (
-                    "true" if cfg.enable_tracing_content else "false"
+                    "true" if capture_content else "false"
                 )
-                conn_str: str | None = None
-                try:
-                    conn_str, _source = resolve_appinsights_connection_string(cfg)
-                except Exception:  # noqa: BLE001 — fall back to host-injected env
-                    conn_str = None
+                conn_str = (connection_string or "").strip() or None
+                if not conn_str:
+                    try:
+                        conn_str, _source = resolve_appinsights_connection_string(cfg)
+                    except Exception:  # noqa: BLE001 — fall back to host-injected env
+                        conn_str = None
                 try:
                     from azure.ai.agentserver.core._tracing import (
                         configure_observability as sdk_configure_observability,
@@ -236,8 +244,9 @@ def create_hosted_app(
                     # (microsoft.foundry.project.id, gen_ai.agent.name/id/version) as the single
                     # OTel provider owner so traces populate Foundry Build -> Agents -> Traces.
                     sdk_configure_observability(
-                        connection_string=conn_str or None,
-                        enable_sensitive_data=cfg.enable_tracing_content,
+                        connection_string=conn_str,
+                        log_level=log_level,
+                        enable_sensitive_data=capture_content,
                     )
                     from agent_framework.observability import (
                         enable_instrumentation,
@@ -245,7 +254,7 @@ def create_hosted_app(
                     )
 
                     enable_instrumentation(force=True)
-                    if cfg.enable_tracing_content:
+                    if capture_content:
                         enable_sensitive_telemetry(force=True)
                 except Exception:  # noqa: BLE001 — fall back to standalone exporter setup
                     configure_foundry_tracing(cfg)

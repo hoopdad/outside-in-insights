@@ -110,6 +110,41 @@ def test_create_hosted_app_wires_invocations_server(monkeypatch: pytest.MonkeyPa
     disabled_app = create_hosted_app("research_author", enable_observability=True)
     assert disabled_app is not None
 
+    # When OUTSIDE_IN_ENABLE_TRACING=true, InvocationAgentServerHost passes
+    # connection_string, log_level, and enable_sensitive_data kwargs to our callback.
+    called: list[dict[str, object]] = []
+
+    def _fake_sdk_obs(
+        *,
+        connection_string: str | None = None,
+        log_level: str | None = None,
+        enable_sensitive_data: bool = False,
+    ) -> None:
+        called.append(
+            {
+                "connection_string": connection_string,
+                "log_level": log_level,
+                "enable_sensitive_data": enable_sensitive_data,
+            }
+        )
+
+    monkeypatch.setenv("OUTSIDE_IN_ENABLE_TRACING", "true")
+    monkeypatch.setenv("OUTSIDE_IN_ENABLE_TRACING_CONTENT", "true")
+    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
+    monkeypatch.setenv(
+        "APPLICATIONINSIGHTS_CONNECTION_STRING",
+        "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://example.invalid/",
+    )
+    monkeypatch.setattr(
+        "azure.ai.agentserver.core._tracing.configure_observability",
+        _fake_sdk_obs,
+    )
+    enabled_app = create_hosted_app("research_author", enable_observability=True)
+    assert enabled_app is not None
+    assert len(called) == 1
+    assert called[0]["enable_sensitive_data"] is True
+    assert "InstrumentationKey=00000000" in str(called[0]["connection_string"])
+
 
 @pytest.mark.asyncio
 async def test_hosted_dispatch_invocation_supports_news_scout_facets_and_force(
