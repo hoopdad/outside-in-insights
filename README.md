@@ -4,7 +4,7 @@
 
 Example implementation of the Outside-in Insights Agent pattern for uncovering insights that drive agent activity.
 
-> **New here?** Read the [**Systems Thinking Design Philosophy**](docs/DESIGN_PHILOSOPHY.md) (with our Microsoft Ignite Loops, Stocks & Flows diagram), explore our paired architect playbooks—[**Functional Architecture Playbook (`Needs -> Solutions`)**](docs/FUNCTIONAL_PLAYBOOK.md) and [**Technical Architecture Playbook (`Components -> When to Use Them`)**](docs/TECHNICAL_PLAYBOOK.md)—follow the [**Quickstart Guide**](QUICKSTART.md) to run locally in 2 minutes or deploy into a private Azure lab, and review the [**Architecture & Networking Design**](docs/ARCHITECTURE.md) (including our Internal Azure Container Apps ADR, Private Link / Web IQ topology, and local CI/CD gates).
+> **New here?** Start with our [**Pattern Documentation Suite**](docs/PATTERNS.md) (executive- and architect-ready guides for the **Outside-in Insights** business pattern, **Bounded Autonomy** technical pattern, and **Private Foundry Stock-and-Loop** implementation pattern, with Ignite and architecture-blueprint visuals). Then read the [**Systems Thinking Design Philosophy**](docs/DESIGN_PHILOSOPHY.md), explore our paired architect playbooks—[**Functional Architecture Playbook (`Needs -> Solutions`)**](docs/FUNCTIONAL_PLAYBOOK.md) and [**Technical Architecture Playbook (`Components -> When to Use Them`)**](docs/TECHNICAL_PLAYBOOK.md)—follow the [**Quickstart Guide**](QUICKSTART.md) to run locally in 2 minutes or deploy into a private Azure lab, and review the [**Architecture & Networking Design**](docs/ARCHITECTURE.md) (including our Internal Azure Container Apps ADR, Private Link / Web IQ topology, and local CI/CD gates).
 
 ## What's it do?
 
@@ -141,6 +141,10 @@ Captured from a live private Azure Container Apps & Microsoft Foundry deployment
 
 ## Documentation & Local CI/CD
 
+- **[docs/PATTERNS.md](docs/PATTERNS.md)** — Executive, PM, and Architect Pattern Guide with authoritative Microsoft & industry naming reference and links to all three patterns:
+  - **[docs/PATTERN_OUTSIDE_IN_INSIGHTS.md](docs/PATTERN_OUTSIDE_IN_INSIGHTS.md)** — Business Pattern: **Outside-in Insights** (Ignite Arctic Cerulean visual)
+  - **[docs/PATTERN_BOUNDED_AUTONOMY.md](docs/PATTERN_BOUNDED_AUTONOMY.md)** — Technical Pattern: **Bounded Autonomy** for long-running agentic work (Ignite Ocean Teal & Lavender visual)
+  - **[docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md](docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md)** — Implementation Pattern: **Private Foundry Stock-and-Loop** (Architecture Blueprint PNG + editable [`.drawio`](docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio))
 - **[docs/DESIGN_PHILOSOPHY.md](docs/DESIGN_PHILOSOPHY.md)** — Systems Thinking design philosophy (Loops, Stocks, and Flows), Evidence Ledger & Development stocks, nested feedback loops (`11/20` eval-trend adaptation), and anti-pattern remediation ledger
 - **[QUICKSTART.md](QUICKSTART.md)** — Local Microsoft Foundry setup, local CI/CD (`.\scripts\Invoke-LocalCI.ps1`), and private Azure deployment
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System architecture, Private Link networking, ADR-001 (Internal ACA vs. Static Web App + Functions), ADR-002 (Web IQ Discovery via Foundry Responses API `web_search` + Phase 0 validation + compliance caveats), and Entra ID RBAC security
