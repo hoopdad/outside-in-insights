@@ -115,6 +115,9 @@ $evidenceHelper = $ast.Find({
 $global:OutsideInTestBadImage = $false
 $global:OutsideInTestWaited = $false
 $global:OutsideInTestWaitExit = 0
+$global:OutsideInTestEnableTracing = $null
+$global:OutsideInTestEnableInstrumentation = $null
+$global:OutsideInTestLastApiQuery = ''
 function Invoke-FakeAzure {
     $global:LASTEXITCODE = 0
     if ($args[0] -eq 'resource') {
@@ -124,13 +127,25 @@ function Invoke-FakeAzure {
         return
     }
     $url = $args[($args.IndexOf('--url') + 1)]
+    $queryIdx = $args.IndexOf('--query')
+    $query = if ($queryIdx -ge 0) { $args[($queryIdx + 1)] } else { '' }
     if ($url -like '*authConfigs*') { '{"enabled":true,"action":"RedirectToLoginPage","aad_enabled":true}'; return }
     if ($url -like '*jobs*') { '{"state":"Succeeded","image":"api@sha256:test","cron":"* * * * *"}'; return }
     $image = if ($url -like '*containerApps/api*') { 'api@sha256:test' } else { 'web@sha256:test' }
     if ($global:OutsideInTestBadImage) { $image = 'stale-image' }
     $ready = if ($global:OutsideInTestWaited) { 'r2' } else { 'r1' }
     $global:OutsideInTestWaited = $false
-    @{state='Succeeded'; latest_revision='r2'; ready_revision=$ready; image=$image} | ConvertTo-Json
+    $resp = @{state='Succeeded'; latest_revision='r2'; ready_revision=$ready; image=$image}
+    if ($url -like '*containerApps/api*') {
+        $global:OutsideInTestLastApiQuery = $query
+        if ($null -ne $global:OutsideInTestEnableTracing) {
+            $resp.enable_tracing = @($global:OutsideInTestEnableTracing)
+        }
+        if ($null -ne $global:OutsideInTestEnableInstrumentation) {
+            $resp.enable_instrumentation = @($global:OutsideInTestEnableInstrumentation)
+        }
+    }
+    $resp | ConvertTo-Json
 }
 $outputs = [pscustomobject]@{
     resource_group_name = @{value='test-group'}
@@ -139,6 +154,14 @@ $outputs = [pscustomobject]@{
     scheduled_job_names = @{value=[pscustomobject]@{news_scout='news-scout-job'}}
     scheduled_job_crons = @{value=[pscustomobject]@{news_scout='* * * * *'}}
 }
+$tracingOutputs = [pscustomobject]@{
+    resource_group_name = @{value='test-group'}
+    api_app_name = @{value='api'}
+    web_app_name = @{value='web'}
+    scheduled_job_names = @{value=[pscustomobject]@{news_scout='news-scout-job'}}
+    scheduled_job_crons = @{value=[pscustomobject]@{news_scout='* * * * *'}}
+    foundry_tracing_enabled = @{value=$true}
+}
 try {
     $evidence = Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
         -Outputs $outputs -ApiImage 'api@sha256:test' -WebImage 'web@sha256:test'
@@ -146,6 +169,36 @@ try {
         throw 'Missing verified deployment evidence.'
     }
     Write-Host 'PASS: Release evidence waits for delayed readiness before checking images, jobs, and Entra auth'
+    $global:OutsideInTestEnableTracing = 'true'
+    $global:OutsideInTestEnableInstrumentation = 'true'
+    $tracingEvidence = Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
+        -Outputs $tracingOutputs -ApiImage 'api@sha256:test' -WebImage 'web@sha256:test'
+    if (-not $tracingEvidence.foundry_tracing_enabled -or
+        $global:OutsideInTestLastApiQuery -notlike '*OUTSIDE_IN_ENABLE_TRACING*' -or
+        $global:OutsideInTestLastApiQuery -notlike '*ENABLE_INSTRUMENTATION*') {
+        throw 'Foundry tracing verification did not query or record tracing flags.'
+    }
+    Write-Host 'PASS: Release verification confirms OUTSIDE_IN_ENABLE_TRACING and ENABLE_INSTRUMENTATION when foundry_tracing_enabled is true'
+    $global:OutsideInTestEnableTracing = 'false'
+    $caught = $null
+    try {
+        Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
+            -Outputs $tracingOutputs -ApiImage 'api@sha256:test' -WebImage 'web@sha256:test'
+    }
+    catch { $caught = $_.Exception.Message }
+    if ($caught -notlike '*Microsoft Foundry tracing enabled*') { throw 'Disabled OUTSIDE_IN_ENABLE_TRACING was accepted when foundry_tracing_enabled is true.' }
+    $global:OutsideInTestEnableTracing = 'true'
+    $global:OutsideInTestEnableInstrumentation = 'false'
+    $caught = $null
+    try {
+        Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
+            -Outputs $tracingOutputs -ApiImage 'api@sha256:test' -WebImage 'web@sha256:test'
+    }
+    catch { $caught = $_.Exception.Message }
+    if ($caught -notlike '*Microsoft Foundry tracing enabled*') { throw 'Disabled ENABLE_INSTRUMENTATION was accepted when foundry_tracing_enabled is true.' }
+    Write-Host 'PASS: Release verification rejects missing or disabled tracing flags when foundry_tracing_enabled is true'
+    $global:OutsideInTestEnableTracing = $null
+    $global:OutsideInTestEnableInstrumentation = $null
     $global:OutsideInTestBadImage = $true
     $caught = $null
     try {
@@ -167,5 +220,5 @@ try {
     Write-Host 'PASS: Readiness timeout fails closed without repeating deployment'
 }
 finally {
-    Remove-Variable OutsideInTestBadImage, OutsideInTestWaited, OutsideInTestWaitExit -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable OutsideInTestBadImage, OutsideInTestWaited, OutsideInTestWaitExit, OutsideInTestEnableTracing, OutsideInTestEnableInstrumentation, OutsideInTestLastApiQuery -Scope Global -ErrorAction SilentlyContinue
 }

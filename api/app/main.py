@@ -13,6 +13,11 @@ from typing import Any
 from fastapi import FastAPI, Request, Response
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.models import LastUserProfile
+from outside_in_agents.helpers.observability import (
+    configure_foundry_tracing,
+    get_tracing_status,
+    shutdown_foundry_tracing,
+)
 
 from . import APP_VERSION, SERVICE_NAME
 from .deps import (
@@ -150,10 +155,12 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         application.state.container = app_container
         await app_container.startup()
+        configure_foundry_tracing(app_container.settings)
         try:
             yield
         finally:
             await app_container.shutdown()
+            shutdown_foundry_tracing()
 
     application = FastAPI(
         title="Outside-in Insights API",
@@ -268,6 +275,7 @@ def create_app(
                     ),
                 },
                 "foundry_iq": iq_health,
+                "foundry_tracing": get_tracing_status().model_dump(mode="json"),
                 "hosted_agents": {
                     "news_scout": s.hosted_news_scout,
                     "trusted_site_scout": s.hosted_trusted_site_scout,

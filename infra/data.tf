@@ -31,3 +31,10 @@ data "azapi_resource" "foundry_account" {
   parent_id              = "/subscriptions/${var.subscription_id}/resourceGroups/${var.foundry_resource_group_name}"
   response_export_values = ["properties.endpoint", "properties.endpoints", "identity.principalId"]
 }
+
+data "azurerm_application_insights" "shared" {
+  count = local.has_app_insights ? 1 : 0
+
+  name                = var.app_insights_name
+  resource_group_name = local.app_insights_rg_name
+}

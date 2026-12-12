@@ -2,7 +2,7 @@
 
 ![Outside-in Insights: Autonomous Loops, Stocks & Flows on Microsoft Azure and Microsoft Foundry](assets/outside-in-insights-systems-thinking-ignite.png)
 
-*Regeneration prompt: [`docs/assets/outside-in-insights-systems-thinking-ignite.prompt.md`](assets/outside-in-insights-systems-thinking-ignite.prompt.md).*
+*Graphic regeneration prompt: [`docs/assets/outside-in-insights-systems-thinking-ignite.prompt.md`](assets/outside-in-insights-systems-thinking-ignite.prompt.md).*
 
 ## Designing Agents That Can Keep Running
 

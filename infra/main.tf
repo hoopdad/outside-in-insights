@@ -13,6 +13,8 @@ locals {
 
   has_operator_principal  = var.operator_principal_object_id != null && trimspace(var.operator_principal_object_id) != ""
   has_search_mi_principal = var.search_managed_identity_principal_id != null && trimspace(var.search_managed_identity_principal_id) != ""
+  has_app_insights        = var.app_insights_name != null && trimspace(var.app_insights_name) != ""
+  app_insights_rg_name    = (var.app_insights_resource_group_name != null && trimspace(var.app_insights_resource_group_name) != "") ? var.app_insights_resource_group_name : var.foundry_resource_group_name
 }
 
 resource "azurerm_resource_group" "this" {
@@ -368,6 +370,40 @@ resource "azurerm_role_assignment" "key_vault_secrets_user_workload" {
   scope                            = data.azurerm_key_vault.shared.id
   role_definition_name             = "Key Vault Secrets User"
   principal_id                     = azurerm_user_assigned_identity.workload.principal_id
+  principal_type                   = "ServicePrincipal"
+  skip_service_principal_aad_check = true
+}
+
+# ---------------------------------------------------------------------------
+# Application Insights RBAC (Optional — Microsoft Foundry Tracing)
+# ---------------------------------------------------------------------------
+
+resource "azurerm_role_assignment" "app_insights_metrics_workload" {
+  count = local.has_app_insights ? 1 : 0
+
+  scope                            = data.azurerm_application_insights.shared[0].id
+  role_definition_name             = "Monitoring Metrics Publisher"
+  principal_id                     = azurerm_user_assigned_identity.workload.principal_id
+  principal_type                   = "ServicePrincipal"
+  skip_service_principal_aad_check = true
+}
+
+resource "azurerm_role_assignment" "app_insights_metrics_project" {
+  count = local.has_app_insights ? 1 : 0
+
+  scope                            = data.azurerm_application_insights.shared[0].id
+  role_definition_name             = "Monitoring Metrics Publisher"
+  principal_id                     = azapi_resource.foundry_project.identity[0].principal_id
+  principal_type                   = "ServicePrincipal"
+  skip_service_principal_aad_check = true
+}
+
+resource "azurerm_role_assignment" "app_insights_metrics_hosted_agents" {
+  for_each = local.has_app_insights ? var.hosted_agent_identities : {}
+
+  scope                            = data.azurerm_application_insights.shared[0].id
+  role_definition_name             = "Monitoring Metrics Publisher"
+  principal_id                     = each.value
   principal_type                   = "ServicePrincipal"
   skip_service_principal_aad_check = true
 }

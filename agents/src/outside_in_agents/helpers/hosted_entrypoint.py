@@ -17,6 +17,7 @@ from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
 from outside_in_agents.helpers.foundry_tts import FoundryTTSClient
 from outside_in_agents.helpers.models import FeedbackRequest
+from outside_in_agents.helpers.observability import configure_foundry_tracing
 from outside_in_agents.helpers.storage import create_storage_repository
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
 from outside_in_agents.helpers.web_search_client import WebSearchClient
@@ -201,9 +202,19 @@ def create_hosted_app(
         },
     }
 
-    host_kwargs: dict[str, Any] = {"openapi_spec": openapi_spec}
-    if not enable_observability or os.environ.get("OTEL_SDK_DISABLED", "").lower() == "true":
-        host_kwargs["configure_observability"] = None
+    otel_disabled = os.environ.get("OTEL_SDK_DISABLED", "").strip().lower() in {"true", "1"}
+    # Always own OTel provider initialization via configure_foundry_tracing so
+    # InvocationAgentServerHost never double-configures providers or bypasses
+    # OUTSIDE_IN_ENABLE_TRACING=false.
+    host_kwargs: dict[str, Any] = {
+        "openapi_spec": openapi_spec,
+        "configure_observability": None,
+    }
+    if enable_observability and not otel_disabled:
+        cfg = Settings.from_env()
+        if not os.environ.get("OTEL_SERVICE_NAME", "").strip():
+            cfg.otel_service_name = f"outside-in-{selected.replace('_', '-')}"
+        configure_foundry_tracing(cfg)
     app = InvocationAgentServerHost(**host_kwargs)
 
     @app.invoke_handler

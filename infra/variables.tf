@@ -313,6 +313,36 @@ variable "allow_direct_internet" {
 }
 
 # ---------------------------------------------------------------------------
+# Microsoft Foundry Tracing & Observability
+# ---------------------------------------------------------------------------
+
+variable "enable_foundry_tracing" {
+  description = "Enable OpenTelemetry GenAI tracing from Outside-in Insights to the Microsoft Foundry project's connected Application Insights resource (enabled by default when deploying to Foundry)."
+  type        = bool
+  default     = true
+}
+
+variable "enable_foundry_tracing_content" {
+  description = "Capture GenAI prompt, completion, and tool call content in Foundry Traces (`ENABLE_SENSITIVE_DATA` / `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`). Set false to export span metadata and token counts only."
+  type        = bool
+  default     = true
+}
+
+variable "app_insights_resource_group_name" {
+  description = "Optional resource group of the existing shared Application Insights component connected to the Foundry project (defaults to `foundry_resource_group_name` when `app_insights_name` is set)."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "app_insights_name" {
+  description = "Optional name of the existing shared Application Insights resource connected to the Foundry project. When set, Terraform grants `Monitoring Metrics Publisher` RBAC and injects `APPLICATIONINSIGHTS_CONNECTION_STRING` as a Container App secret; when null, `outside-in-api` auto-discovers the connected App Insights resource from the Foundry project endpoint via Entra Managed Identity."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+# ---------------------------------------------------------------------------
 # Scheduled Container Apps Jobs (UTC Cron)
 # ---------------------------------------------------------------------------
 

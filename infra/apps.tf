@@ -48,6 +48,14 @@ resource "azurerm_container_app" "api" {
     identity = azurerm_user_assigned_identity.workload.id
   }
 
+  dynamic "secret" {
+    for_each = local.has_app_insights && var.enable_foundry_tracing ? [1] : []
+    content {
+      name  = "appinsights-connection-string"
+      value = data.azurerm_application_insights.shared[0].connection_string
+    }
+  }
+
   ingress {
     external_enabled = false
     # Internal-only ingress is reachable exclusively inside the ACA environment mesh;
@@ -196,6 +204,37 @@ resource "azurerm_container_app" "api" {
         name  = "OUTSIDE_IN_ALLOW_DIRECT_INTERNET"
         value = tostring(var.allow_direct_internet)
       }
+      env {
+        name  = "OUTSIDE_IN_ENABLE_TRACING"
+        value = tostring(var.enable_foundry_tracing)
+      }
+      env {
+        name  = "OUTSIDE_IN_ENABLE_TRACING_CONTENT"
+        value = tostring(var.enable_foundry_tracing && var.enable_foundry_tracing_content)
+      }
+      env {
+        name  = "ENABLE_INSTRUMENTATION"
+        value = tostring(var.enable_foundry_tracing)
+      }
+      env {
+        name  = "ENABLE_SENSITIVE_DATA"
+        value = tostring(var.enable_foundry_tracing && var.enable_foundry_tracing_content)
+      }
+      env {
+        name  = "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"
+        value = tostring(var.enable_foundry_tracing && var.enable_foundry_tracing_content)
+      }
+      env {
+        name  = "OTEL_SERVICE_NAME"
+        value = "${var.name_prefix}-api"
+      }
+      dynamic "env" {
+        for_each = local.has_app_insights && var.enable_foundry_tracing ? [1] : []
+        content {
+          name        = "APPLICATIONINSIGHTS_CONNECTION_STRING"
+          secret_name = "appinsights-connection-string"
+        }
+      }
 
       dynamic "readiness_probe" {
         for_each = local.api_using_placeholder ? [] : [1]
@@ -226,6 +265,7 @@ resource "azurerm_container_app" "api" {
     azurerm_role_assignment.search_index_data_workload,
     azurerm_role_assignment.search_service_contributor_workload,
     azurerm_role_assignment.key_vault_secrets_user_workload,
+    azurerm_role_assignment.app_insights_metrics_workload,
   ]
 }
 

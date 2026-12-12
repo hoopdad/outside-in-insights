@@ -60,6 +60,16 @@ agent_mode            = "real"
 workflow_backend      = "local" # Switch to "hosted" once Foundry Hosted Agents are deployed
 allow_direct_internet = false   # Keep false in deny-internet-outbound subnets (uses Foundry web_search over Private Link)
 
+# Microsoft Foundry Tracing (OpenTelemetry GenAI -> connected Application Insights over Private Link / AMPLS)
+# Enabled by default when deploying to Microsoft Foundry so every run appears in Foundry Portal -> Tracing.
+enable_foundry_tracing         = true
+enable_foundry_tracing_content = true # Set false to export span metadata & token counts without prompt/completion content
+# Optional: specify the existing shared Application Insights component connected to the Foundry project so
+# Terraform grants `Monitoring Metrics Publisher` RBAC and injects `APPLICATIONINSIGHTS_CONNECTION_STRING` as
+# a Container App secret. Leave null to let `outside-in-api` auto-discover it via Entra Managed Identity.
+app_insights_resource_group_name = null # Defaults to foundry_resource_group_name when app_insights_name is set
+app_insights_name                = null # e.g. "<your-app-insights>"
+
 # Scheduled Azure Container Apps Jobs (UTC cron; deployed once api_image is set)
 # Continuous single-unit flow jobs run every minute (max 1 unit/run, idle/no-op
 # exits cleanly as success, guarded by a storage single-flight lease); Podcast

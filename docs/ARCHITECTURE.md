@@ -170,6 +170,13 @@ All five workflows follow the same **Primary Agent → [Deterministic Code Guard
 - **`local`** (default during bootstrap): Runs the five MAF workflows in-process inside `outside-in-api`, calling Microsoft Foundry (`gpt-6.2-sol` + Responses API `web_search`, `Microsoft-Decision-1.1`, Speech TTS), offline Foundry IQ (`outside-in-research-kb`), and Azure Storage over Private Link using the `outside-in-id` user-assigned managed identity.
 - **`hosted`**: Invokes the five **Foundry Hosted Agents** (`outside-in-news-scout`, `outside-in-trusted-site-scout`, `outside-in-research-author`, `outside-in-feedback-provider`, `outside-in-podcast-producer`) deployed into the `outside-in-insights` Foundry project over Private Link using the `Foundry Agent Consumer` RBAC role.
 
+### Microsoft Foundry Tracing (Enabled by Default)
+
+Deploying to Microsoft Foundry enables OpenTelemetry GenAI tracing by default (`enable_foundry_tracing = true` in `infra/variables.tf` → `OUTSIDE_IN_ENABLE_TRACING=true` and `ENABLE_INSTRUMENTATION=true` on `outside-in-api` and all five Hosted Agents in `hosted/azure.yaml.template`; `enable_foundry_tracing_content = true` controls `OUTSIDE_IN_ENABLE_TRACING_CONTENT`, `ENABLE_SENSITIVE_DATA`, and `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`):
+- **End-to-End Foundry Portal Visibility:** Exports MAF workflow/agent spans, Foundry Responses API `web_search` sweeps, and `Microsoft-Decision-1.1` evaluation spans over Private Link (Azure Monitor Private Link Scope — AMPLS) into the Foundry project's connected Application Insights resource so every run appears in **Microsoft Foundry Portal → Tracing**.
+- **Zero-Secret Connection Wiring:** When optional `app_insights_name` is specified in `infra/terraform.tfvars`, Terraform grants `Monitoring Metrics Publisher` RBAC to `outside-in-id`, the Foundry project MI, and Hosted Agent MIs and injects `APPLICATIONINSIGHTS_CONNECTION_STRING` as an ACA secret (`appinsights-connection-string`). When omitted (`null`), `outside-in-api` auto-discovers the connected Application Insights resource from `OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT` via Entra Managed Identity.
+- **Release Gate Enforcement:** `scripts/Start-OutsideInDeploy.ps1` verifies that `outside-in-api` carries `OUTSIDE_IN_ENABLE_TRACING=true` and `ENABLE_INSTRUMENTATION=true` whenever Terraform output `foundry_tracing_enabled` is `true`, and records `foundry_tracing_enabled` in the release record.
+
 ---
 
 ## 2. ADR-001: Internal Azure Container Apps vs. Azure Static Web Apps + Azure Functions
@@ -311,6 +318,7 @@ Outside-in Insights deploys into an existing `<azure-region>` Hub-and-Spoke land
 | **Azure Container Registry** (`<your-acr-name>`) | `privatelink.azurecr.io` | Disabled | Stores immutable `outside-in-api` and `outside-in-web` container images pulled via `AcrPull` by `outside-in-id`. |
 | **Azure Key Vault** (`<your-key-vault>`) | `privatelink.vaultcore.azure.net` | Disabled | Stores Entra auth client secret (optional) and future operator secrets via `Key Vault Secrets User`; core runtime requires zero static secrets. |
 | **Internal ACA Environment** (`<your-aca-environment>`) | `<your-aca-domain>.<azure-region>.azurecontainerapps.io` | Internal VNet only (`<aca-private-static-ip>`) | Hosts `outside-in-web` (VNet HTTPS ingress), `outside-in-api` (environment-internal ingress), and the 4 scheduled ACA Jobs. |
+| **Application Insights (Foundry-Connected)** (`<your-app-insights>`, optional explicit ref) | Azure Monitor Private Link Scope (`AMPLS` / `privatelink.monitor.azure.com`) | Private ingestion over AMPLS | Receives OpenTelemetry GenAI spans (MAF workflows/agents, Foundry `web_search`, `Microsoft-Decision-1.1`) so runs appear in **Microsoft Foundry Portal → Tracing** (auto-discovered from the Foundry project endpoint when `app_insights_name = null`). |
 
 ### Data-Plane Isolation & Web IQ Over Private Link
 
@@ -351,6 +359,7 @@ Outside-in Insights runs with **zero storage account keys**, **zero Foundry API 
 | Hosted Agent MIs (`var.hosted_agent_identities`) | Container `outside-in-insights`, Shared Foundry Account, Foundry Project, Shared AI Search | Same least-privilege runtime set as project MI | Supports independent per-workflow Entra identities once Hosted Agents are published. |
 | Shared AI Search MI (`var.search_managed_identity_principal_id`) | Container `outside-in-insights` | `Storage Blob Data Contributor` | Allows Foundry IQ (`azureBlob` Knowledge Source `outside-in-blob-ks`) to index curated blobs using managed identity with zero storage keys. |
 | Optional Operator (`var.operator_principal_object_id`) | Foundry Project + Container `outside-in-insights` | `Foundry User`, `Azure AI Project Manager` (`eadc314b-1a2d-4efa-be10-5d325db5065e`), `Storage Blob Data Contributor` | Operator administration of the Foundry project and blob container over private VNet access. |
+| `outside-in-id`, Foundry Project MI, Hosted Agent MIs (`var.hosted_agent_identities`) | Optional Shared Application Insights (`var.app_insights_name`) | `Monitoring Metrics Publisher` | Conditional Entra ID telemetry ingestion permission when `app_insights_name` is set, supporting OpenTelemetry GenAI export to **Microsoft Foundry Portal → Tracing** over AMPLS. |
 
 ### End-User Authentication (ACA Built-in Microsoft Entra ID Auth)
 

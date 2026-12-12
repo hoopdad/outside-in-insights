@@ -26,6 +26,7 @@ Lifecycle:
 from __future__ import annotations
 
 import uuid
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from typing import Any
 
@@ -63,6 +64,7 @@ from outside_in_agents.helpers.models import (
     WorkflowRun,
     utc_now_iso,
 )
+from outside_in_agents.helpers.observability import set_span_attributes, start_workflow_span
 from outside_in_agents.helpers.podcast_stock import (
     drain_next_top_story,
     ensure_stock_populated_from_articles,
@@ -207,6 +209,8 @@ async def run_podcast_producer(
 
     lease_ttl = max(settings.workflow_lease_ttl_seconds, 900)
     lease_acquired = False
+    span_stack = ExitStack()
+    span_exc: tuple[Any, Any, Any] = (None, None, None)
     try:
         lease_acquired = await storage.acquire_workflow_lease(
             "podcast_producer",
@@ -299,6 +303,17 @@ async def run_podcast_producer(
             )
             await storage.save_workflow_run(run, max_retained=settings.max_workflow_runs_retained)
             return run
+
+        workflow_span = span_stack.enter_context(
+            start_workflow_span(
+                "podcast_producer",
+                **{
+                    "outside_in.run_id": run_id,
+                    "outside_in.stories_planned": len(story_refs),
+                    "outside_in.voice_name": voice.voice_name,
+                },
+            )
+        )
 
         # Gather EvidenceRecords and trusted domains for the selected weekly developments.
         articles_by_id = {art.id: art for art in all_articles}
@@ -507,6 +522,18 @@ async def run_podcast_producer(
                 },
             )
             await storage.save_workflow_run(run, max_retained=settings.max_workflow_runs_retained)
+            set_span_attributes(
+                workflow_span,
+                {
+                    "outside_in.run_id": run.id,
+                    "outside_in.status": run.status,
+                    "outside_in.artifacts_created": run.artifacts_created,
+                    "outside_in.idle": False,
+                    "outside_in.revisions": run.revisions,
+                    "outside_in.eval.passed": (run.evaluation.passed if run.evaluation is not None else None),
+                    "outside_in.stories_drained": 0,
+                },
+            )
             return run
 
         # STAGE 3: Synthesize intro, drain Stock ONE story at a time to durable MP3 segments,
@@ -753,8 +780,25 @@ async def run_podcast_producer(
             },
         )
         await storage.save_workflow_run(run, max_retained=settings.max_workflow_runs_retained)
+        set_span_attributes(
+            workflow_span,
+            {
+                "outside_in.run_id": run.id,
+                "outside_in.status": run.status,
+                "outside_in.artifacts_created": run.artifacts_created,
+                "outside_in.idle": False,
+                "outside_in.revisions": run.revisions,
+                "outside_in.eval.passed": (run.evaluation.passed if run.evaluation is not None else None),
+                "outside_in.episode_id": saved_episode.id,
+                "outside_in.stories_drained": len(published_stories),
+            },
+        )
         return run
+    except BaseException as exc:
+        span_exc = (type(exc), exc, exc.__traceback__)
+        raise
     finally:
+        span_stack.__exit__(*span_exc)
         if lease_acquired:
             await storage.release_workflow_lease("podcast_producer", run_id, now=now)
         if owns_llm:

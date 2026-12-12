@@ -102,3 +102,8 @@ output "scheduled_job_crons" {
   description = "Map of workflow key to UTC cron expression for provisioned Azure Container Apps Jobs."
   value       = { for k, job in azurerm_container_app_job.scheduled : k => job.schedule_trigger_config[0].cron_expression }
 }
+
+output "foundry_tracing_enabled" {
+  description = "Whether OpenTelemetry GenAI tracing to the Microsoft Foundry project's connected Application Insights resource is enabled."
+  value       = var.enable_foundry_tracing
+}
