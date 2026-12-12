@@ -11,8 +11,10 @@
       5. Re-stages Hosted Agent bundles (`hosted/build_hosted_packages.py`) with verified SHA256 manifests.
       6. Builds and pushes immutable `outside-in/api` and `outside-in/web` container images to ACR,
          resolves `@sha256:` digests, and updates `api_image` / `web_image` in gitignored `infra/terraform.tfvars`.
-      7. Optionally deploys Foundry Hosted Agents (`azd deploy` in `hosted/`) when `workflow_backend = "hosted"`.
-      8. Runs Terraform plan/apply via `scripts/Deploy-OutsideInLab.ps1` (updating ACA apps and 1-minute ACA Jobs).
+      7. Optionally deploys Foundry Hosted Agents (`azd deploy` in `hosted/`) and applies idempotent
+         Microsoft Foundry Routines (`scripts/Provision-FoundryRoutines.py`) when `workflow_backend = "hosted"`.
+      8. Runs Terraform plan/apply via `scripts/Deploy-OutsideInLab.ps1` (updating ACA apps and scheduled ACA Jobs)
+         and verifies apps, jobs, Entra auth, and Foundry Routines (`--mode verify --json`).
       9. Optionally verifies live `/health` and `/api/status` (direct or via `-SocksProxy` Bastion tunnel) and
          writes a durable non-secret release record under gitignored `.local-data/releases/`.
 
@@ -42,6 +44,7 @@ param(
     [string]$SocksProxy = '',
     [switch]$RunLocalCI,
     [switch]$SkipHostedAgents,
+    [switch]$SkipFoundryRoutines,
     [switch]$SkipTerraform,
     [switch]$AutoApprove,
     [switch]$AllowNonMain,
@@ -58,6 +61,7 @@ $ReleasesDir = Join-Path $RepoRoot '.local-data\releases'
 $DeployLabScript = Join-Path $PSScriptRoot 'Deploy-OutsideInLab.ps1'
 $LocalCIScript = Join-Path $PSScriptRoot 'Invoke-LocalCI.ps1'
 $PrivateTransportScript = Join-Path $PSScriptRoot 'Invoke-OutsideInPrivateTransport.ps1'
+$FoundryRoutinesScript = Join-Path $PSScriptRoot 'Provision-FoundryRoutines.py'
 $usePrivateTransport = Test-Path -LiteralPath $PrivateRegistryConfigFile -PathType Leaf
 if ($usePrivateTransport) {
     $privateConfig = Get-Content -LiteralPath $PrivateRegistryConfigFile -Raw | ConvertFrom-Json
@@ -221,6 +225,92 @@ function Assert-DockerReady {
     Write-Host 'Docker Linux engine is ready (build target: linux/amd64).' -ForegroundColor Green
 }
 
+function Resolve-FoundryProjectEndpoint {
+    param(
+        [AllowEmptyString()][AllowEmptyCollection()][string[]]$TfLines = @(),
+        [string]$HostedAzureYamlPath = '',
+        [string]$HostedDir = '',
+        $TerraformOutputs = $null
+    )
+    if ($null -ne $TerraformOutputs -and
+        $TerraformOutputs.PSObject.Properties['foundry_project_endpoint'] -and
+        $null -ne $TerraformOutputs.foundry_project_endpoint -and
+        -not [string]::IsNullOrWhiteSpace($TerraformOutputs.foundry_project_endpoint.value)) {
+        return $TerraformOutputs.foundry_project_endpoint.value.ToString().Trim().TrimEnd('/')
+    }
+
+    if ($TfLines.Count -gt 0) {
+        $accountName = Get-TfVarString -Lines $TfLines -Key 'foundry_account_name'
+        $projectName = Get-TfVarString -Lines $TfLines -Key 'foundry_project_name'
+        if (-not [string]::IsNullOrWhiteSpace($accountName) -and $accountName -notmatch '^<.*>$' -and
+            -not [string]::IsNullOrWhiteSpace($projectName) -and $projectName -notmatch '^<.*>$') {
+            return "https://$accountName.services.ai.azure.com/api/projects/$projectName"
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($HostedAzureYamlPath) -and
+        (Test-Path -LiteralPath $HostedAzureYamlPath -PathType Leaf)) {
+        foreach ($line in (Get-Content -LiteralPath $HostedAzureYamlPath)) {
+            if ($line -match '^\s*endpoint:\s*(https://\S+/api/projects/\S+)\s*$') {
+                return $Matches[1].Trim().TrimEnd('/')
+            }
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($HostedDir)) {
+        $dotAzure = Join-Path $HostedDir '.azure'
+        if (Test-Path -LiteralPath $dotAzure -PathType Container) {
+            foreach ($envFile in (Get-ChildItem -LiteralPath $dotAzure -Filter '.env' -Recurse -File -ErrorAction SilentlyContinue)) {
+                foreach ($line in (Get-Content -LiteralPath $envFile.FullName)) {
+                    if ($line -match '^\s*(?:OUTSIDE_IN_)?FOUNDRY_PROJECT_ENDPOINT\s*=\s*"?(https://[^"\s]+/api/projects/[^"\s]+)"?\s*$') {
+                        return $Matches[1].Trim().TrimEnd('/')
+                    }
+                }
+            }
+        }
+    }
+
+    return ''
+}
+
+function Invoke-FoundryRoutinesProvisioner {
+    param(
+        [Parameter(Mandatory)][string]$PythonExe,
+        [Parameter(Mandatory)][string]$ScriptPath,
+        [Parameter(Mandatory)][string]$ProjectEndpoint,
+        [Parameter(Mandatory)][ValidateSet('apply', 'verify')][string]$Mode,
+        [string]$SocksProxy = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($ProjectEndpoint)) {
+        throw "Cannot run Foundry Routines ($Mode): foundry_project_endpoint could not be resolved."
+    }
+    $cliArgs = @(
+        $ScriptPath,
+        '--project-endpoint', $ProjectEndpoint,
+        '--mode', $Mode,
+        '--json'
+    )
+    if (-not [string]::IsNullOrWhiteSpace($SocksProxy)) {
+        $cliArgs += @('--socks-proxy', $SocksProxy)
+    }
+    $rawOutput = (& $PythonExe @cliArgs) | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        throw "Provision-FoundryRoutines.py --mode $Mode failed (exit $LASTEXITCODE): $($rawOutput.Trim())"
+    }
+    $parsed = $rawOutput | ConvertFrom-Json
+    if ($Mode -eq 'verify' -and -not $parsed.verified) {
+        $driftText = if ($parsed.PSObject.Properties['drifts'] -and $parsed.drifts) {
+            ($parsed.drifts -join '; ')
+        }
+        else { 'unknown drift' }
+        throw "Foundry Routines verification failed: $driftText"
+    }
+    if (-not $parsed.ok) {
+        throw "Foundry Routines ($Mode) reported failure: $($rawOutput.Trim())"
+    }
+    return $parsed
+}
+
 function Get-AzureDeploymentEvidence {
     param(
         [Parameter(Mandatory)][string]$AzExe,
@@ -228,7 +318,13 @@ function Get-AzureDeploymentEvidence {
         [Parameter(Mandatory)]$Outputs,
         [Parameter(Mandatory)][string]$ApiImage,
         [Parameter(Mandatory)][string]$WebImage,
-        [ValidateRange(1, 1800)][int]$ReadinessTimeoutSeconds = 300
+        [ValidateRange(1, 1800)][int]$ReadinessTimeoutSeconds = 300,
+        [string]$WorkflowBackend = 'local',
+        [switch]$VerifyFoundryRoutines,
+        [string]$PythonExe = '',
+        [string]$FoundryRoutinesScript = '',
+        [string]$FoundryProjectEndpoint = '',
+        [string]$SocksProxy = ''
     )
     $base = "https://management.azure.com/subscriptions/$SubscriptionId/resourceGroups/$($Outputs.resource_group_name.value)/providers/Microsoft.App"
     $tracingExpected = [bool]($Outputs.PSObject.Properties['foundry_tracing_enabled'] -and $null -ne $Outputs.foundry_tracing_enabled -and $Outputs.foundry_tracing_enabled.value -eq $true)
@@ -283,6 +379,52 @@ function Get-AzureDeploymentEvidence {
         throw 'Deployed web app does not enforce Entra authentication.'
     }
     $evidence.entra_auth_required = $true
+
+    if ($VerifyFoundryRoutines -and $WorkflowBackend -eq 'hosted') {
+        $resolvedEndpoint = $FoundryProjectEndpoint
+        if ([string]::IsNullOrWhiteSpace($resolvedEndpoint) -and
+            $Outputs.PSObject.Properties['foundry_project_endpoint'] -and
+            $null -ne $Outputs.foundry_project_endpoint -and
+            -not [string]::IsNullOrWhiteSpace($Outputs.foundry_project_endpoint.value)) {
+            $resolvedEndpoint = $Outputs.foundry_project_endpoint.value.ToString().Trim().TrimEnd('/')
+        }
+        if ([string]::IsNullOrWhiteSpace($resolvedEndpoint)) {
+            throw 'Cannot verify Foundry Routines: foundry_project_endpoint could not be resolved.'
+        }
+        if ([string]::IsNullOrWhiteSpace($PythonExe) -or [string]::IsNullOrWhiteSpace($FoundryRoutinesScript)) {
+            throw 'Cannot verify Foundry Routines: PythonExe and FoundryRoutinesScript are required.'
+        }
+        $routineArgs = @(
+            $FoundryRoutinesScript,
+            '--project-endpoint', $resolvedEndpoint,
+            '--mode', 'verify',
+            '--json'
+        )
+        if (-not [string]::IsNullOrWhiteSpace($SocksProxy)) {
+            $routineArgs += @('--socks-proxy', $SocksProxy)
+        }
+        $routineRaw = (& $PythonExe @routineArgs) | Out-String
+        if ($LASTEXITCODE -ne 0) {
+            throw "Foundry Routines verification failed (exit $LASTEXITCODE): $($routineRaw.Trim())"
+        }
+        $routineVerified = $routineRaw | ConvertFrom-Json
+        if (-not $routineVerified.verified) {
+            $driftText = if ($routineVerified.PSObject.Properties['drifts'] -and $routineVerified.drifts) {
+                ($routineVerified.drifts -join '; ')
+            }
+            else { 'unknown drift' }
+            throw "Foundry Routines verification failed: $driftText"
+        }
+        $evidence.foundry_routines = [ordered]@{
+            verified     = [bool]$routineVerified.verified
+            names        = @($routineVerified.names)
+            enabled      = $routineVerified.enabled
+            crons        = $routineVerified.crons
+            agent_names  = $routineVerified.agent_names
+            action_types = $routineVerified.action_types
+        }
+    }
+
     return $evidence
 }
 
@@ -549,8 +691,9 @@ try {
         Write-Host 'Retaining existing pinned image digests in infra/terraform.tfvars.'
     }
 
-    # 6. Deploy Foundry Hosted Agents when workflow_backend = "hosted"
+    # 6. Deploy Foundry Hosted Agents & apply Foundry Routines when workflow_backend = "hosted"
     $hostedDeployed = $false
+    $foundryRoutinesApplied = $false
     $hostedAzureYaml = Join-Path $HostedDir 'azure.yaml'
     if (-not $SkipHostedAgents -and $workflowBackend -eq 'hosted' -and (Test-Path -LiteralPath $hostedAzureYaml -PathType Leaf)) {
         Write-Step '6. Deploy Foundry Hosted Agents (azd deploy)'
@@ -593,12 +736,37 @@ try {
         Write-Host "Skipped (workflow_backend='$workflowBackend', SkipHostedAgents=$SkipHostedAgents)."
     }
 
-    # 7. Apply Terraform (ACA apps + 1-minute scheduled ACA Jobs)
+    if ($workflowBackend -eq 'hosted' -and -not $SkipFoundryRoutines) {
+        $foundryProjectEndpoint = Resolve-FoundryProjectEndpoint -TfLines $tfLines `
+            -HostedAzureYamlPath $hostedAzureYaml -HostedDir $HostedDir
+        if ([string]::IsNullOrWhiteSpace($foundryProjectEndpoint)) {
+            throw 'Cannot provision Foundry Routines: could not resolve foundry_project_endpoint from tfvars, hosted/azure.yaml, or hosted/.azure/.env.'
+        }
+        if ($DryRun) {
+            $proxyPreview = if (-not [string]::IsNullOrWhiteSpace($SocksProxy)) { " --socks-proxy $(Format-RedactedUrl $SocksProxy)" } else { '' }
+            Write-Host "[DryRun] Would run: $pythonExe scripts/Provision-FoundryRoutines.py --project-endpoint $foundryProjectEndpoint --mode apply --json$proxyPreview"
+        }
+        else {
+            Write-Host 'Applying Microsoft Foundry Routines (api-version=v1)...' -ForegroundColor Cyan
+            $appliedRoutines = Invoke-FoundryRoutinesProvisioner -PythonExe $pythonExe `
+                -ScriptPath $FoundryRoutinesScript `
+                -ProjectEndpoint $foundryProjectEndpoint `
+                -Mode 'apply' `
+                -SocksProxy $SocksProxy
+            $foundryRoutinesApplied = $true
+            Write-Host "Applied $(@($appliedRoutines.names).Count) Foundry Routines: $(@($appliedRoutines.names) -join ', ')" -ForegroundColor Green
+        }
+    }
+    else {
+        Write-Host "Foundry Routines apply skipped (workflow_backend='$workflowBackend', SkipFoundryRoutines=$SkipFoundryRoutines)."
+    }
+
+    # 7. Apply Terraform (ACA apps + scheduled ACA Jobs)
     $terraformApplied = $false
     $webFqdn = ''
     $azureEvidence = $null
     if (-not $SkipTerraform) {
-        Write-Step '7. Terraform Plan & Apply (ACA Apps + 1-Minute ACA Jobs)'
+        Write-Step '7. Terraform Plan & Apply (ACA Apps + Scheduled ACA Jobs)'
         $deployParams = @{
             Step       = if ($DryRun) { 'Plan' } else { 'Terraform' }
             TfVarsFile = $TfVarsFile
@@ -623,10 +791,20 @@ try {
                 if ($outputs.PSObject.Properties['foundry_tracing_enabled'] -and $null -ne $outputs.foundry_tracing_enabled) {
                     $foundryTracingEnabled = [bool]$outputs.foundry_tracing_enabled.value
                 }
+                $verifyFoundryRoutines = ($workflowBackend -eq 'hosted' -and -not $SkipFoundryRoutines)
+                $verifiedEndpoint = Resolve-FoundryProjectEndpoint -TfLines $tfLines `
+                    -HostedAzureYamlPath $hostedAzureYaml -HostedDir $HostedDir -TerraformOutputs $outputs
                 $azureEvidence = Get-AzureDeploymentEvidence -AzExe $azExe -SubscriptionId $subscriptionId `
                     -Outputs $outputs -ApiImage $newApiImage -WebImage $newWebImage `
-                    -ReadinessTimeoutSeconds $RevisionReadyTimeoutSeconds
-                Write-Host 'Verified ready app revisions, exact image digests, scheduled job configuration, and Entra authentication.' -ForegroundColor Green
+                    -ReadinessTimeoutSeconds $RevisionReadyTimeoutSeconds `
+                    -WorkflowBackend $workflowBackend `
+                    -VerifyFoundryRoutines:$verifyFoundryRoutines `
+                    -PythonExe $pythonExe `
+                    -FoundryRoutinesScript $FoundryRoutinesScript `
+                    -FoundryProjectEndpoint $verifiedEndpoint `
+                    -SocksProxy $SocksProxy
+                $routineMsg = if ($verifyFoundryRoutines) { ', and Foundry Routines' } else { '' }
+                Write-Host "Verified ready app revisions, exact image digests, scheduled job configuration, Entra authentication$routineMsg." -ForegroundColor Green
             }
             finally {
                 Pop-Location
@@ -685,10 +863,11 @@ try {
         image_tag              = $imageTag
         api_image_digest       = if ($newApiImage -match '@(sha256:[a-f0-9]+)$') { $Matches[1] } else { '<unpinned>' }
         web_image_digest       = if ($newWebImage -match '@(sha256:[a-f0-9]+)$') { $Matches[1] } else { '<unpinned>' }
-        workflow_backend       = $workflowBackend
-        foundry_tracing_enabled = $foundryTracingEnabled
-        hosted_agents_deployed = $hostedDeployed
-        hosted_manifest_sha256 = $hostedManifestHashes
+        workflow_backend         = $workflowBackend
+        foundry_tracing_enabled  = $foundryTracingEnabled
+        hosted_agents_deployed   = $hostedDeployed
+        foundry_routines_applied = $foundryRoutinesApplied
+        hosted_manifest_sha256   = $hostedManifestHashes
         terraform_applied      = $terraformApplied
         configuration_sha256   = (Get-FileHash -LiteralPath $TfVarsFile -Algorithm SHA256).Hash.ToLowerInvariant()
         azure_deployment       = $azureEvidence

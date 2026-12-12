@@ -25,6 +25,8 @@ services:
       entryPoint: main.py
       dependencyResolution: remote_build
     protocols:
+      - protocol: responses
+        version: 2.0.0
       - protocol: invocations
         version: 2.0.0
     container:
@@ -62,6 +64,8 @@ services:
       entryPoint: main.py
       dependencyResolution: remote_build
     protocols:
+      - protocol: responses
+        version: 2.0.0
       - protocol: invocations
         version: 2.0.0
     container:
@@ -96,6 +100,8 @@ services:
       entryPoint: main.py
       dependencyResolution: remote_build
     protocols:
+      - protocol: responses
+        version: 2.0.0
       - protocol: invocations
         version: 2.0.0
     container:
@@ -133,6 +139,8 @@ services:
       entryPoint: main.py
       dependencyResolution: remote_build
     protocols:
+      - protocol: responses
+        version: 2.0.0
       - protocol: invocations
         version: 2.0.0
     container:
@@ -167,6 +175,8 @@ services:
       entryPoint: main.py
       dependencyResolution: remote_build
     protocols:
+      - protocol: responses
+        version: 2.0.0
       - protocol: invocations
         version: 2.0.0
     container:

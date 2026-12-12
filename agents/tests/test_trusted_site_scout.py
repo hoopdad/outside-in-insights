@@ -248,7 +248,13 @@ async def test_trusted_site_scout_default_max_one_candidate_cooldown_and_clean_i
         assert len(run1.details["rejected_candidates"]) == 1
         assert crawler.fetched_urls == [slop_url]
         assert chat.prompts_seen == []
-        assert decision_requests == []
+        # Stage 1b calls Decision-1.1 once for candidate page quality vetting, while skipping EvalAgent.
+        assert len(decision_requests) == 1
+        assert set(decision_requests[0]["body"]["questions"]) == {
+            "goal_relevant",
+            "ai_slop_risk",
+            "plagiarism_risk",
+        }
 
         inspections_1 = await repo.get_candidate_inspections()
         assert "slop-first.example.net" in inspections_1

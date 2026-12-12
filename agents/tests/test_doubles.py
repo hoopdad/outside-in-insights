@@ -24,12 +24,14 @@ from outside_in_agents.helpers.models import (
     CrawlItem,
     EvaluationCheck,
     EvaluationResult,
+    GoalConfig,
     ResearchArticle,
     SiteRecord,
     SourceRef,
 )
 from outside_in_agents.helpers.storage import LocalFileStorageRepository
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
+from outside_in_agents.helpers.web_crawler import assess_candidate_quality
 from outside_in_agents.helpers.web_search_client import WebSearchClient
 
 _PATH_RE = re.compile(r"read_storage_artifact\(path='([^']+)'\)")
@@ -171,7 +173,7 @@ def make_test_web_search_client(
 
 
 def make_systemone_choice_response(
-    answers: dict[str, tuple[str, float]],
+    answers: dict[str, tuple[str, float] | tuple[str, dict[str, float]]],
     *,
     model: str = "microsoft-decision-1.1",
     model_version: str | None = "1.1",
@@ -189,16 +191,31 @@ def make_systemone_choice_response(
     }
     if model_version is not None:
         body["model_version"] = model_version
-    for q_id, (choice, p_yes) in answers.items():
-        p_yes_clamped = max(0.0, min(1.0, float(p_yes)))
-        p_no = round(1.0 - p_yes_clamped, 6)
-        p_yes_clean = round(1.0 - p_no, 6)
-        confidence = round(abs(p_yes_clean - p_no), 6)
+    for q_id, (choice, prob_spec) in answers.items():
+        if isinstance(prob_spec, dict):
+            raw = {opt: max(0.0, min(1.0, float(val))) for opt, val in prob_spec.items()}
+            total = sum(raw.values())
+            if total <= 0.0:
+                raise ValueError(f"Probabilities for {q_id!r} must sum to a positive value.")
+            probs = {opt: round(val / total, 6) for opt, val in raw.items()}
+            other_sum = sum(val for opt, val in probs.items() if opt != choice)
+            probs[choice] = round(1.0 - other_sum, 6)
+            sorted_vals = sorted(probs.values(), reverse=True)
+            confidence = round(
+                (sorted_vals[0] - sorted_vals[1]) if len(sorted_vals) >= 2 else sorted_vals[0],
+                6,
+            )
+        else:
+            p_yes_clamped = max(0.0, min(1.0, float(prob_spec)))
+            p_no = round(1.0 - p_yes_clamped, 6)
+            p_yes_clean = round(1.0 - p_no, 6)
+            confidence = round(abs(p_yes_clean - p_no), 6)
+            probs = {"yes": p_yes_clean, "no": p_no}
         body["answers"][q_id] = {
             "type": "choice",
             "choice": choice,
             "confidence": max(0.0, min(1.0, confidence)),
-            "probabilities": {"yes": p_yes_clean, "no": p_no},
+            "probabilities": probs,
         }
     return body
 
@@ -241,6 +258,56 @@ def make_decision_client(
             )
 
         state = json.loads(body["state"])
+        if {"goal_relevant", "ai_slop_risk", "plagiarism_risk"}.issubset(questions):
+            cand = state.get("candidate_page") or {}
+            cand_text = str(cand.get("text") or "")
+            excerpts = [str(e) for e in (state.get("existing_corpus_excerpts") or [])]
+            overlap = float(state.get("deterministic_overlap_ratio") or 0.0)
+            goal_cfg = (
+                GoalConfig(
+                    owner_name=str(state.get("owner_name") or "Owner"),
+                    industry_focus=str(state.get("industry_focus") or "Insurance Industry"),
+                    goals=[str(g) for g in (state.get("goals") or [])],
+                    language=str(state.get("language") or "en"),
+                )
+                if state.get("industry_focus")
+                else None
+            )
+            baseline = assess_candidate_quality(cand_text, excerpts, goals=goal_cfg)
+            slop_choice = baseline.ai_slop_risk
+            plag_choice = baseline.plagiarism_risk
+            if overlap >= 0.45:
+                plag_choice = "high"
+            elif overlap >= 0.22 and plag_choice == "low":
+                plag_choice = "medium"
+
+            if slop_choice == "high" or plag_choice == "high":
+                rel_choice = "no"
+                p_rel = 0.14
+            elif baseline.goal_relevance_score >= 55:
+                rel_choice = "yes"
+                p_rel = max(0.84, min(0.95, baseline.goal_relevance_score / 100.0))
+            else:
+                rel_choice = "no"
+                p_rel = max(0.10, min(0.42, baseline.goal_relevance_score / 100.0))
+
+            risk_probs: dict[str, dict[str, float]] = {
+                "low": {"low": 0.90, "medium": 0.07, "high": 0.03},
+                "medium": {"low": 0.14, "medium": 0.74, "high": 0.12},
+                "high": {"low": 0.03, "medium": 0.08, "high": 0.89},
+            }
+            return httpx.Response(
+                200,
+                headers={"x-request-id": "req-candidate-quality-001"},
+                json=make_systemone_choice_response(
+                    {
+                        "goal_relevant": (rel_choice, p_rel),
+                        "ai_slop_risk": (slop_choice, risk_probs[slop_choice]),
+                        "plagiarism_risk": (plag_choice, risk_probs[plag_choice]),
+                    }
+                ),
+            )
+
         attempt = int(state.get("attempt", 1))
         should_pass = always_pass if pass_on_attempt is None else (attempt >= pass_on_attempt)
         choice = "yes" if should_pass else "no"

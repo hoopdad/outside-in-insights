@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
-from test_doubles import make_decision_client, make_test_llm
+from test_doubles import make_decision_client, make_systemone_choice_response, make_test_llm
 
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_iq import FoundryIQClient
@@ -17,7 +19,12 @@ from outside_in_agents.helpers.site_trust import (
     verify_fortune500_ssl_against_gov_filing,
 )
 from outside_in_agents.helpers.storage import LocalFileStorageRepository
-from outside_in_agents.helpers.web_crawler import FetchedPage, WebCrawler
+from outside_in_agents.helpers.web_crawler import (
+    FetchedPage,
+    WebCrawler,
+    assess_candidate_quality,
+)
+from outside_in_agents.helpers.web_iq_tools import build_trusted_site_scout_web_tools
 from outside_in_agents.trusted_site_scout_workflow import run_trusted_site_scout
 
 
@@ -695,3 +702,149 @@ async def test_trusted_site_scout_consumes_companion_candidates_via_web_search_c
         )
     finally:
         await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_trusted_site_scout_uses_decision_client_to_reject_cliche_free_slop_candidate(
+    test_settings: Settings,
+    seeded_storage: LocalFileStorageRepository,
+) -> None:
+    import json
+
+    slop_affiliate_url = "https://best-quotes-2026.example.net/homeowners-guide"
+    legit_url = "https://catastrophe-lab.example.org/2026-wind-report"
+
+    # Cliché-free affiliate lead-gen page packed with insurance keywords so deterministic heuristics pass it.
+    cliche_free_slop_text = (
+        "Compare 2026 homeowners insurance quotes and save up to 29% ($450/year) on your policyholder "
+        "premium today. Our quick underwriting and actuarial explainer covers catastrophe reinsurance, "
+        "wildfire claims, hail deductibles, NAIC solvency scores, and flood liability basics for "
+        "shoppers. Click our partner carrier links below to bundle cyber and telematics coverage now."
+    )
+    authoritative_text = (
+        "Empirical 2026 insurance underwriting and actuarial catastrophe research from the Catastrophe "
+        "Lab quantifies how Class A impact-resistant roofing, wildfire perimeter buffers, and updated "
+        "reinsurance attachment layers reduce residential property claims severity by 32%."
+    )
+
+    goals = await seeded_storage.get_goals()
+    det = assess_candidate_quality(cliche_free_slop_text, [], goals=goals)
+    assert det.ai_slop_risk == "low"
+    assert det.goal_relevance_score >= 70
+
+    crawler = _MockCrawler(
+        {
+            slop_affiliate_url: FetchedPage(
+                url=slop_affiliate_url,
+                final_url=slop_affiliate_url,
+                status_code=200,
+                title="Best 2026 Homeowners Insurance Quotes — Save $450",
+                summary="Affiliate shopping guide for homeowners policies.",
+                text=cliche_free_slop_text,
+            ),
+            legit_url: FetchedPage(
+                url=legit_url,
+                final_url=legit_url,
+                status_code=200,
+                title="Catastrophe Lab 2026 Wind & Wildfire Report",
+                summary="Empirical engineering and actuarial loss severity study.",
+                text=authoritative_text,
+            ),
+        }
+    )
+
+    recorded_requests: list[dict[str, Any]] = []
+
+    def _decision_handler(body: dict[str, Any], _req: httpx.Request) -> httpx.Response:
+        questions = body["questions"]
+        state = json.loads(body["state"])
+        if {"goal_relevant", "ai_slop_risk", "plagiarism_risk"}.issubset(questions):
+            title = str((state.get("candidate_page") or {}).get("title") or "")
+            if "Best 2026 Homeowners Insurance Quotes" in title:
+                return httpx.Response(
+                    200,
+                    json=make_systemone_choice_response(
+                        {
+                            "goal_relevant": ("no", 0.09),
+                            "ai_slop_risk": ("high", {"low": 0.02, "medium": 0.06, "high": 0.92}),
+                            "plagiarism_risk": ("low", {"low": 0.94, "medium": 0.04, "high": 0.02}),
+                        }
+                    ),
+                )
+            return httpx.Response(
+                200,
+                json=make_systemone_choice_response(
+                    {
+                        "goal_relevant": ("yes", 0.93),
+                        "ai_slop_risk": ("low", {"low": 0.92, "medium": 0.06, "high": 0.02}),
+                        "plagiarism_risk": ("low", {"low": 0.95, "medium": 0.03, "high": 0.02}),
+                    }
+                ),
+            )
+        return httpx.Response(
+            200,
+            json=make_systemone_choice_response({q_id: ("yes", 0.96) for q_id in questions}),
+        )
+
+    decision = make_decision_client(
+        test_settings,
+        handler=_decision_handler,
+        recorded_requests=recorded_requests,
+    )
+
+    # 1. Direct `inspect_candidate_site` tool check with Decision-1.1 wired in.
+    web_tools = build_trusted_site_scout_web_tools(
+        None,
+        crawler,
+        seeded_storage,
+        test_settings,
+        decision_client=decision,
+    )
+    inspect_tool = next(t for t in web_tools.extras if t.name == "inspect_candidate_site")
+    direct_report = json.loads(await inspect_tool(url=slop_affiliate_url))
+    assert direct_report["ok"] is True
+    assert direct_report["ai_slop_risk"] == "high"
+    assert direct_report["goal_relevance_score"] <= 35
+    assert "Decision-1.1" in direct_report["rationale"]
+
+    # 2. End-to-end `run_trusted_site_scout` rejects the Decision-1.1-flagged candidate and saves only legit_url.
+    await seeded_storage.save_crawl_item(
+        CrawlItem(
+            id="crawl-decision-vetting-001",
+            site_id="site-iii",
+            site_name="Insurance Information Institute",
+            url="https://www.iii.org/news/decision-vetting-test",
+            title="Industry Links Digest",
+            published_at="2026-12-10T12:00:00Z",
+            crawled_at="2026-12-10T12:05:00Z",
+            summary="Outbound links for Decision-1.1 vetting verification.",
+            full_text="Catastrophe mitigation and homeowners underwriting references.",
+            outbound_links=[slop_affiliate_url, legit_url],
+            processed_by_researcher=True,
+        )
+    )
+    llm, _ = make_test_llm(test_settings)
+    run = await run_trusted_site_scout(
+        test_settings,
+        seeded_storage,
+        max_candidates=5,
+        llm=llm,
+        decision_client=decision,
+        crawler=crawler,
+    )
+
+    assert run.status == "succeeded"
+    assert run.details["suggestions_saved"] == 1
+    suggested_domains = {s.domain for s in await seeded_storage.list_sites(status="suggested")}
+    assert "catastrophe-lab.example.org" in suggested_domains
+    assert "best-quotes-2026.example.net" not in suggested_domains
+
+    rejected_by_domain = {r["domain"]: r for r in run.details["rejected_candidates"]}
+    assert "best-quotes-2026.example.net" in rejected_by_domain
+    assert rejected_by_domain["best-quotes-2026.example.net"]["ai_slop_risk"] == "high"
+    assert "Decision-1.1" in rejected_by_domain["best-quotes-2026.example.net"]["reason"]
+
+    quality_calls = [
+        req for req in recorded_requests if "ai_slop_risk" in (req["body"].get("questions") or {})
+    ]
+    assert len(quality_calls) >= 3  # 1 direct inspect_candidate_site + 2 workflow candidates

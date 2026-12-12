@@ -19,10 +19,12 @@ from outside_in_agents.helpers.citation_validator import canonicalize_host
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.site_trust import evaluate_site_auto_approval
 from outside_in_agents.helpers.storage import StorageRepository
+from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
 from outside_in_agents.helpers.web_crawler import (
     UnsafeUrlError,
     WebCrawler,
     assess_candidate_quality,
+    assess_candidate_quality_with_decision,
     validate_public_url,
 )
 from outside_in_agents.helpers.web_search_client import WebSearchClient
@@ -194,6 +196,7 @@ def build_trusted_site_scout_web_tools(
     crawler: WebCrawler | None,
     storage: StorageRepository,
     settings: Settings,
+    decision_client: SystemOneDecisionClient | None = None,
 ) -> WebIQToolSet:
     """Build Web IQ (`web_search`) + candidate-site vetting tools for `TrustedSiteScoutAgent`."""
 
@@ -245,6 +248,7 @@ def build_trusted_site_scout_web_tools(
         page_title = ""
         page_summary = ""
         page_text = ""
+        page_published_at: str | None = None
 
         if crawler is not None and settings.allow_direct_internet:
             try:
@@ -252,6 +256,7 @@ def build_trusted_site_scout_web_tools(
                 page_title = fetched.title
                 page_summary = fetched.summary
                 page_text = fetched.text
+                page_published_at = fetched.published_at
             except Exception as exc:
                 return json.dumps({"ok": False, "error": f"Unreachable during candidate vetting: {exc}"})
         elif web_search_client is not None:
@@ -293,7 +298,18 @@ def build_trusted_site_scout_web_tools(
             *(f"{a.two_paragraphs}\n{a.two_pages}" for a in articles),
             *(f"{e.claim} {e.quote}" for e in evidence),
         ]
-        quality = assess_candidate_quality(page_text, corpus, goals=goals)
+        if decision_client is not None:
+            quality = await assess_candidate_quality_with_decision(
+                page_text,
+                corpus,
+                decision_client=decision_client,
+                goals=goals,
+                title=page_title,
+                summary=page_summary,
+                published_at=page_published_at,
+            )
+        else:
+            quality = assess_candidate_quality(page_text, corpus, goals=goals)
         return json.dumps(
             {
                 "ok": True,

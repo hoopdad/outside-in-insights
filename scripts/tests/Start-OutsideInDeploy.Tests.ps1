@@ -218,7 +218,123 @@ try {
     catch { $caught = $_.Exception.Message }
     if ($caught -notlike '*did not become ready within 10s*') { throw 'Readiness timeout did not stop verification.' }
     Write-Host 'PASS: Readiness timeout fails closed without repeating deployment'
+
+    $paramBlock = $ast.ParamBlock
+    $hasSkipRoutines = @($paramBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'SkipFoundryRoutines' }).Count -eq 1
+    if (-not $hasSkipRoutines) { throw 'Start-OutsideInDeploy.ps1 is missing -SkipFoundryRoutines switch.' }
+    Write-Host 'PASS: Start-OutsideInDeploy.ps1 exposes -SkipFoundryRoutines switch'
+
+    foreach ($fnName in @('Get-TfVarString', 'Resolve-FoundryProjectEndpoint', 'Invoke-FoundryRoutinesProvisioner')) {
+        $fnAst = $ast.Find({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq $fnName
+        }, $true)
+        if ($null -eq $fnAst) { throw "Missing helper function $fnName in Start-OutsideInDeploy.ps1." }
+        . ([scriptblock]::Create($fnAst.Extent.Text))
+    }
+
+    $epFromOutputs = Resolve-FoundryProjectEndpoint `
+        -TfLines @('foundry_account_name = "from-tfvars"', 'foundry_project_name = "proj-tfvars"') `
+        -TerraformOutputs ([pscustomobject]@{ foundry_project_endpoint = @{ value = 'https://from-output.services.ai.azure.com/api/projects/proj-out/' } })
+    if ($epFromOutputs -ne 'https://from-output.services.ai.azure.com/api/projects/proj-out') {
+        throw "Expected Terraform output endpoint precedence, got '$epFromOutputs'."
+    }
+    $epFromTfVars = Resolve-FoundryProjectEndpoint `
+        -TfLines @('foundry_account_name = "acct-example"', 'foundry_project_name = "outside-in-insights"')
+    if ($epFromTfVars -ne 'https://acct-example.services.ai.azure.com/api/projects/outside-in-insights') {
+        throw "Expected tfvars-derived endpoint, got '$epFromTfVars'."
+    }
+    Write-Host 'PASS: Resolve-FoundryProjectEndpoint resolves Terraform output and tfvars endpoints cleanly'
+
+    $global:OutsideInTestRoutineCalls = [System.Collections.Generic.List[string]]::new()
+    $global:OutsideInTestRoutineExit = 0
+    $global:OutsideInTestRoutineVerified = $true
+    function Invoke-FakePythonRoutines {
+        $global:OutsideInTestRoutineCalls.Add($args -join ' ')
+        $global:LASTEXITCODE = $global:OutsideInTestRoutineExit
+        $modeIdx = $args.IndexOf('--mode')
+        $mode = if ($modeIdx -ge 0) { $args[$modeIdx + 1] } else { '' }
+        if ($mode -eq 'apply') {
+            @{
+                ok = ($global:OutsideInTestRoutineExit -eq 0)
+                mode = 'apply'
+                names = @('outside-in-news-scout-routine', 'outside-in-research-author-routine')
+            } | ConvertTo-Json -Depth 4
+            return
+        }
+        @{
+            ok = $global:OutsideInTestRoutineVerified
+            verified = $global:OutsideInTestRoutineVerified
+            mode = 'verify'
+            names = @('outside-in-news-scout-routine', 'outside-in-podcast-producer-routine')
+            enabled = @{ 'outside-in-news-scout-routine' = $true; 'outside-in-podcast-producer-routine' = $true }
+            crons = @{ 'outside-in-news-scout-routine' = '*/5 * * * *'; 'outside-in-podcast-producer-routine' = '0 8 * * 0' }
+            agent_names = @{ 'outside-in-news-scout-routine' = 'outside-in-news-scout'; 'outside-in-podcast-producer-routine' = 'outside-in-podcast-producer' }
+            action_types = @{ 'outside-in-news-scout-routine' = 'invoke_agent_responses_api'; 'outside-in-podcast-producer-routine' = 'invoke_agent_responses_api' }
+            drifts = if ($global:OutsideInTestRoutineVerified) { @() } else { @('cron drift on news-scout') }
+        } | ConvertTo-Json -Depth 6
+    }
+
+    $applied = Invoke-FoundryRoutinesProvisioner -PythonExe Invoke-FakePythonRoutines `
+        -ScriptPath 'scripts\Provision-FoundryRoutines.py' `
+        -ProjectEndpoint 'https://example.services.ai.azure.com/api/projects/outside-in-insights' `
+        -Mode 'apply' `
+        -SocksProxy 'socks5h://127.0.0.1:11082'
+    if (-not $applied.ok -or $global:OutsideInTestRoutineCalls[0] -notlike '*--mode apply --json --socks-proxy socks5h://127.0.0.1:11082*') {
+        throw 'Invoke-FoundryRoutinesProvisioner did not forward apply/json/socks-proxy flags.'
+    }
+    Write-Host 'PASS: Invoke-FoundryRoutinesProvisioner runs apply with --json and --socks-proxy'
+
+    $global:OutsideInTestWaitExit = 0
+    $hostedOutputs = [pscustomobject]@{
+        resource_group_name = @{value='test-group'}
+        api_app_name = @{value='api'}
+        web_app_name = @{value='web'}
+        scheduled_job_names = @{value=[pscustomobject]@{news_scout='news-scout-job'}}
+        scheduled_job_crons = @{value=[pscustomobject]@{news_scout='* * * * *'}}
+        foundry_project_endpoint = @{value='https://example.services.ai.azure.com/api/projects/outside-in-insights'}
+    }
+    $hostedEvidence = Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
+        -Outputs $hostedOutputs -ApiImage 'api@sha256:test' -WebImage 'web@sha256:test' `
+        -WorkflowBackend 'hosted' -VerifyFoundryRoutines `
+        -PythonExe Invoke-FakePythonRoutines `
+        -FoundryRoutinesScript 'scripts\Provision-FoundryRoutines.py' `
+        -SocksProxy 'socks5h://127.0.0.1:11082'
+    if (-not $hostedEvidence.foundry_routines -or
+        -not $hostedEvidence.foundry_routines.verified -or
+        $hostedEvidence.foundry_routines.names.Count -ne 2 -or
+        $hostedEvidence.jobs.Count -ne 1) {
+        throw 'Hosted evidence did not attach verified foundry_routines alongside ACA jobs.'
+    }
+    Write-Host 'PASS: Get-AzureDeploymentEvidence verifies Foundry Routines and retains ACA jobs in Deploy 1'
+
+    $global:OutsideInTestRoutineVerified = $false
+    $caught = $null
+    try {
+        Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
+            -Outputs $hostedOutputs -ApiImage 'api@sha256:test' -WebImage 'web@sha256:test' `
+            -WorkflowBackend 'hosted' -VerifyFoundryRoutines `
+            -PythonExe Invoke-FakePythonRoutines `
+            -FoundryRoutinesScript 'scripts\Provision-FoundryRoutines.py'
+    }
+    catch { $caught = $_.Exception.Message }
+    if ($caught -notlike '*Foundry Routines verification failed*cron drift*') {
+        throw "Expected Foundry Routines drift failure, got '$caught'."
+    }
+    Write-Host 'PASS: Get-AzureDeploymentEvidence fails closed on Foundry Routines drift'
+
+    $global:OutsideInTestRoutineVerified = $true
+    $localEvidence = Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
+        -Outputs $hostedOutputs -ApiImage 'api@sha256:test' -WebImage 'web@sha256:test' `
+        -WorkflowBackend 'local' -VerifyFoundryRoutines `
+        -PythonExe Invoke-FakePythonRoutines `
+        -FoundryRoutinesScript 'scripts\Provision-FoundryRoutines.py'
+    if ($localEvidence.Contains('foundry_routines')) {
+        throw 'Local workflow_backend should not run Foundry Routines verification.'
+    }
+    Write-Host 'PASS: Local workflow_backend skips Foundry Routines verification'
 }
 finally {
-    Remove-Variable OutsideInTestBadImage, OutsideInTestWaited, OutsideInTestWaitExit, OutsideInTestEnableTracing, OutsideInTestEnableInstrumentation, OutsideInTestLastApiQuery -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable OutsideInTestBadImage, OutsideInTestWaited, OutsideInTestWaitExit, OutsideInTestEnableTracing, OutsideInTestEnableInstrumentation, OutsideInTestLastApiQuery, OutsideInTestRoutineCalls, OutsideInTestRoutineExit, OutsideInTestRoutineVerified -Scope Global -ErrorAction SilentlyContinue
 }

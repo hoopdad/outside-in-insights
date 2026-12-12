@@ -466,7 +466,13 @@ def build_trusted_site_scout_workflow(
     """Build the MAF graph: `TrustedSiteScoutAgent -> EvalAgent` with conditional retry up to 4 cycles."""
     limit = max_attempts if max_attempts is not None else settings.max_eval_attempts
     storage_tools = build_trusted_site_scout_storage_tools(storage)
-    web_tools = build_trusted_site_scout_web_tools(web_search_client, crawler, storage, settings)
+    web_tools = build_trusted_site_scout_web_tools(
+        web_search_client,
+        crawler,
+        storage,
+        settings,
+        decision_client=decision_client,
+    )
     agent = TrustedSiteScoutAgent(llm=llm, storage_tools=storage_tools, web_tools=web_tools)
     evaluator = EvalAgent(
         eval_instructions=EVAL_INSTRUCTIONS,
@@ -620,8 +626,18 @@ async def run_trusted_site_scout(
             )
         )
 
-        # STAGE 1b: Vet selected candidates via Web IQ / crawler and deterministic trust rules.
-        web_tools = build_trusted_site_scout_web_tools(ws_client, web_crawler, storage, settings)
+        # STAGE 1b: Vet selected candidates via Web IQ / crawler, Decision-1.1 quality assessment,
+        # and deterministic trust rules.
+        if decision is None and settings.foundry_services_endpoint:
+            decision = SystemOneDecisionClient(settings)
+            owns_decision = True
+        web_tools = build_trusted_site_scout_web_tools(
+            ws_client,
+            web_crawler,
+            storage,
+            settings,
+            decision_client=decision,
+        )
         (
             inspected,
             rejected,
@@ -641,7 +657,7 @@ async def run_trusted_site_scout(
             now=current_dt,
         )
 
-        # Also skip MAF/LLM/Eval when all inspected candidates failed deterministic vetting.
+        # Also skip MAF/LLM/Eval when all inspected candidates failed quality vetting.
         if not inspected:
             rejected_only_run = WorkflowRun(
                 id=run_id,
@@ -653,7 +669,7 @@ async def run_trusted_site_scout(
                 evaluation=None,
                 summary=(
                     f"Trusted Source Scout inspected {total_candidates} candidate domain(s) and "
-                    f"rejected {len(rejected)} during deterministic quality screening."
+                    f"rejected {len(rejected)} during quality screening."
                 ),
                 artifacts_created=0,
                 details={
