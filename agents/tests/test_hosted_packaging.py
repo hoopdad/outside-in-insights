@@ -97,13 +97,18 @@ async def test_hosted_dispatch_invocation_runs_workflows(test_settings: Settings
     assert res_pod["run"]["details"]["episode_id"] is not None
 
 
-def test_create_hosted_app_wires_invocations_server() -> None:
+def test_create_hosted_app_wires_invocations_server(monkeypatch: pytest.MonkeyPatch) -> None:
     from outside_in_agents.helpers.hosted_entrypoint import create_hosted_app
 
     app = create_hosted_app("research_author", enable_observability=False)
     assert app is not None
     spec = app.get_openapi_spec()
     assert "/invocations" in spec["paths"]
+
+    # Respects OUTSIDE_IN_ENABLE_TRACING=false without invoking SDK observability.
+    monkeypatch.setenv("OUTSIDE_IN_ENABLE_TRACING", "false")
+    disabled_app = create_hosted_app("research_author", enable_observability=True)
+    assert disabled_app is not None
 
 
 @pytest.mark.asyncio

@@ -72,7 +72,7 @@ class HostedAgentClient:
     ) -> None:
         self._settings = settings
         self._timeout = timeout or httpx.Timeout(
-            connect=10.0, read=120.0, write=15.0, pool=10.0
+            connect=10.0, read=300.0, write=15.0, pool=10.0
         )
         self._transport = transport
         self._token_provider = token_provider
@@ -181,6 +181,12 @@ class HostedAgentClient:
             "Accept": "application/json, application/x-ndjson",
             "x-ms-client-request-id": request_id,
         }
+        try:
+            from opentelemetry.propagate import inject as otel_inject
+
+            otel_inject(headers)
+        except Exception as exc:  # noqa: BLE001 — tracing propagation must never block invocation
+            logger.debug("Trace context propagation skipped (%s)", type(exc).__name__)
 
         try:
             response = await client.post(url, json=outbound_payload, headers=headers)
