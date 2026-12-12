@@ -70,15 +70,8 @@ enable_foundry_tracing_content = true # Set false to export span metadata & toke
 app_insights_resource_group_name = null # Defaults to foundry_resource_group_name when app_insights_name is set
 app_insights_name                = null # e.g. "<your-app-insights>"
 
-# Scheduled Azure Container Apps Jobs (UTC cron; deployed once api_image is set)
-# Continuous single-unit flow jobs run every minute (max 1 unit/run, idle/no-op
-# exits cleanly as success, guarded by a storage single-flight lease); Podcast
-# Producer remains weekly.
-enable_scheduled_jobs   = true
-news_scout_cron         = "* * * * *" # Every minute (max 1 due goal facet/run, 24h facet cooldown, Foundry web_search + companion search)
-research_author_cron    = "* * * * *" # Every minute (strictly offline: clusters 1 sweep or drafts 1 development/run from Evidence Ledger + Research KB)
-trusted_site_scout_cron = "* * * * *" # Every minute (vets max 1 candidate domain/run from companion search + trusted outbound links, 24h cooldown)
-podcast_producer_cron   = "0 8 * * 0" # Weekly Sundays at 08:00 UTC (re-ranks week's developments to top 7 + Trends to Watch)
+# Scheduled workflow execution is managed by Microsoft Foundry Routines
+# (`scripts/Provision-FoundryRoutines.py`) rather than Azure Container Apps Jobs.
 
 # Microsoft Entra ID Authentication (REQUIRED — no unauthenticated web apps allowed)
 # Run `.\scripts\New-OutsideInEntraApp.ps1` before `terraform plan`/`apply` to register

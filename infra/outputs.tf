@@ -93,16 +93,6 @@ output "aca_environment_static_ip" {
   value       = data.azurerm_container_app_environment.shared.static_ip_address
 }
 
-output "scheduled_job_names" {
-  description = "Map of workflow key to Azure Container Apps Job name (empty during placeholder bootstrap or when enable_scheduled_jobs is false)."
-  value       = { for k, job in azurerm_container_app_job.scheduled : k => job.name }
-}
-
-output "scheduled_job_crons" {
-  description = "Map of workflow key to UTC cron expression for provisioned Azure Container Apps Jobs."
-  value       = { for k, job in azurerm_container_app_job.scheduled : k => job.schedule_trigger_config[0].cron_expression }
-}
-
 output "foundry_tracing_enabled" {
   description = "Whether OpenTelemetry GenAI tracing to the Microsoft Foundry project's connected Application Insights resource is enabled."
   value       = var.enable_foundry_tracing

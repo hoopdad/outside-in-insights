@@ -118,6 +118,8 @@ $global:OutsideInTestWaitExit = 0
 $global:OutsideInTestEnableTracing = $null
 $global:OutsideInTestEnableInstrumentation = $null
 $global:OutsideInTestLastApiQuery = ''
+$global:OutsideInTestRemainingAcaJobs = @()
+$global:OutsideInTestJobListExit = 0
 function Invoke-FakeAzure {
     $global:LASTEXITCODE = 0
     if ($args[0] -eq 'resource') {
@@ -126,11 +128,17 @@ function Invoke-FakeAzure {
         $global:LASTEXITCODE = $global:OutsideInTestWaitExit
         return
     }
+    if ($args[0] -eq 'containerapp' -and $args[1] -eq 'job' -and $args[2] -eq 'list') {
+        $global:LASTEXITCODE = $global:OutsideInTestJobListExit
+        if ($global:OutsideInTestJobListExit -ne 0) { return }
+        if ($global:OutsideInTestRemainingAcaJobs.Count -eq 0) { '[]'; return }
+        ConvertTo-Json -InputObject @($global:OutsideInTestRemainingAcaJobs) -Compress
+        return
+    }
     $url = $args[($args.IndexOf('--url') + 1)]
     $queryIdx = $args.IndexOf('--query')
     $query = if ($queryIdx -ge 0) { $args[($queryIdx + 1)] } else { '' }
     if ($url -like '*authConfigs*') { '{"enabled":true,"action":"RedirectToLoginPage","aad_enabled":true}'; return }
-    if ($url -like '*jobs*') { '{"state":"Succeeded","image":"api@sha256:test","cron":"* * * * *"}'; return }
     $image = if ($url -like '*containerApps/api*') { 'api@sha256:test' } else { 'web@sha256:test' }
     if ($global:OutsideInTestBadImage) { $image = 'stale-image' }
     $ready = if ($global:OutsideInTestWaited) { 'r2' } else { 'r1' }
@@ -151,24 +159,43 @@ $outputs = [pscustomobject]@{
     resource_group_name = @{value='test-group'}
     api_app_name = @{value='api'}
     web_app_name = @{value='web'}
-    scheduled_job_names = @{value=[pscustomobject]@{news_scout='news-scout-job'}}
-    scheduled_job_crons = @{value=[pscustomobject]@{news_scout='* * * * *'}}
 }
 $tracingOutputs = [pscustomobject]@{
     resource_group_name = @{value='test-group'}
     api_app_name = @{value='api'}
     web_app_name = @{value='web'}
-    scheduled_job_names = @{value=[pscustomobject]@{news_scout='news-scout-job'}}
-    scheduled_job_crons = @{value=[pscustomobject]@{news_scout='* * * * *'}}
     foundry_tracing_enabled = @{value=$true}
 }
 try {
     $evidence = Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
         -Outputs $outputs -ApiImage 'api@sha256:test' -WebImage 'web@sha256:test'
-    if (-not $evidence.entra_auth_required -or $evidence.jobs.Count -ne 1 -or $evidence.apps.Count -ne 2) {
+    if (-not $evidence.entra_auth_required -or $evidence.retired_aca_jobs_remaining -ne 0 -or $evidence.apps.Count -ne 2 -or $evidence.Contains('jobs')) {
         throw 'Missing verified deployment evidence.'
     }
-    Write-Host 'PASS: Release evidence waits for delayed readiness before checking images, jobs, and Entra auth'
+    Write-Host 'PASS: Release evidence waits for delayed readiness before checking images, retired ACA Jobs cleanup, and Entra auth'
+    $global:OutsideInTestRemainingAcaJobs = @('outside-in-news-scout-job', 'outside-in-research-author-job')
+    $caught = $null
+    try {
+        Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
+            -Outputs $outputs -ApiImage 'api@sha256:test' -WebImage 'web@sha256:test'
+    }
+    catch { $caught = $_.Exception.Message }
+    if ($caught -notlike '*Retired ACA Jobs still exist*outside-in-news-scout-job*') {
+        throw "Expected failure when retired ACA Jobs still exist, got '$caught'."
+    }
+    $global:OutsideInTestRemainingAcaJobs = @()
+    $global:OutsideInTestJobListExit = 1
+    $caught = $null
+    try {
+        Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
+            -Outputs $outputs -ApiImage 'api@sha256:test' -WebImage 'web@sha256:test'
+    }
+    catch { $caught = $_.Exception.Message }
+    if ($caught -notlike '*Cannot verify retired ACA Jobs cleanup*') {
+        throw "Expected failure when containerapp job list fails, got '$caught'."
+    }
+    $global:OutsideInTestJobListExit = 0
+    Write-Host 'PASS: Release verification fails closed when stale ACA Jobs remain or job list fails'
     $global:OutsideInTestEnableTracing = 'true'
     $global:OutsideInTestEnableInstrumentation = 'true'
     $tracingEvidence = Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
@@ -291,8 +318,6 @@ try {
         resource_group_name = @{value='test-group'}
         api_app_name = @{value='api'}
         web_app_name = @{value='web'}
-        scheduled_job_names = @{value=[pscustomobject]@{news_scout='news-scout-job'}}
-        scheduled_job_crons = @{value=[pscustomobject]@{news_scout='* * * * *'}}
         foundry_project_endpoint = @{value='https://example.services.ai.azure.com/api/projects/outside-in-insights'}
     }
     $hostedEvidence = Get-AzureDeploymentEvidence -AzExe Invoke-FakeAzure -SubscriptionId test `
@@ -304,10 +329,10 @@ try {
     if (-not $hostedEvidence.foundry_routines -or
         -not $hostedEvidence.foundry_routines.verified -or
         $hostedEvidence.foundry_routines.names.Count -ne 2 -or
-        $hostedEvidence.jobs.Count -ne 1) {
-        throw 'Hosted evidence did not attach verified foundry_routines alongside ACA jobs.'
+        $hostedEvidence.retired_aca_jobs_remaining -ne 0) {
+        throw 'Hosted evidence did not attach verified foundry_routines and zero remaining ACA Jobs.'
     }
-    Write-Host 'PASS: Get-AzureDeploymentEvidence verifies Foundry Routines and retains ACA jobs in Deploy 1'
+    Write-Host 'PASS: Get-AzureDeploymentEvidence verifies Foundry Routines and zero remaining ACA Jobs'
 
     $global:OutsideInTestRoutineVerified = $false
     $caught = $null
@@ -347,5 +372,5 @@ try {
     Write-Host 'PASS: Merge-PublicAzureNoProxy preserves custom entries and bypasses public Azure auth/ARM hosts'
 }
 finally {
-    Remove-Variable OutsideInTestBadImage, OutsideInTestWaited, OutsideInTestWaitExit, OutsideInTestEnableTracing, OutsideInTestEnableInstrumentation, OutsideInTestLastApiQuery, OutsideInTestRoutineCalls, OutsideInTestRoutineExit, OutsideInTestRoutineVerified -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable OutsideInTestBadImage, OutsideInTestWaited, OutsideInTestWaitExit, OutsideInTestEnableTracing, OutsideInTestEnableInstrumentation, OutsideInTestLastApiQuery, OutsideInTestRemainingAcaJobs, OutsideInTestJobListExit, OutsideInTestRoutineCalls, OutsideInTestRoutineExit, OutsideInTestRoutineVerified -Scope Global -ErrorAction SilentlyContinue
 }

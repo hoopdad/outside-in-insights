@@ -485,8 +485,8 @@ export function TodaysNewsPage({
                 </p>
                 <p className="empty-news-schedule">
                   Open <strong>Goals &amp; Loops</strong> to trigger News Scout and Research Author
-                  immediately, or wait for the next 1-minute scheduled tick (1 due goal facet/run
-                  with 24h cooldown; offline clustering or 1 development/run).
+                  immediately, or wait for the next 5-minute Foundry Routine tick (1 due goal
+                  facet/run with 24h cooldown; offline clustering or 1 development/run).
                 </p>
                 {onOpenGoalsAndLoops && (
                   <div className="empty-news-actions">

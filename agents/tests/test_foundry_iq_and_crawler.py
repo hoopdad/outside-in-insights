@@ -1,8 +1,7 @@
-"""Tests for Foundry IQ / Web IQ payloads, SSRF URL guardrails, default seeding, zero-stub layout, and job_runner."""
+"""Tests for Foundry IQ / Web IQ payloads, SSRF URL guardrails, default seeding, and zero-stub layout."""
 
 from __future__ import annotations
 
-import io
 import json
 from pathlib import Path
 from typing import Any
@@ -13,7 +12,6 @@ from test_doubles import make_decision_client, make_systemone_choice_response
 
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_iq import FoundryIQClient
-from outside_in_agents.helpers.job_runner import main as job_runner_main
 from outside_in_agents.helpers.models import GoalConfig
 from outside_in_agents.helpers.storage import LocalFileStorageRepository
 from outside_in_agents.helpers.web_crawler import (
@@ -170,185 +168,12 @@ def test_package_layout_and_zero_stub_runtime_code() -> None:
         "trusted_site_scout_workflow.py",
     ]
     assert not (pkg_root / "workflows").exists()
-    assert (pkg_root / "helpers" / "job_runner.py").is_file()
 
     for py_file in pkg_root.rglob("*.py"):
         text = py_file.read_text(encoding="utf-8")
         assert 'agent_mode == "stub"' not in text
         assert "include_demo_content" not in text
         assert "_STUB_CANDIDATE_PROFILES" not in text
-
-
-def test_job_runner_cli_success_failures_and_secret_redaction() -> None:
-    captured_requests: list[dict[str, Any]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured_requests.append(
-            {
-                "method": request.method,
-                "url": str(request.url),
-                "body": json.loads(request.content.decode("utf-8")),
-            }
-        )
-        if request.url.path == "/api/workflows/news_scout/run":
-            return httpx.Response(
-                200,
-                json={
-                    "id": "run-news-123",
-                    "workflow": "news_scout",
-                    "status": "succeeded",
-                    "artifacts_created": 5,
-                    "revisions": 0,
-                    "summary": "Captured 5 fresh insurance updates.",
-                    "evaluation": {"passed": True},
-                },
-            )
-        if request.url.path == "/api/workflows/podcast_producer/run":
-            return httpx.Response(
-                200,
-                json={
-                    "id": "run-podcast-789",
-                    "workflow": "podcast_producer",
-                    "status": "succeeded",
-                    "artifacts_created": 1,
-                    "revisions": 0,
-                    "summary": "Produced weekly podcast episode.",
-                    "evaluation": {"passed": True},
-                },
-            )
-        if request.url.path == "/api/workflows/research_author/run":
-            return httpx.Response(
-                503,
-                text="upstream failure Bearer super-secret-jwt-token-999 api_key=leak-me-not",
-            )
-        if request.url.path == "/api/workflows/trusted_site_scout/run":
-            return httpx.Response(
-                200,
-                json={
-                    "id": "run-scout-456",
-                    "workflow": "trusted_site_scout",
-                    "status": "failed",
-                    "artifacts_created": 0,
-                    "revisions": 1,
-                    "summary": "Workflow failed unexpectedly.",
-                },
-            )
-        raise httpx.ReadTimeout("timed out waiting for API")
-
-    transport = httpx.MockTransport(handler)
-
-    out_buf, err_buf = io.StringIO(), io.StringIO()
-    rc = job_runner_main(
-        ["--workflow", "news_scout"],
-        environ={
-            "OUTSIDE_IN_API_BASE_URL": "http://outside-in-api",
-            "OUTSIDE_IN_JOB_TIMEOUT_S": "540",
-        },
-        transport=transport,
-        stdout=out_buf,
-        stderr=err_buf,
-    )
-    assert rc == 0
-    assert err_buf.getvalue() == ""
-    log_lines = [json.loads(line) for line in out_buf.getvalue().strip().splitlines()]
-    assert log_lines[0]["event"] == "workflow_trigger_started"
-    assert log_lines[0]["timeout_seconds"] == 540.0
-    assert log_lines[-1]["event"] == "workflow_completed"
-    assert log_lines[-1]["run_id"] == "run-news-123"
-    assert log_lines[-1]["artifacts_created"] == 5
-    assert captured_requests[0]["url"] == "http://outside-in-api/api/workflows/news_scout/run"
-
-    out_buf, err_buf = io.StringIO(), io.StringIO()
-    rc = job_runner_main(
-        ["--workflow", "research_author"],
-        environ={"OUTSIDE_IN_API_BASE_URL": "http://outside-in-api"},
-        transport=transport,
-        stdout=out_buf,
-        stderr=err_buf,
-    )
-    assert rc == 1
-    err_text = err_buf.getvalue()
-    assert "super-secret-jwt-token-999" not in err_text
-    assert "leak-me-not" not in err_text
-    err_event = json.loads(err_text.strip().splitlines()[-1])
-    assert err_event["event"] == "workflow_http_error"
-    assert err_event["status_code"] == 503
-
-    out_buf, err_buf = io.StringIO(), io.StringIO()
-    rc = job_runner_main(
-        ["--workflow", "trusted_site_scout"],
-        environ={"OUTSIDE_IN_API_BASE_URL": "http://outside-in-api"},
-        transport=transport,
-        stdout=out_buf,
-        stderr=err_buf,
-    )
-    assert rc == 1
-    assert json.loads(err_buf.getvalue().strip().splitlines()[-1])["event"] == "workflow_failed"
-
-    out_buf, err_buf = io.StringIO(), io.StringIO()
-    rc = job_runner_main(
-        ["--workflow", "feedback_provider"],
-        environ={"OUTSIDE_IN_API_BASE_URL": "http://outside-in-api"},
-        transport=transport,
-        stdout=out_buf,
-        stderr=err_buf,
-    )
-    assert rc == 1
-    assert json.loads(err_buf.getvalue().strip().splitlines()[-1])["event"] == "workflow_request_failed"
-
-    assert (
-        job_runner_main(
-            ["--workflow", "news_scout"],
-            environ={},
-            transport=transport,
-            stdout=io.StringIO(),
-            stderr=io.StringIO(),
-        )
-        == 2
-    )
-    assert (
-        job_runner_main(
-            ["--workflow", "bogus_workflow"],
-            environ={"OUTSIDE_IN_API_BASE_URL": "http://outside-in-api"},
-            transport=transport,
-            stdout=io.StringIO(),
-            stderr=io.StringIO(),
-        )
-        == 2
-    )
-    assert (
-        job_runner_main(
-            ["--workflow", "news_scout", "--timeout", "900"],
-            environ={"OUTSIDE_IN_API_BASE_URL": "http://outside-in-api"},
-            transport=transport,
-            stdout=io.StringIO(),
-            stderr=io.StringIO(),
-        )
-        == 2
-    )
-    assert (
-        job_runner_main(
-            ["--workflow", "podcast_producer"],
-            environ={
-                "OUTSIDE_IN_API_BASE_URL": "http://outside-in-api",
-                "OUTSIDE_IN_JOB_TIMEOUT_S": "840",
-            },
-            transport=transport,
-            stdout=io.StringIO(),
-            stderr=io.StringIO(),
-        )
-        == 0
-    )
-    assert (
-        job_runner_main(
-            ["--workflow", "podcast_producer", "--timeout", "901"],
-            environ={"OUTSIDE_IN_API_BASE_URL": "http://outside-in-api"},
-            transport=transport,
-            stdout=io.StringIO(),
-            stderr=io.StringIO(),
-        )
-        == 2
-    )
 
 
 @pytest.mark.asyncio
