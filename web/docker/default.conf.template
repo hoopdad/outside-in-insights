@@ -18,7 +18,10 @@ server {
 
     add_header X-Content-Type-Options nosniff always;
     add_header X-Frame-Options DENY always;
-    add_header Referrer-Policy no-referrer always;
+    # ACA Built-in Entra Auth (Easy Auth) enforces CSRF protection on cookie-authenticated
+    # browser POST requests by verifying a same-origin Referer header; `same-origin` satisfies
+    # that check while still sending no Referer on any cross-origin navigation or request.
+    add_header Referrer-Policy same-origin always;
     add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'" always;
 
     location = /health {
@@ -26,10 +29,34 @@ server {
         return 200 '{"status":"ok"}';
     }
 
+    # nginx drops inherited server-level add_header directives whenever a location defines
+    # its own add_header, so every non-/api/ location with Cache-Control repeats all four
+    # security headers below.
     location = /version {
         default_type application/json;
         add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options DENY always;
+        add_header Referrer-Policy same-origin always;
+        add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'" always;
         alias /usr/share/nginx/html/version.json;
+    }
+
+    location = /index.html {
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options DENY always;
+        add_header Referrer-Policy same-origin always;
+        add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'" always;
+    }
+
+    location /assets/ {
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options DENY always;
+        add_header Referrer-Policy same-origin always;
+        add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'" always;
     }
 
     location /api/ {

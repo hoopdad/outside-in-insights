@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2570,3 +2571,142 @@ def test_api_status_foundry_tracing_reports_status_without_leaking_secrets(
             "capture_content",
             "detail",
         }
+
+
+def _strip_nginx_comments(conf: str) -> str:
+    """Remove `#` comments outside quoted strings so directives and braces parse cleanly."""
+    out: list[str] = []
+    in_quote: str | None = None
+    i = 0
+    n = len(conf)
+    while i < n:
+        ch = conf[i]
+        if in_quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(conf[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+        elif ch in ("'", '"'):
+            in_quote = ch
+            out.append(ch)
+            i += 1
+        elif ch == "#":
+            while i < n and conf[i] != "\n":
+                i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _parse_nginx_location_blocks(conf: str) -> dict[str, str]:
+    """Extract `{location_target: body}` pairs using quote-aware brace matching."""
+    cleaned = _strip_nginx_comments(conf)
+    blocks: dict[str, str] = {}
+    pattern = re.compile(r"(?m)^\s*location\s+([^{;]+?)\s*\{")
+    pos = 0
+    while True:
+        match = pattern.search(cleaned, pos)
+        if match is None:
+            break
+        target = " ".join(match.group(1).split())
+        assert target not in blocks, f"Duplicate nginx location block: {target}"
+        body_start = match.end()
+        depth = 1
+        in_quote: str | None = None
+        i = body_start
+        n = len(cleaned)
+        while i < n and depth > 0:
+            ch = cleaned[i]
+            if in_quote is not None:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+            elif ch in ("'", '"'):
+                in_quote = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            i += 1
+        assert depth == 0, f"Unclosed nginx location block: {target}"
+        blocks[target] = cleaned[body_start : i - 1]
+        pos = i
+    return blocks
+
+
+def test_same_origin_referrer_policy_supports_aca_easy_auth_post_csrf(
+    client: TestClient,
+) -> None:
+    container: AppContainer = client.app.state.container
+    notif = UserNotification(
+        id="notif-referrer-check",
+        kind="instruction_updated",
+        agent_name="research_author",
+        title="Research Author instructions refined",
+        message="Auto-refined instruction rule.",
+        addendum_id="addendum-ref-check",
+    )
+    asyncio.run(container.storage.save_notification(notif))
+
+    status_res = client.get("/api/status")
+    assert status_res.status_code == 200
+    assert status_res.headers.get("referrer-policy") == "same-origin"
+
+    ack_res = client.post("/api/notifications/notif-referrer-check/acknowledge")
+    assert ack_res.status_code == 200
+    assert ack_res.headers.get("referrer-policy") == "same-origin"
+
+    nginx_conf = (
+        Path(__file__).resolve().parents[2] / "web" / "docker" / "default.conf.template"
+    ).read_text(encoding="utf-8")
+    assert "add_header Referrer-Policy same-origin always;" in nginx_conf
+    assert "Referrer-Policy no-referrer" not in nginx_conf
+
+    csp_match = re.search(
+        r'(add_header Content-Security-Policy\s+"[^"]+"\s+always;)',
+        _strip_nginx_comments(nginx_conf),
+    )
+    assert csp_match is not None
+
+    location_blocks = _parse_nginx_location_blocks(nginx_conf)
+    assert "= /index.html" in location_blocks
+    index_block = location_blocks["= /index.html"]
+    assert 'add_header Cache-Control "no-cache" always;' in index_block
+    assert "add_header Referrer-Policy same-origin always;" in index_block
+
+    assert "/assets/" in location_blocks
+    assets_block = location_blocks["/assets/"]
+    assert "try_files $uri =404;" in assets_block
+    assert (
+        'add_header Cache-Control "public, max-age=31536000, immutable" always;'
+        in assets_block
+    )
+
+    required_security_headers = (
+        "add_header X-Content-Type-Options nosniff always;",
+        "add_header X-Frame-Options DENY always;",
+        "add_header Referrer-Policy same-origin always;",
+        csp_match.group(1),
+    )
+    checked_header_locations: list[str] = []
+    for target, body in location_blocks.items():
+        if target == "/api/" or target.endswith(" /api/"):
+            continue
+        if not re.search(r"\badd_header\b", body):
+            continue
+        checked_header_locations.append(target)
+        for header_directive in required_security_headers:
+            assert header_directive in body, (
+                f"nginx location {target!r} defines add_header and must repeat "
+                f"{header_directive!r} to preserve server-level security headers"
+            )
+    assert {"= /version", "= /index.html", "/assets/"}.issubset(
+        checked_header_locations
+    )

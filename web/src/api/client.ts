@@ -40,6 +40,10 @@ export class ApiError extends Error {
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
+    credentials: init?.credentials ?? "same-origin",
+    // Keep same-origin Referer on API calls so ACA Built-in Entra Auth (Easy Auth)
+    // CSRF checks accept browser POST mutations while never leaking Referer cross-origin.
+    referrerPolicy: init?.referrerPolicy ?? "same-origin",
     headers: {
       Accept: "application/json",
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
@@ -49,28 +53,30 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     let detail = `Request failed with status ${response.status}`;
-    try {
-      const data = (await response.json()) as { detail?: unknown; message?: unknown };
-      if (typeof data.detail === "string" && data.detail.trim()) {
-        detail = data.detail;
-      } else if (Array.isArray(data.detail) && data.detail.length > 0) {
-        const msgs = data.detail
-          .map((item) =>
-            item && typeof item === "object" && "msg" in item && typeof item.msg === "string"
-              ? item.msg
-              : "",
-          )
-          .filter(Boolean);
-        if (msgs.length > 0) {
-          detail = msgs.join("; ");
+    const rawText = await response.text().catch(() => "");
+    if (rawText.trim()) {
+      try {
+        const data = JSON.parse(rawText) as { detail?: unknown; message?: unknown };
+        if (typeof data.detail === "string" && data.detail.trim()) {
+          detail = data.detail;
+        } else if (Array.isArray(data.detail) && data.detail.length > 0) {
+          const msgs = data.detail
+            .map((item) =>
+              item && typeof item === "object" && "msg" in item && typeof item.msg === "string"
+                ? item.msg
+                : "",
+            )
+            .filter(Boolean);
+          if (msgs.length > 0) {
+            detail = msgs.join("; ");
+          }
+        } else if (typeof data.message === "string" && data.message.trim()) {
+          detail = data.message;
+        } else {
+          detail = rawText.trim();
         }
-      } else if (typeof data.message === "string" && data.message.trim()) {
-        detail = data.message;
-      }
-    } catch {
-      const text = await response.text().catch(() => "");
-      if (text.trim()) {
-        detail = text.trim();
+      } catch {
+        detail = rawText.trim();
       }
     }
     throw new ApiError(response.status, detail);
