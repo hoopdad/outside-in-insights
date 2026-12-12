@@ -184,6 +184,34 @@ function Resolve-NpmRegistry {
     return $trimmed
 }
 
+function Merge-PublicAzureNoProxy {
+    param([string]$ExistingNoProxy = '')
+
+    $required = @(
+        'login.microsoftonline.com',
+        'login.live.com',
+        'login.windows.net',
+        'management.azure.com',
+        'graph.microsoft.com',
+        'localhost',
+        '127.0.0.1'
+    )
+    $entries = [System.Collections.Generic.List[string]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($part in ($ExistingNoProxy -split ',')) {
+        $trimmed = $part.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($trimmed) -and $seen.Add($trimmed)) {
+            $entries.Add($trimmed)
+        }
+    }
+    foreach ($hostEntry in $required) {
+        if ($seen.Add($hostEntry)) {
+            $entries.Add($hostEntry)
+        }
+    }
+    return ($entries -join ',')
+}
+
 function Assert-ToolAvailable {
     param([Parameter(Mandatory)][string]$Name)
     $cmd = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -705,10 +733,17 @@ try {
             Push-Location $HostedDir
             $oldHttpsProxy = $env:HTTPS_PROXY
             $oldAllProxy = $env:ALL_PROXY
+            $oldNoProxy = $env:NO_PROXY
+            $oldNoProxyLower = $env:no_proxy
             try {
                 if (-not [string]::IsNullOrWhiteSpace($SocksProxy)) {
                     $env:HTTPS_PROXY = $SocksProxy
                     $env:ALL_PROXY = $SocksProxy
+                    $effectiveNoProxy = Merge-PublicAzureNoProxy -ExistingNoProxy $(
+                        if (-not [string]::IsNullOrWhiteSpace($oldNoProxy)) { $oldNoProxy } else { $oldNoProxyLower }
+                    )
+                    $env:NO_PROXY = $effectiveNoProxy
+                    $env:no_proxy = $effectiveNoProxy
                 }
                 & $azdExe deploy --no-prompt
                 if ($LASTEXITCODE -ne 0) { throw "azd deploy failed ($LASTEXITCODE)" }
@@ -726,6 +761,18 @@ try {
                 }
                 else {
                     $env:ALL_PROXY = $oldAllProxy
+                }
+                if ([string]::IsNullOrEmpty($oldNoProxy)) {
+                    Remove-Item Env:NO_PROXY -ErrorAction SilentlyContinue
+                }
+                else {
+                    $env:NO_PROXY = $oldNoProxy
+                }
+                if ([string]::IsNullOrEmpty($oldNoProxyLower)) {
+                    Remove-Item Env:no_proxy -ErrorAction SilentlyContinue
+                }
+                else {
+                    $env:no_proxy = $oldNoProxyLower
                 }
                 Pop-Location
             }
