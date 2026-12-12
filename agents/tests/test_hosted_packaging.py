@@ -73,7 +73,6 @@ def test_hosted_packager_builds_verifies_and_detects_tampering(work_dir: Path) -
         assert (dist_dir / wf / "manifest.json").is_file()
         assert (dist_dir / wf / "outside_in_agents" / "eval.py").is_file()
         assert (dist_dir / wf / "outside_in_agents" / "helpers" / "hosted_entrypoint.py").is_file()
-        assert (dist_dir / wf / "outside_in_agents" / "helpers" / "job_runner.py").is_file()
 
     assert packager.check_packages(repo_root, dist_dir=dist_dir, require_dist=True) == []
 

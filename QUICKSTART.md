@@ -16,7 +16,7 @@ Practical guide to running **Outside-in Insights** locally with **Microsoft Foun
 | **Azure CLI (`az`)** | Latest | Entra ID login (`az login`) for local Foundry execution and Azure deployment |
 | **Terraform** | >= 1.9.0 | Infrastructure provisioning (`infra/`, Option 3) |
 | **Docker** | Latest | Building and pushing container images (`api/Dockerfile`, `web/Dockerfile`, Option 3) |
-| **Azure Developer CLI (`azd`)** | >= 1.34.2 + `azure.ai.agents` (`>= 1.0.0-beta.18`) | Optional packaging and deployment of the 4 Foundry Hosted Agents (`hosted/`, Option 3) |
+| **Azure Developer CLI (`azd`)** | >= 1.34.2 + `azure.ai.agents` (`>= 1.0.0-beta.18`) | Packaging and deployment of the 5 dual-protocol Foundry Hosted Agents (`hosted/`, Option 3) |
 
 ### Optional Corporate Package Registry Configuration (Never Committed)
 
@@ -85,7 +85,7 @@ Key local configuration choices:
 
 - **`OUTSIDE_IN_AGENT_MODE=real`** is the default; `outside-in-api` validates your Microsoft Foundry endpoints during startup and fails fast if required endpoints are missing or still contain `<placeholder>` values.
 - **Local vs. Azure Blob storage:** Keep `OUTSIDE_IN_STORAGE_MODE=local` for fast local state under gitignored `.local-data/`, or set `OUTSIDE_IN_STORAGE_MODE=azure_blob` and configure `OUTSIDE_IN_STORAGE_ACCOUNT_URL`, `OUTSIDE_IN_STORAGE_CONTAINER`, and `OUTSIDE_IN_STORAGE_RESOURCE_ID` to share state in Azure Storage via Entra ID RBAC.
-- **In-process vs. Hosted Agents:** Keep `OUTSIDE_IN_WORKFLOW_BACKEND=local` to execute the four Microsoft Agent Framework workflows in-process against your Foundry LLMs, or set `OUTSIDE_IN_WORKFLOW_BACKEND=hosted` (requires `OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT`) to invoke your deployed Foundry Hosted Agents.
+- **In-process vs. Hosted Agents:** Keep `OUTSIDE_IN_WORKFLOW_BACKEND=local` to execute the five Microsoft Agent Framework workflows in-process against your Foundry LLMs, or set `OUTSIDE_IN_WORKFLOW_BACKEND=hosted` (requires `OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT`) to invoke your deployed Foundry Hosted Agents.
 - **Optional Foundry IQ / Web IQ:** Populate `OUTSIDE_IN_SEARCH_ENDPOINT` (and knowledge source/base names in `.env`) to enable live Foundry IQ and Web IQ synchronization from your local session.
 
 Install Python and frontend dependencies (honoring your local `pip.ini` and `~/.npmrc`):
@@ -122,16 +122,16 @@ npm run dev
 ### 4. Explore the App at `http://localhost:5173`
 
 - **Today's News** (landing view):
-  - Starts with **zero seeded demo articles** (initialization seeds only **Owner Goals** and initial **trusted Web IQ sites**). Trigger **News Scout** followed by **Research Author** from the Goals & Workflows drawer (or let the scheduled Azure Container Apps Jobs run in Azure) to author live briefs.
+  - Starts with **zero seeded demo articles** (initialization seeds only **Owner Goals** and initial **trusted Web IQ sites**). Trigger **News Scout** followed by **Research Author** from the Goals & Workflows drawer (or let **Microsoft Foundry Routines** run on their `*/5 * * * *` UTC schedule in Azure) to author live briefs.
   - Browse live research articles in reverse chronological order with blog-style pagination and a highlighted **Top Story** (ranked by breadth of impact and novelty).
   - Switch each brief across the 4-tab attribution view: **2 Sentences** (summary), **2 Paragraphs** (overview), **2 Pages** (deep dive with cross-article connections), and **References** (grounded source URLs and citations).
   - Check the **3-day unreachable site alert** banner whenever a trusted source fails connectivity checks for three consecutive days (News Scout pauses retries until the owner acts).
   - Click the collapsed feedback icon on any article card—or use the permanently expanded single-turn **"Feedback for Outside-in"** card at the bottom—and press **Enter** to submit feedback. The Feedback Provider validates inclusion against core goals using `gpt-6.2-sol` + `Microsoft-Decision-1.1` and returns a 1-paragraph impact assessment.
 - **Trusted Sites**:
-  - Review active domains configured in **Web IQ** alongside candidate domains discovered by **Trusted Source Scout** (screened for goal relevance, AI-slop, and plagiarism).
+  - Review active domains configured in **Web IQ** (`allowed_domains`) alongside candidate domains discovered by **Trusted Source Scout** (screened for goal relevance, AI-slop risk, and paraphrased plagiarism via **Microsoft Decision 1.1** `assess_candidate_quality_with_decision` backed by a deterministic 5-gram verbatim overlap floor).
   - Use **Include / Exclude** to approve or reject domains (inclusions sync into Web IQ when configured) and submit per-site or ad-hoc feedback.
 - **Goals, Addendums & Workflows Drawer** (header button):
-  - Edit owner goals and preferred language, inspect active per-agent feedback addendum rules persisted in storage, and trigger any of the four MAF workflows on demand.
+  - Edit owner goals and preferred language, inspect active per-agent feedback addendum rules persisted in storage, and trigger any of the five MAF workflows on demand.
   - Use the header accessibility controls to toggle **Light / Dark / High-Contrast**, text size (**Standard / Large / X-Large**), and **Reduced Motion**.
 
 ---
@@ -153,7 +153,7 @@ Optional skip flags for faster inner-loop iterations: `-SkipWeb`, `-SkipPython`,
 | **Secret & Public-Repo Hygiene** | `scripts/Test-SecretHygiene.ps1` | Zero private keys, tokens, SAS/storage keys, personal user paths, private RFC 1918 IPs, real subscription GUID paths, or local blocklist matches |
 | **No GitHub Actions** | `.github/workflows` check | Enforces local-only CI/CD policy |
 | **Python Lint & Format** | `ruff check` + `ruff format --check` | Style and lint across `agents/`, `api/`, `hosted/`, and `scripts/` |
-| **Python Unit & API Tests** | `pytest` (`agents/tests`, `api/tests`) | All 4 MAF workflows, `Decision-1.1` evaluator loop, Web IQ/crawler logic, SSRF guards, and FastAPI routes using isolated deterministic mock fixtures |
+| **Python Unit & API Tests** | `pytest` (`agents/tests`, `api/tests`) | All 5 MAF workflows, `Decision-1.1` evaluator & candidate quality vetting, Web IQ/crawler logic, SSRF guards, and FastAPI routes using isolated deterministic mock fixtures |
 | **Hosted Package Integrity** | `python hosted/build_hosted_packages.py --check` | Template hygiene (`azure.yaml.template`), workflow entrypoints, and SHA256 `manifest.json` integrity |
 | **Python Dependency & CVE Check** | `pip check` + `pip-audit` | Dependency resolution consistency and known Python CVEs |
 | **Web TypeScript Check** | `npm run typecheck` (`tsc --noEmit`) | Strict TypeScript compilation |
@@ -211,7 +211,7 @@ The script pins immutable image digests, applies Terraform, and saves release ev
 under gitignored `.local-data\releases\`.
 After apply, it waits up to 300 seconds per app for Azure's latest revision to
 become ready (`-RevisionReadyTimeoutSeconds` overrides the timeout), then checks
-the exact deployed digests, job schedules, and Entra enforcement. A readiness
+the exact deployed digests, Foundry Routines schedules, and Entra enforcement. A readiness
 timeout fails verification without repeating the deployment.
 
 For the existing private lab, `PrivateVm` builds natively on the existing AMD64
@@ -260,19 +260,13 @@ api_image = "<your-acr-name>.azurecr.io/outside-in/api@sha256:<api-digest>"
 web_image = "<your-acr-name>.azurecr.io/outside-in/web@sha256:<web-digest>"
 ```
 
-Re-apply Terraform to switch both Container Apps from the bootstrap placeholder (port `80`) to the hardened non-root containers (API `:8000`, Web `:8080`) with `/health` readiness probes enabled, and to provision the four **Scheduled Azure Container Apps Jobs** (`infra/jobs.tf`, reusing `api_image` with zero Public IPs and zero extra images):
-
-- **News Scout** (`news-scout-job`): `* * * * *` (every minute, max 1 item/run, idle exits `0`)
-- **Research Author** (`research-author-job`): `* * * * *` (every minute, max 1 item/run, idle exits `0`)
-- **Trusted Source Scout** (`site-scout-job`): `* * * * *` (every minute, max 1 candidate/run, idle exits `0`)
-- **Podcast Producer** (`podcast-producer-job`): `0 8 * * 0` (weekly Sundays at 08:00 UTC)
-- *(**Feedback Provider** runs event-driven on owner UI submissions; customize `enable_scheduled_jobs` and the `*_cron` variables in `infra/terraform.tfvars`.)*
+Re-apply Terraform to switch both Container Apps from the bootstrap placeholder (port `80`) to the hardened non-root containers (API `:8000`, Web `:8080`) with `/health` readiness probes enabled:
 
 ```powershell
 pwsh -NoProfile -File .\scripts\Deploy-OutsideInLab.ps1 -Step Terraform
 ```
 
-### Step 4 — Provision Foundry IQ & Web IQ Knowledge Sources and Bases
+### Step 4 — Provision Offline Foundry IQ Research Knowledge Source & Base
 
 Run the idempotent Entra ID provisioner (`AzureCliCredential` by default, or `--auth-mode managed-identity` on an Azure host). If your AI Search service is behind a Private Endpoint and you are running from outside the VNet, include the optional `--proxy` flag (HTTP or SOCKS5 proxy URL); omit `--proxy` when running directly from a VNet-connected host:
 
@@ -289,18 +283,15 @@ python scripts/Provision-FoundryIQ.py `
 
 This creates or updates:
 
-- **`outside-in-blob-ks`** (`kind: "azureBlob"`) + **`outside-in-research-kb`** (`outputMode: "extractiveData"`) for the offline Research Author.
-- **`outside-in-web-iq`** (`kind: "web"`) + **`outside-in-web-kb`** (`outputMode: "answerSynthesis"`) for News Scout and Trusted Source Scout over Private Link.
+- **`outside-in-blob-ks`** (`kind: "azureBlob"`) + **`outside-in-research-kb`** (`outputMode: "extractiveData"`) exclusively for the strictly offline Research Author. *(Legacy Foundry IQ `web` knowledge source/base `outside-in-web-iq` / `outside-in-web-kb` are retired in favor of direct Foundry Responses API `web_search` over Private Link.)*
 
-> **Important Knowledge Base Settings:**
-> 1. Web IQ knowledge bases (`kind: "web"`) require `outputMode: "answerSynthesis"` (configured automatically by `Provision-FoundryIQ.py`).
-> 2. Assign a sufficient-capacity KB planning model such as `gpt-4.1` (`--kb-model-deployment gpt-4.1`) to avoid query-planning throttling.
+> **Important Knowledge Base Setting:** Assign a sufficient-capacity KB planning model such as `gpt-4.1` (`--kb-model-deployment gpt-4.1`) to avoid query-planning throttling.
 
-### Step 5 — Package & Deploy the 4 Foundry Hosted Agents (Optional)
+### Step 5 — Deploy the 5 Dual-Protocol Foundry Hosted Agents & Provision Microsoft Foundry Routines
 
-By default `outside-in-api` runs the four MAF workflows in-process (`workflow_backend = "local"`). To run them as standalone **Foundry Hosted Agents** (`python_3_14`, protocol `invocations` `2.0.0`):
+Scheduled automation runs natively in **Microsoft Foundry Routines** (`scripts/Provision-FoundryRoutines.py`), invoking the five dual-protocol **Foundry Hosted Agents** (`python_3_14`, supporting both `responses` `2.0.0` for Foundry Routines and `invocations` `2.0.0` for synchronous API dispatch) via `invoke_agent_responses_api` in non-blocking **Responses background mode**. Background mode immediately acknowledges the routine dispatch and executes the workflow asynchronously so 30–370s active runs never hit Foundry Routines' 30-second downstream HTTP timeout.
 
-1. Stage all four deterministic source bundles and SHA256 manifests under `hosted/dist/`:
+1. Stage all five deterministic source bundles and SHA256 manifests under `hosted/dist/`:
    ```powershell
    python hosted/build_hosted_packages.py
    ```
@@ -311,10 +302,28 @@ By default `outside-in-api` runs the four MAF workflows in-process (`workflow_ba
    azd deploy
    Pop-Location
    ```
-4. Add the four Hosted Agent managed identity principal IDs to `hosted_agent_identities` and set `workflow_backend = "hosted"` in `infra/terraform.tfvars`, then re-apply:
+4. Add the five Hosted Agent managed identity principal IDs to `hosted_agent_identities` and set `workflow_backend = "hosted"` in `infra/terraform.tfvars`, then re-apply:
    ```powershell
    pwsh -NoProfile -File .\scripts\Deploy-OutsideInLab.ps1 -Step Terraform
    ```
+5. Provision and verify the four **Microsoft Foundry Routines** (`api-version=v1`, Entra ID auth; omit `--socks-proxy` when running inside the VNet):
+   ```powershell
+   python scripts/Provision-FoundryRoutines.py `
+     --project-endpoint "https://<your-foundry-account>.services.ai.azure.com/api/projects/<your-project>" `
+     --mode apply `
+     --socks-proxy "socks5h://127.0.0.1:<port>"   # Optional: omit when running directly inside the VNet
+
+   python scripts/Provision-FoundryRoutines.py `
+     --project-endpoint "https://<your-foundry-account>.services.ai.azure.com/api/projects/<your-project>" `
+     --mode verify `
+     --socks-proxy "socks5h://127.0.0.1:<port>"
+   ```
+   This configures the sole scheduled triggers (`*/5 * * * *` is Foundry Routines' 5-minute platform minimum interval):
+   - **News Scout** (`outside-in-news-scout-routine`): `*/5 * * * *` UTC (max 1 due goal facet/run, 24h facet cooldown, clean idle no-op)
+   - **Research Author** (`outside-in-research-author-routine`): `*/5 * * * *` UTC (offline clustering of 1 sweep or drafting max 1 development/run, clean idle no-op)
+   - **Trusted Source Scout** (`outside-in-trusted-site-scout-routine`): `*/5 * * * *` UTC (max 1 candidate domain/run with Decision-1.1 quality vetting, 24h cooldown, clean idle no-op)
+   - **Podcast Producer** (`outside-in-podcast-producer-routine`): `0 8 * * 0` UTC (weekly Sundays at 08:00 UTC)
+   - *(**Feedback Provider** runs event-driven on owner UI submissions.)*
 
 ### Step 6 — Configure Private Network Access & Verify the App
 

@@ -343,60 +343,6 @@ variable "app_insights_name" {
 }
 
 # ---------------------------------------------------------------------------
-# Scheduled Container Apps Jobs (UTC Cron)
-# ---------------------------------------------------------------------------
-
-variable "enable_scheduled_jobs" {
-  description = "Provision scheduled Azure Container Apps Jobs for News Scout (1-minute tick, max 1 due goal facet/run), Research Author (1-minute tick, offline clustering or drafting max 1 development/run), Trusted Source Scout (1-minute tick, max 1 candidate domain/run), and Weekly Podcast Producer (weekly Sundays top-7 re-rank + Trends to Watch) once api_image is set to a real application image."
-  type        = bool
-  default     = true
-}
-
-variable "news_scout_cron" {
-  description = "UTC 5-field cron expression for the scheduled News Scout Container Apps Job (default: every minute '* * * * *', executing at most 1 due owner goal facet per run with a 24h per-facet cooldown via Foundry Responses API web_search + open companion search, exiting cleanly when idle and guarded by a storage single-flight lease)."
-  type        = string
-  default     = "* * * * *"
-
-  validation {
-    condition     = length(regexall("\\S+", var.news_scout_cron)) == 5
-    error_message = "news_scout_cron must be a standard 5-field UTC cron expression (for example, \"* * * * *\")."
-  }
-}
-
-variable "research_author_cron" {
-  description = "UTC 5-field cron expression for the scheduled Research Author Container Apps Job (default: every minute '* * * * *', executing strictly offline clustering of a completed sweep or drafting at most 1 development per run from the Evidence Ledger + Foundry IQ Research KB, exiting cleanly when idle and guarded by a storage single-flight lease)."
-  type        = string
-  default     = "* * * * *"
-
-  validation {
-    condition     = length(regexall("\\S+", var.research_author_cron)) == 5
-    error_message = "research_author_cron must be a standard 5-field UTC cron expression (for example, \"* * * * *\")."
-  }
-}
-
-variable "trusted_site_scout_cron" {
-  description = "UTC 5-field cron expression for the scheduled Trusted Source Scout Container Apps Job (default: every minute '* * * * *', vetting at most 1 candidate domain per run from open companion search results and trusted outbound links with a 24h candidate cooldown, exiting cleanly when idle and guarded by a storage single-flight lease)."
-  type        = string
-  default     = "* * * * *"
-
-  validation {
-    condition     = length(regexall("\\S+", var.trusted_site_scout_cron)) == 5
-    error_message = "trusted_site_scout_cron must be a standard 5-field UTC cron expression (for example, \"* * * * *\")."
-  }
-}
-
-variable "podcast_producer_cron" {
-  description = "UTC 5-field cron expression for the scheduled Weekly Podcast Producer Container Apps Job (default: weekly Sundays at 08:00 UTC '0 8 * * 0', re-ranking the week's developments to the top 7 by novelty x breadth plus a citation-validated Trends to Watch closing segment)."
-  type        = string
-  default     = "0 8 * * 0"
-
-  validation {
-    condition     = length(regexall("\\S+", var.podcast_producer_cron)) == 5
-    error_message = "podcast_producer_cron must be a standard 5-field UTC cron expression (for example, \"0 8 * * 0\")."
-  }
-}
-
-# ---------------------------------------------------------------------------
 # Microsoft Entra ID Authentication (Web Container App — Enforced)
 # ---------------------------------------------------------------------------
 

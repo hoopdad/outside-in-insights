@@ -13,8 +13,8 @@
          resolves `@sha256:` digests, and updates `api_image` / `web_image` in gitignored `infra/terraform.tfvars`.
       7. Optionally deploys Foundry Hosted Agents (`azd deploy` in `hosted/`) and applies idempotent
          Microsoft Foundry Routines (`scripts/Provision-FoundryRoutines.py`) when `workflow_backend = "hosted"`.
-      8. Runs Terraform plan/apply via `scripts/Deploy-OutsideInLab.ps1` (updating ACA apps and scheduled ACA Jobs)
-         and verifies apps, jobs, Entra auth, and Foundry Routines (`--mode verify --json`).
+      8. Runs Terraform plan/apply via `scripts/Deploy-OutsideInLab.ps1` (updating ACA apps)
+         and verifies apps, zero remaining retired ACA Jobs, Entra auth, and Foundry Routines (`--mode verify --json`).
       9. Optionally verifies live `/health` and `/api/status` (direct or via `-SocksProxy` Bastion tunnel) and
          writes a durable non-secret release record under gitignored `.local-data/releases/`.
 
@@ -354,14 +354,15 @@ function Get-AzureDeploymentEvidence {
         [string]$FoundryProjectEndpoint = '',
         [string]$SocksProxy = ''
     )
-    $base = "https://management.azure.com/subscriptions/$SubscriptionId/resourceGroups/$($Outputs.resource_group_name.value)/providers/Microsoft.App"
+    $resourceGroup = $Outputs.resource_group_name.value
+    $base = "https://management.azure.com/subscriptions/$SubscriptionId/resourceGroups/$resourceGroup/providers/Microsoft.App"
     $tracingExpected = [bool]($Outputs.PSObject.Properties['foundry_tracing_enabled'] -and $null -ne $Outputs.foundry_tracing_enabled -and $Outputs.foundry_tracing_enabled.value -eq $true)
-    $evidence = [ordered]@{ apps = [ordered]@{}; jobs = [ordered]@{}; entra_auth_required = $false; foundry_tracing_enabled = $false }
+    $evidence = [ordered]@{ apps = [ordered]@{}; retired_aca_jobs_remaining = 0; entra_auth_required = $false; foundry_tracing_enabled = $false }
     foreach ($kind in @('api', 'web')) {
         $name = $Outputs."${kind}_app_name".value
         $expectedImage = if ($kind -eq 'api') { $ApiImage } else { $WebImage }
         Write-Host "Waiting up to ${ReadinessTimeoutSeconds}s for the latest $kind revision to become ready..."
-        $resourceId = "/subscriptions/$SubscriptionId/resourceGroups/$($Outputs.resource_group_name.value)/providers/Microsoft.App/containerApps/$name"
+        $resourceId = "/subscriptions/$SubscriptionId/resourceGroups/$resourceGroup/providers/Microsoft.App/containerApps/$name"
         & $AzExe resource wait --ids $resourceId --api-version 2024-03-01 `
             --custom 'properties.latestReadyRevisionName==properties.latestRevisionName' `
             --interval 5 --timeout $ReadinessTimeoutSeconds --only-show-errors
@@ -387,17 +388,18 @@ function Get-AzureDeploymentEvidence {
         }
         $evidence.apps[$kind] = $app
     }
-    foreach ($job in $Outputs.scheduled_job_names.value.PSObject.Properties) {
-        $json = & $AzExe rest --method get --url "$base/jobs/$($job.Value)?api-version=2024-03-01" `
-            --query '{state:properties.provisioningState,image:properties.template.containers[0].image,cron:properties.configuration.scheduleTriggerConfig.cronExpression,retry_limit:properties.configuration.replicaRetryLimit}' -o json
-        if ($LASTEXITCODE -ne 0) { throw "Cannot verify scheduled job $($job.Name)." }
-        $deployed = $json | ConvertFrom-Json
-        if ($deployed.state -ne 'Succeeded' -or $deployed.image -ne $ApiImage -or
-            $deployed.cron -ne $Outputs.scheduled_job_crons.value.($job.Name)) {
-            throw "Scheduled job $($job.Name) differs from the applied configuration."
-        }
-        $evidence.jobs[$job.Name] = $deployed
+    $remainingJobsJson = & $AzExe containerapp job list --subscription $SubscriptionId -g $resourceGroup `
+        --query "[?starts_with(name, 'outside-in-')].name" -o json
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot verify retired ACA Jobs cleanup.' }
+    $remainingJobsText = ($remainingJobsJson | Out-String).Trim()
+    if ([string]::IsNullOrWhiteSpace($remainingJobsText)) {
+        throw 'Cannot verify retired ACA Jobs cleanup: empty response.'
     }
+    $remainingJobs = @($remainingJobsText | ConvertFrom-Json | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($remainingJobs.Count -gt 0) {
+        throw "Retired ACA Jobs still exist in resource group '$resourceGroup': $($remainingJobs -join ', '). Remove them via Terraform before completing deployment."
+    }
+    $evidence.retired_aca_jobs_remaining = 0
     $webName = $Outputs.web_app_name.value
     $authJson = & $AzExe rest --method get --url "$base/containerApps/$webName/authConfigs/current?api-version=2024-03-01" `
         --query '{enabled:properties.platform.enabled,action:properties.globalValidation.unauthenticatedClientAction,aad_enabled:properties.identityProviders.azureActiveDirectory.enabled}' -o json
@@ -808,12 +810,12 @@ try {
         Write-Host "Foundry Routines apply skipped (workflow_backend='$workflowBackend', SkipFoundryRoutines=$SkipFoundryRoutines)."
     }
 
-    # 7. Apply Terraform (ACA apps + scheduled ACA Jobs)
+    # 7. Apply Terraform (ACA apps; scheduling is managed by Foundry Routines)
     $terraformApplied = $false
     $webFqdn = ''
     $azureEvidence = $null
     if (-not $SkipTerraform) {
-        Write-Step '7. Terraform Plan & Apply (ACA Apps + Scheduled ACA Jobs)'
+        Write-Step '7. Terraform Plan & Apply (ACA Apps)'
         $deployParams = @{
             Step       = if ($DryRun) { 'Plan' } else { 'Terraform' }
             TfVarsFile = $TfVarsFile
@@ -851,7 +853,7 @@ try {
                     -FoundryProjectEndpoint $verifiedEndpoint `
                     -SocksProxy $SocksProxy
                 $routineMsg = if ($verifyFoundryRoutines) { ', and Foundry Routines' } else { '' }
-                Write-Host "Verified ready app revisions, exact image digests, scheduled job configuration, Entra authentication$routineMsg." -ForegroundColor Green
+                Write-Host "Verified ready app revisions, exact image digests, zero remaining ACA Jobs, Entra authentication$routineMsg." -ForegroundColor Green
             }
             finally {
                 Pop-Location

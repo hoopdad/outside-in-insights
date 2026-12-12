@@ -286,36 +286,46 @@ def create_app(
             },
             "schedules": {
                 "news_scout": {
-                    "cron": "* * * * *",
+                    "cron": "*/5 * * * *",
                     "timezone": "UTC",
                     "label": (
-                        "Every 1 min tick (max 1 due goal facet/run, 24h facet cooldown "
-                        "across allowed_domains + open companion search)"
+                        "Every 5 min via Foundry Routine outside-in-news-scout-routine "
+                        "(max 1 due goal facet/run, 24h facet cooldown across "
+                        "allowed_domains + open companion search)"
                     ),
                 },
                 "research_author": {
-                    "cron": "* * * * *",
+                    "cron": "*/5 * * * *",
                     "timezone": "UTC",
                     "label": (
-                        "Every 1 min tick (offline clustering per sweep or drafting "
-                        "1 development/run via Storage + Foundry IQ Research KB)"
+                        "Every 5 min via Foundry Routine outside-in-research-author-routine "
+                        "(offline clustering per sweep or drafting max 1 unit/run "
+                        "via Storage + Foundry IQ Research KB)"
                     ),
                 },
                 "trusted_site_scout": {
-                    "cron": "* * * * *",
+                    "cron": "*/5 * * * *",
                     "timezone": "UTC",
                     "label": (
-                        "Every 1 min tick (max 1 companion/outbound candidate "
-                        "domain/run, 24h cooldown)"
+                        "Every 5 min via Foundry Routine outside-in-trusted-site-scout-routine "
+                        "(max 1 companion/outbound candidate domain/run with "
+                        "Decision-1.1 quality vetting, 24h cooldown)"
                     ),
                 },
                 "podcast_producer": {
                     "cron": "0 8 * * 0",
                     "timezone": "UTC",
                     "label": (
-                        "Weekly Sun 08:00 UTC (re-rank week's developments to top 7 "
-                        "+ citation-validated Trends to Watch)"
+                        "Weekly Sun 08:00 UTC via Foundry Routine "
+                        "outside-in-podcast-producer-routine "
+                        "(re-rank week's developments to top 7 + citation-validated "
+                        "Trends to Watch)"
                     ),
+                },
+                "feedback_provider": {
+                    "cron": "event-driven",
+                    "timezone": "UTC",
+                    "label": "Event-driven (owner UI feedback submissions)",
                 },
             },
             "foundry_iq_health": iq_health,

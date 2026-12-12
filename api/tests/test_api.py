@@ -215,14 +215,30 @@ def test_health_version_and_status(client: TestClient) -> None:
     assert tracing["source"] == "none"
     assert "InstrumentationKey" not in json.dumps(body)
 
-    assert body["schedules"]["news_scout"]["cron"] == "* * * * *"
+    assert body["schedules"]["news_scout"]["cron"] == "*/5 * * * *"
+    assert "outside-in-news-scout-routine" in body["schedules"]["news_scout"]["label"]
     assert "24h facet cooldown" in body["schedules"]["news_scout"]["label"]
-    assert body["schedules"]["trusted_site_scout"]["cron"] == "* * * * *"
+    assert body["schedules"]["trusted_site_scout"]["cron"] == "*/5 * * * *"
+    assert (
+        "outside-in-trusted-site-scout-routine"
+        in body["schedules"]["trusted_site_scout"]["label"]
+    )
     assert "companion/outbound" in body["schedules"]["trusted_site_scout"]["label"]
-    assert body["schedules"]["research_author"]["cron"] == "* * * * *"
+    assert "Decision-1.1" in body["schedules"]["trusted_site_scout"]["label"]
+    assert body["schedules"]["research_author"]["cron"] == "*/5 * * * *"
+    assert (
+        "outside-in-research-author-routine"
+        in body["schedules"]["research_author"]["label"]
+    )
     assert "offline clustering" in body["schedules"]["research_author"]["label"]
     assert body["schedules"]["podcast_producer"]["cron"] == "0 8 * * 0"
+    assert (
+        "outside-in-podcast-producer-routine"
+        in body["schedules"]["podcast_producer"]["label"]
+    )
     assert "Trends to Watch" in body["schedules"]["podcast_producer"]["label"]
+    assert body["schedules"]["feedback_provider"]["cron"] == "event-driven"
+    assert "owner UI" in body["schedules"]["feedback_provider"]["label"]
     assert "system_health" in body
     assert isinstance(body["system_health"]["eval_trends"], list)
     for metric_key in (
@@ -835,10 +851,11 @@ def test_real_mode_startup_seeds_zero_demo_articles_and_healthy_web_iq_sites(
             status_body["integrations"]["hosted_agents"]["podcast_producer"]
             == "outside-in-podcast-producer"
         )
-        assert status_body["schedules"]["news_scout"]["cron"] == "* * * * *"
-        assert status_body["schedules"]["trusted_site_scout"]["cron"] == "* * * * *"
-        assert status_body["schedules"]["research_author"]["cron"] == "* * * * *"
+        assert status_body["schedules"]["news_scout"]["cron"] == "*/5 * * * *"
+        assert status_body["schedules"]["trusted_site_scout"]["cron"] == "*/5 * * * *"
+        assert status_body["schedules"]["research_author"]["cron"] == "*/5 * * * *"
         assert status_body["schedules"]["podcast_producer"]["cron"] == "0 8 * * 0"
+        assert status_body["schedules"]["feedback_provider"]["cron"] == "event-driven"
         assert status_body["system_health"]["active_trusted_sites"] == 10
         assert status_body["unacknowledged_notifications"] == 0
 
