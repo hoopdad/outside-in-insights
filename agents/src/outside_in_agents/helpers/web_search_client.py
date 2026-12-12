@@ -34,6 +34,7 @@ from outside_in_agents.helpers.citation_validator import (
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_llm import extract_json_object
 from outside_in_agents.helpers.models import CompanionCandidateRecord, EvidenceRecord
+from outside_in_agents.helpers.observability import set_span_attributes, start_genai_span
 from outside_in_agents.helpers.web_crawler import UnsafeUrlError, validate_public_url
 
 logger = logging.getLogger(__name__)
@@ -552,68 +553,102 @@ class WebSearchClient:
         all_hints: list[str] = []
         seen_hints: set[str] = set()
 
-        for chunk in chunks:
-            raw_payload = await self._create_response(
-                model=self._settings.gpt_deployment,
-                reasoning={"effort": self._settings.web_search_reasoning_effort},
-                tools=[{"type": "web_search", "filters": {"allowed_domains": chunk}}],
-                include=["web_search_call.action.sources"],
-                input=prompt,
-            )
-            parsed = parse_responses_payload(raw_payload)
-            total_ws_requests += parsed.web_search_requests
-            total_input_tokens += parsed.input_tokens
-            total_output_tokens += parsed.output_tokens
-            total_reasoning_tokens += parsed.reasoning_tokens
+        for chunk_idx, chunk in enumerate(chunks, start=1):
+            model_name = self._settings.gpt_deployment
+            with start_genai_span(
+                f"chat {model_name}",
+                operation_name="chat",
+                system="az.ai.openai",
+                model=model_name,
+                **{
+                    "outside_in.facet": facet,
+                    "outside_in.sweep_run_id": sweep_run_id,
+                    "outside_in.web_search.mode": "facet_sweep",
+                    "outside_in.web_search.chunk_index": chunk_idx,
+                    "outside_in.web_search.chunk_total": len(chunks),
+                    "outside_in.web_search.allowed_domains_count": len(chunk),
+                    "outside_in.web_search.reasoning_effort": self._settings.web_search_reasoning_effort,
+                },
+            ) as span:
+                raw_payload = await self._create_response(
+                    model=model_name,
+                    reasoning={"effort": self._settings.web_search_reasoning_effort},
+                    tools=[{"type": "web_search", "filters": {"allowed_domains": chunk}}],
+                    include=["web_search_call.action.sources"],
+                    input=prompt,
+                )
+                parsed = parse_responses_payload(raw_payload)
+                total_ws_requests += parsed.web_search_requests
+                total_input_tokens += parsed.input_tokens
+                total_output_tokens += parsed.output_tokens
+                total_reasoning_tokens += parsed.reasoning_tokens
 
-            for q in parsed.search_queries:
-                if q not in seen_queries:
-                    seen_queries.add(q)
-                    all_queries.append(q)
-            for src in parsed.consulted_sources:
-                if src not in seen_sources:
-                    seen_sources.add(src)
-                    all_sources.append(src)
-            for cit in parsed.url_citations:
-                norm_cit = normalize_url_for_citation_match(cit["url"])
-                if not norm_cit:
-                    continue
-                sig = (norm_cit, cit.get("title", ""))
-                if sig not in seen_citations:
-                    seen_citations.add(sig)
-                    all_citations.append(cit)
+                for q in parsed.search_queries:
+                    if q not in seen_queries:
+                        seen_queries.add(q)
+                        all_queries.append(q)
+                for src in parsed.consulted_sources:
+                    if src not in seen_sources:
+                        seen_sources.add(src)
+                        all_sources.append(src)
+                for cit in parsed.url_citations:
+                    norm_cit = normalize_url_for_citation_match(cit["url"])
+                    if not norm_cit:
+                        continue
+                    sig = (norm_cit, cit.get("title", ""))
+                    if sig not in seen_citations:
+                        seen_citations.add(sig)
+                        all_citations.append(cit)
 
-            raw_candidates: list[dict[str, Any]] = []
-            try:
-                extracted = extract_json_object(parsed.output_text)
-                ev_list = extracted.get("evidence")
-                if isinstance(ev_list, list):
-                    raw_candidates = [entry for entry in ev_list if isinstance(entry, dict)]
-            except (ValueError, json.JSONDecodeError) as exc:
-                logger.warning("Facet sweep chunk returned non-JSON output: %s", exc)
+                raw_candidates: list[dict[str, Any]] = []
+                try:
+                    extracted = extract_json_object(parsed.output_text)
+                    ev_list = extracted.get("evidence")
+                    if isinstance(ev_list, list):
+                        raw_candidates = [entry for entry in ev_list if isinstance(entry, dict)]
+                except (ValueError, json.JSONDecodeError) as exc:
+                    logger.warning("Facet sweep chunk returned non-JSON output: %s", exc)
 
-            filtered = filter_and_build_evidence(
-                candidates=raw_candidates,
-                url_citations=parsed.url_citations,
-                trusted_domains=trusted_domains,
-                facet=facet,
-                sweep_run_id=sweep_run_id,
-                domain_to_site_id=domain_to_site_id,
-                search_queries=parsed.search_queries,
-                now=now_utc,
-            )
-            total_dropped_uncited += filtered.dropped_uncited_count
-            total_dropped_untrusted += filtered.dropped_untrusted_count
+                filtered = filter_and_build_evidence(
+                    candidates=raw_candidates,
+                    url_citations=parsed.url_citations,
+                    trusted_domains=trusted_domains,
+                    facet=facet,
+                    sweep_run_id=sweep_run_id,
+                    domain_to_site_id=domain_to_site_id,
+                    search_queries=parsed.search_queries,
+                    now=now_utc,
+                )
+                total_dropped_uncited += filtered.dropped_uncited_count
+                total_dropped_untrusted += filtered.dropped_untrusted_count
 
-            for record in filtered.evidence:
-                if record.dedupe_key in seen_dedupe_keys:
-                    continue
-                seen_dedupe_keys.add(record.dedupe_key)
-                all_evidence.append(record)
-                hint = record.development_hint.strip()
-                if hint and hint.lower() not in seen_hints:
-                    seen_hints.add(hint.lower())
-                    all_hints.append(hint)
+                span_attrs: dict[str, Any] = {
+                    "gen_ai.usage.input_tokens": parsed.input_tokens,
+                    "gen_ai.usage.output_tokens": parsed.output_tokens,
+                    "outside_in.web_search.reasoning_tokens": parsed.reasoning_tokens,
+                    "outside_in.web_search.num_requests": parsed.web_search_requests,
+                    "outside_in.web_search.consulted_sources_count": len(parsed.consulted_sources),
+                    "outside_in.web_search.citations_count": len(parsed.url_citations),
+                    "outside_in.web_search.evidence_kept": len(filtered.evidence),
+                    "outside_in.web_search.dropped_uncited": filtered.dropped_uncited_count,
+                    "outside_in.web_search.dropped_untrusted": filtered.dropped_untrusted_count,
+                }
+                if self._settings.enable_tracing_content:
+                    span_attrs["outside_in.web_search.prompt_preview"] = prompt[:1500]
+                    span_attrs["outside_in.web_search.output_preview"] = parsed.output_text[:1500]
+                    if parsed.search_queries:
+                        span_attrs["outside_in.web_search.queries"] = "; ".join(parsed.search_queries[:8])
+                set_span_attributes(span, span_attrs)
+
+                for record in filtered.evidence:
+                    if record.dedupe_key in seen_dedupe_keys:
+                        continue
+                    seen_dedupe_keys.add(record.dedupe_key)
+                    all_evidence.append(record)
+                    hint = record.development_hint.strip()
+                    if hint and hint.lower() not in seen_hints:
+                        seen_hints.add(hint.lower())
+                        all_hints.append(hint)
 
         flat_allowed = [dom for chunk in chunks for dom in chunk]
         return FacetSweepResult(
@@ -667,48 +702,80 @@ class WebSearchClient:
             "Write concise bullet points naming the most credible primary sources and cite each source inline."
         )
 
-        raw_payload = await self._create_response(
-            model=self._settings.gpt_deployment,
-            reasoning={"effort": self._settings.web_search_companion_reasoning_effort},
-            tools=[{"type": "web_search"}],
-            include=["web_search_call.action.sources"],
-            input=prompt,
-        )
-        parsed = parse_responses_payload(raw_payload)
-
-        candidates: list[CompanionCandidateRecord] = []
-        seen_bare_domains: set[str] = set()
-
-        for citation in parsed.url_citations:
-            raw_url = str(citation.get("url") or "").strip()
-            if not raw_url or not normalize_url_for_citation_match(raw_url):
-                continue
-            try:
-                safe_url = validate_public_url(raw_url, resolve_dns=False)
-            except (UnsafeUrlError, ValueError):
-                continue
-
-            if is_domain_trusted(safe_url, trusted_domains)[0]:
-                continue
-            if is_domain_trusted(safe_url, excluded_domains)[0]:
-                continue
-
-            host = canonicalize_host(safe_url)
-            bare = strip_www(host)
-            if not bare or bare in seen_bare_domains:
-                continue
-            seen_bare_domains.add(bare)
-
-            candidates.append(
-                CompanionCandidateRecord(
-                    domain=host,
-                    url=safe_url,
-                    title=str(citation.get("title") or "").strip(),
-                    facet=facet,
-                    sweep_run_id=sweep_run_id,
-                    discovered_at=now_utc,
-                )
+        model_name = self._settings.gpt_deployment
+        with start_genai_span(
+            f"chat {model_name}",
+            operation_name="chat",
+            system="az.ai.openai",
+            model=model_name,
+            **{
+                "outside_in.facet": facet,
+                "outside_in.sweep_run_id": sweep_run_id,
+                "outside_in.web_search.mode": "open_companion",
+                "outside_in.web_search.allowed_domains_count": 0,
+                "outside_in.web_search.reasoning_effort": (
+                    self._settings.web_search_companion_reasoning_effort
+                ),
+            },
+        ) as span:
+            raw_payload = await self._create_response(
+                model=model_name,
+                reasoning={"effort": self._settings.web_search_companion_reasoning_effort},
+                tools=[{"type": "web_search"}],
+                include=["web_search_call.action.sources"],
+                input=prompt,
             )
+            parsed = parse_responses_payload(raw_payload)
+
+            candidates: list[CompanionCandidateRecord] = []
+            seen_bare_domains: set[str] = set()
+
+            for citation in parsed.url_citations:
+                raw_url = str(citation.get("url") or "").strip()
+                if not raw_url or not normalize_url_for_citation_match(raw_url):
+                    continue
+                try:
+                    safe_url = validate_public_url(raw_url, resolve_dns=False)
+                except (UnsafeUrlError, ValueError):
+                    continue
+
+                if is_domain_trusted(safe_url, trusted_domains)[0]:
+                    continue
+                if is_domain_trusted(safe_url, excluded_domains)[0]:
+                    continue
+
+                host = canonicalize_host(safe_url)
+                bare = strip_www(host)
+                if not bare or bare in seen_bare_domains:
+                    continue
+                seen_bare_domains.add(bare)
+
+                candidates.append(
+                    CompanionCandidateRecord(
+                        domain=host,
+                        url=safe_url,
+                        title=str(citation.get("title") or "").strip(),
+                        facet=facet,
+                        sweep_run_id=sweep_run_id,
+                        discovered_at=now_utc,
+                    )
+                )
+
+            span_attrs: dict[str, Any] = {
+                "gen_ai.usage.input_tokens": parsed.input_tokens,
+                "gen_ai.usage.output_tokens": parsed.output_tokens,
+                "outside_in.web_search.reasoning_tokens": parsed.reasoning_tokens,
+                "outside_in.web_search.num_requests": parsed.web_search_requests,
+                "outside_in.web_search.consulted_sources_count": len(parsed.consulted_sources),
+                "outside_in.web_search.citations_count": len(parsed.url_citations),
+                "outside_in.web_search.candidates_found": len(candidates),
+            }
+            if self._settings.enable_tracing_content:
+                span_attrs["outside_in.web_search.prompt_preview"] = prompt[:1500]
+                span_attrs["outside_in.web_search.output_preview"] = parsed.output_text[:1500]
+                if parsed.search_queries:
+                    span_attrs["outside_in.web_search.queries"] = "; ".join(parsed.search_queries[:8])
+            set_span_attributes(span, span_attrs)
 
         return CompanionSearchResult(
             candidates=candidates,
@@ -744,32 +811,63 @@ class WebSearchClient:
             'and `"editorial_assessment"` (notes on originality and authority).'
         )
 
-        raw_payload = await self._create_response(
-            model=self._settings.gpt_deployment,
-            reasoning={"effort": self._settings.web_search_companion_reasoning_effort},
-            tools=[{"type": "web_search", "filters": {"allowed_domains": [norm_domain]}}],
-            include=["web_search_call.action.sources"],
-            input=prompt,
-        )
-        parsed = parse_responses_payload(raw_payload)
-        domain_citations = [
-            cit for cit in parsed.url_citations if is_domain_trusted(cit["url"], [norm_domain])[0]
-        ]
+        model_name = self._settings.gpt_deployment
+        with start_genai_span(
+            f"chat {model_name}",
+            operation_name="chat",
+            system="az.ai.openai",
+            model=model_name,
+            **{
+                "outside_in.web_search.mode": "inspect_candidate_domain",
+                "outside_in.web_search.candidate_domain": norm_domain,
+                "outside_in.web_search.allowed_domains_count": 1,
+                "outside_in.web_search.reasoning_effort": (
+                    self._settings.web_search_companion_reasoning_effort
+                ),
+            },
+        ) as span:
+            raw_payload = await self._create_response(
+                model=model_name,
+                reasoning={"effort": self._settings.web_search_companion_reasoning_effort},
+                tools=[{"type": "web_search", "filters": {"allowed_domains": [norm_domain]}}],
+                include=["web_search_call.action.sources"],
+                input=prompt,
+            )
+            parsed = parse_responses_payload(raw_payload)
+            domain_citations = [
+                cit for cit in parsed.url_citations if is_domain_trusted(cit["url"], [norm_domain])[0]
+            ]
 
-        parsed_json: dict[str, Any] = {}
-        try:
-            parsed_json = extract_json_object(parsed.output_text)
-        except (ValueError, json.JSONDecodeError):
-            parsed_json = {}
+            parsed_json: dict[str, Any] = {}
+            try:
+                parsed_json = extract_json_object(parsed.output_text)
+            except (ValueError, json.JSONDecodeError):
+                parsed_json = {}
 
-        title = str(parsed_json.get("title") or "").strip()
-        if not title and domain_citations:
-            title = str(domain_citations[0].get("title") or "").strip()
-        title = title or norm_domain
+            title = str(parsed_json.get("title") or "").strip()
+            if not title and domain_citations:
+                title = str(domain_citations[0].get("title") or "").strip()
+            title = title or norm_domain
 
-        summary = str(parsed_json.get("summary") or parsed_json.get("editorial_assessment") or "").strip()
-        excerpt = str(parsed_json.get("sample_excerpt") or parsed.output_text or "").strip()
-        ok = bool(domain_citations or parsed.output_text.strip())
+            summary = str(parsed_json.get("summary") or parsed_json.get("editorial_assessment") or "").strip()
+            excerpt = str(parsed_json.get("sample_excerpt") or parsed.output_text or "").strip()
+            ok = bool(domain_citations or parsed.output_text.strip())
+
+            span_attrs: dict[str, Any] = {
+                "gen_ai.usage.input_tokens": parsed.input_tokens,
+                "gen_ai.usage.output_tokens": parsed.output_tokens,
+                "outside_in.web_search.reasoning_tokens": parsed.reasoning_tokens,
+                "outside_in.web_search.num_requests": parsed.web_search_requests,
+                "outside_in.web_search.consulted_sources_count": len(parsed.consulted_sources),
+                "outside_in.web_search.citations_count": len(parsed.url_citations),
+                "outside_in.web_search.ok": ok,
+            }
+            if self._settings.enable_tracing_content:
+                span_attrs["outside_in.web_search.prompt_preview"] = prompt[:1500]
+                span_attrs["outside_in.web_search.output_preview"] = parsed.output_text[:1500]
+                if parsed.search_queries:
+                    span_attrs["outside_in.web_search.queries"] = "; ".join(parsed.search_queries[:8])
+            set_span_attributes(span, span_attrs)
 
         return {
             "ok": ok,

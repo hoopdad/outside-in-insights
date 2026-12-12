@@ -207,6 +207,13 @@ def test_health_version_and_status(client: TestClient) -> None:
     assert fiq["blob_ks"] == "outside-in-blob-ks"
     assert fiq["scope"] == "offline_research_author"
 
+    tracing = body["integrations"]["foundry_tracing"]
+    assert tracing["enabled"] is False
+    assert tracing["configured"] is False
+    assert tracing["status"] == "disabled"
+    assert tracing["source"] == "none"
+    assert "InstrumentationKey" not in json.dumps(body)
+
     assert body["schedules"]["news_scout"]["cron"] == "* * * * *"
     assert "24h facet cooldown" in body["schedules"]["news_scout"]["label"]
     assert body["schedules"]["trusted_site_scout"]["cron"] == "* * * * *"
@@ -2504,3 +2511,62 @@ def test_hosted_workflow_forwards_facets_and_force(tmp_path: Path) -> None:
             "max_items": 1,
         }
     ]
+
+
+def test_api_status_foundry_tracing_reports_status_without_leaking_secrets(
+    tmp_path: Path,
+) -> None:
+    synthetic_conn = (
+        "InstrumentationKey=synthetic-api-test-key;"
+        "IngestionEndpoint=https://example.in.applicationinsights.azure.com/"
+    )
+    data_dir = tmp_path / "tracing-status"
+    settings = Settings(
+        storage_mode="local",
+        local_data_dir=str(data_dir),
+        workflow_backend="local",
+        auth_mode="local-cli",
+        foundry_openai_endpoint="https://example-foundry.openai.azure.com",
+        foundry_services_endpoint="https://example-foundry.services.ai.azure.com",
+        enable_tracing=True,
+        enable_tracing_content=False,
+        applicationinsights_connection_string=synthetic_conn,
+        otel_service_name="outside-in-api-test",
+        allow_direct_internet=False,
+    )
+    storage = LocalFileStorageRepository(data_dir, settings=settings)
+    asyncio.run(seed_test_corpus(storage))
+    llm, _ = make_test_llm(settings)
+    decision = make_decision_client(settings, always_pass=True)
+    tts = make_test_tts_client(settings)
+    web_search_client = WebSearchClient(settings, responses_client=_FakeOpenAIClient())
+    container = create_container(
+        settings=settings,
+        storage=storage,
+        web_search_client=web_search_client,
+        llm=llm,
+        decision_client=decision,
+        tts_client=tts,
+    )
+    app = create_app(settings=settings, container=container)
+    with TestClient(app) as traced_client:
+        res = traced_client.get("/api/status")
+        assert res.status_code == 200
+        body = res.json()
+        raw_text = json.dumps(body)
+        assert "InstrumentationKey" not in raw_text
+        assert "synthetic-api-test-key" not in raw_text
+        tracing = body["integrations"]["foundry_tracing"]
+        assert tracing["enabled"] is True
+        assert tracing["service_name"] == "outside-in-api-test"
+        assert tracing["capture_content"] is False
+        assert tracing["status"] in {"active", "degraded"}
+        assert set(tracing.keys()) == {
+            "enabled",
+            "configured",
+            "status",
+            "service_name",
+            "source",
+            "capture_content",
+            "detail",
+        }

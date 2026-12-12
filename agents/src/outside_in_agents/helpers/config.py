@@ -8,7 +8,7 @@ or Azure Blob Storage via Entra ID RBAC). There is no stub or mock runtime mode.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -111,6 +111,12 @@ class Settings:
     # Optional User-Assigned Managed Identity client ID
     azure_client_id: str | None = None
 
+    # Microsoft Foundry Tracing (OpenTelemetry -> Azure Monitor / Application Insights)
+    enable_tracing: bool = False
+    enable_tracing_content: bool = True
+    applicationinsights_connection_string: str = field(default="", repr=False)
+    otel_service_name: str = "outside-in-api"
+
     # Workflow guardrails: max_revisions=3 => 1 initial pass + up to 3 revisions = 4 total evals
     max_revisions: int = 3
     unreachable_pause_days: int = 3
@@ -202,6 +208,8 @@ class Settings:
             )
         self.storage_account_url = self.storage_account_url.rstrip("/")
         self.search_endpoint = self.search_endpoint.rstrip("/")
+        self.applicationinsights_connection_string = self.applicationinsights_connection_string.strip()
+        self.otel_service_name = (self.otel_service_name or "").strip() or "outside-in-api"
         if self.azure_client_id is not None and not self.azure_client_id.strip():
             self.azure_client_id = None
 
@@ -230,6 +238,29 @@ class Settings:
         """Load validated settings from environment variables."""
         env = os.environ if environ is None else environ
         client_id = env.get("AZURE_CLIENT_ID", "").strip() or None
+        foundry_project_endpoint = env.get("OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT", "").strip()
+
+        otel_sdk_disabled = env.get("OTEL_SDK_DISABLED", "").strip().lower() in {"true", "1"}
+        raw_enable_tracing = env.get("OUTSIDE_IN_ENABLE_TRACING", "").strip()
+        raw_enable_instr = env.get("ENABLE_INSTRUMENTATION", "").strip()
+        if otel_sdk_disabled:
+            enable_tracing = False
+        elif raw_enable_tracing:
+            enable_tracing = _parse_bool(raw_enable_tracing, False)
+        elif raw_enable_instr:
+            enable_tracing = _parse_bool(raw_enable_instr, False)
+        else:
+            enable_tracing = bool(foundry_project_endpoint)
+
+        raw_tracing_content = (
+            env.get("OUTSIDE_IN_ENABLE_TRACING_CONTENT", "").strip()
+            or env.get("ENABLE_SENSITIVE_DATA", "").strip()
+            or env.get("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT", "").strip()
+        )
+        enable_tracing_content = _parse_bool(raw_tracing_content, True)
+        appinsights_conn_str = env.get("APPLICATIONINSIGHTS_CONNECTION_STRING", "").strip()
+        otel_service_name = env.get("OTEL_SERVICE_NAME", "outside-in-api").strip() or "outside-in-api"
+
         return cls(
             storage_mode=env.get("OUTSIDE_IN_STORAGE_MODE", "local").strip().lower(),  # type: ignore[arg-type]
             local_data_dir=env.get("OUTSIDE_IN_LOCAL_DATA_DIR", ".local-data").strip() or ".local-data",
@@ -237,7 +268,7 @@ class Settings:
             auth_mode=env.get("OUTSIDE_IN_AUTH_MODE", "local-cli").strip().lower(),  # type: ignore[arg-type]
             foundry_openai_endpoint=env.get("OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT", "").strip(),
             foundry_services_endpoint=env.get("OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT", "").strip(),
-            foundry_project_endpoint=env.get("OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT", "").strip(),
+            foundry_project_endpoint=foundry_project_endpoint,
             foundry_speech_endpoint=env.get("OUTSIDE_IN_FOUNDRY_SPEECH_ENDPOINT", "").strip(),
             foundry_resource_id=env.get("OUTSIDE_IN_FOUNDRY_RESOURCE_ID", "").strip(),
             gpt_deployment=env.get("OUTSIDE_IN_GPT_DEPLOYMENT", "gpt-6.2-sol").strip() or "gpt-6.2-sol",
@@ -307,6 +338,10 @@ class Settings:
                 env.get("OUTSIDE_IN_DEVELOPMENT_MERGE_WINDOW_HOURS"), 48, minimum=1
             ),
             azure_client_id=client_id,
+            enable_tracing=enable_tracing,
+            enable_tracing_content=enable_tracing_content,
+            applicationinsights_connection_string=appinsights_conn_str,
+            otel_service_name=otel_service_name,
             max_revisions=_parse_int(env.get("OUTSIDE_IN_MAX_REVISIONS"), 3, minimum=0),
             unreachable_pause_days=_parse_int(env.get("OUTSIDE_IN_UNREACHABLE_PAUSE_DAYS"), 3, minimum=1),
             allow_direct_internet=_parse_bool(env.get("OUTSIDE_IN_ALLOW_DIRECT_INTERNET"), True),

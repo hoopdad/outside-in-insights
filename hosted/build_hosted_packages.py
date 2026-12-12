@@ -33,6 +33,7 @@ HOSTED_REQUIREMENTS: tuple[str, ...] = (
     "agent-framework-openai>=1.8.2",
     "aiohttp>=3.13",
     "azure-identity>=1.19",
+    "azure-monitor-opentelemetry>=1.8.8",
     "azure-storage-blob>=12.24",
     "httpx>=0.28",
     "pydantic>=2.10",

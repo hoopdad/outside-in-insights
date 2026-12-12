@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -46,6 +47,7 @@ from outside_in_agents.helpers.models import (
     WorkflowRun,
     utc_now_iso,
 )
+from outside_in_agents.helpers.observability import set_span_attributes, start_workflow_span
 from outside_in_agents.helpers.storage import StorageRepository, facet_key_for
 from outside_in_agents.helpers.storage_tools import build_news_scout_storage_tools
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
@@ -184,6 +186,8 @@ async def run_news_scout(
     llm_client: FoundryLLMClient | None = llm
     decision: SystemOneDecisionClient | None = decision_client
 
+    span_stack = ExitStack()
+    span_exc: tuple[Any, Any, Any] = (None, None, None)
     try:
         # STAGE 1: Load goals (facets), cooldowns, and active trusted Web IQ `allowed_domains`.
         goals = await storage.get_goals()
@@ -255,6 +259,17 @@ async def run_news_scout(
             )
             await storage.save_workflow_heartbeat(idle_run)
             return idle_run
+
+        workflow_span = span_stack.enter_context(
+            start_workflow_span(
+                "news_scout",
+                **{
+                    "outside_in.run_id": run_id,
+                    "outside_in.facets_selected": len(selected_facets),
+                    "outside_in.trusted_domains_count": len(trusted_domains),
+                },
+            )
+        )
 
         if ws_client is None:
             ws_client = WebSearchClient(settings)
@@ -510,8 +525,27 @@ async def run_news_scout(
             },
         )
         await storage.save_workflow_run(run, max_retained=settings.max_workflow_runs_retained)
+        set_span_attributes(
+            workflow_span,
+            {
+                "outside_in.run_id": run.id,
+                "outside_in.status": run.status,
+                "outside_in.artifacts_created": run.artifacts_created,
+                "outside_in.idle": False,
+                "outside_in.revisions": run.revisions,
+                "outside_in.eval.passed": (run.evaluation.passed if run.evaluation is not None else None),
+                "outside_in.facet": primary_sweep.facet,
+                "outside_in.web_search.num_requests": (total_ws_requests + total_companion_ws_requests),
+                "outside_in.evidence_added": total_evidence_added,
+                "outside_in.companion_candidates_enqueued": len(all_companion_domains),
+            },
+        )
         return run
+    except BaseException as exc:
+        span_exc = (type(exc), exc, exc.__traceback__)
+        raise
     finally:
+        span_stack.__exit__(*span_exc)
         try:
             if owns_ws and ws_client is not None:
                 await ws_client.close()

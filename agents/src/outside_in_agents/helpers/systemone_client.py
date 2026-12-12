@@ -34,6 +34,7 @@ from outside_in_agents.helpers.auth import (
     get_entra_credential,
 )
 from outside_in_agents.helpers.config import Settings
+from outside_in_agents.helpers.observability import set_span_attributes, start_genai_span
 
 SYSTEMONE_PATH = "/providers/microsoft/v1/systemone"
 MAX_STATE_CHARS = 32_768
@@ -338,13 +339,13 @@ class SystemOneDecisionClient:
             )
         return self._http_client
 
-    async def ask_choices(
+    async def _send_systemone_request(
         self,
         *,
         state: dict[str, Any] | str,
         questions: dict[str, dict[str, Any]],
     ) -> SystemOneResponse:
-        """Send a SystemOne choice evaluation request and validate the calibrated response."""
+        """Execute the low-level SystemOne HTTP POST and validate the response envelope."""
         payload = self.build_request_payload(state=state, questions=questions)
         token = await self._acquire_token()
         client = self._get_http_client()
@@ -399,6 +400,46 @@ class SystemOneDecisionClient:
             latency_ms=int((time.perf_counter() - started) * 1000),
         )
 
+    @staticmethod
+    def _record_decision_span_attributes(span: Any, result: SystemOneResponse) -> None:
+        set_span_attributes(
+            span,
+            {
+                "gen_ai.response.model": result.model,
+                "gen_ai.usage.input_tokens": result.usage.input_tokens,
+                "gen_ai.usage.output_tokens": result.usage.output_tokens,
+                "outside_in.decision.request_id": result.request_id,
+                "outside_in.decision.latency_ms": result.latency_ms,
+                "outside_in.decision.choices": json.dumps(
+                    {q_id: ans.choice for q_id, ans in result.answers.items()},
+                    sort_keys=True,
+                ),
+            },
+        )
+
+    async def ask_choices(
+        self,
+        *,
+        state: dict[str, Any] | str,
+        questions: dict[str, dict[str, Any]],
+    ) -> SystemOneResponse:
+        """Send a SystemOne choice evaluation request and validate the calibrated response."""
+        model_name = self._settings.decision_model_name
+        with start_genai_span(
+            f"chat {model_name}",
+            operation_name="chat",
+            system="az.ai.foundry",
+            model=model_name,
+            outside_in_decision_op="ask_choices",
+            **{
+                "outside_in.decision.questions_count": len(questions),
+                "outside_in.decision.questions": ",".join(sorted(questions.keys())),
+            },
+        ) as span:
+            result = await self._send_systemone_request(state=state, questions=questions)
+            self._record_decision_span_attributes(span, result)
+            return result
+
     async def score_importance(
         self,
         *,
@@ -433,24 +474,45 @@ class SystemOneDecisionClient:
                 },
             },
         }
-        response = await self.ask_choices(
-            state={
-                "industry_focus": industry_focus,
-                "goals": goals,
-                "candidate_output": {
-                    "title": title,
-                    "two_sentences": two_sentences,
-                    "two_paragraphs": two_paragraphs,
-                },
+        model_name = self._settings.decision_model_name
+        with start_genai_span(
+            f"chat {model_name}",
+            operation_name="chat",
+            system="az.ai.foundry",
+            model=model_name,
+            outside_in_decision_op="score_importance",
+            **{
+                "outside_in.decision.questions_count": len(scoring_questions),
+                "outside_in.decision.questions": ",".join(sorted(scoring_questions.keys())),
             },
-            questions=scoring_questions,
-        )
-        breadth_prob = response.answers["high_breadth"].probabilities["yes"]
-        novelty_prob = response.answers["high_novelty"].probabilities["yes"]
-        breadth = max(1, min(100, int(round(breadth_prob * 100))))
-        novelty = max(1, min(100, int(round(novelty_prob * 100))))
-        importance = round(0.6 * breadth + 0.4 * novelty, 1)
-        return breadth, novelty, importance
+        ) as span:
+            response = await self._send_systemone_request(
+                state={
+                    "industry_focus": industry_focus,
+                    "goals": goals,
+                    "candidate_output": {
+                        "title": title,
+                        "two_sentences": two_sentences,
+                        "two_paragraphs": two_paragraphs,
+                    },
+                },
+                questions=scoring_questions,
+            )
+            breadth_prob = response.answers["high_breadth"].probabilities["yes"]
+            novelty_prob = response.answers["high_novelty"].probabilities["yes"]
+            breadth = max(1, min(100, int(round(breadth_prob * 100))))
+            novelty = max(1, min(100, int(round(novelty_prob * 100))))
+            importance = round(0.6 * breadth + 0.4 * novelty, 1)
+            self._record_decision_span_attributes(span, response)
+            set_span_attributes(
+                span,
+                {
+                    "outside_in.decision.breadth": breadth,
+                    "outside_in.decision.novelty": novelty,
+                    "outside_in.decision.importance": importance,
+                },
+            )
+            return breadth, novelty, importance
 
     async def close(self) -> None:
         if self._http_client is not None:

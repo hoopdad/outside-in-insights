@@ -93,6 +93,22 @@ function Get-TfVarString {
     return ''
 }
 
+function Get-TfVarBool {
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][AllowEmptyCollection()][string[]]$Lines,
+        [Parameter(Mandatory)][string]$Key,
+        [bool]$Default = $false
+    )
+    $pattern = '^\s*' + [regex]::Escape($Key) + '\s*=\s*(true|false)\b'
+    foreach ($line in $Lines) {
+        if ($line -match '^\s*#') { continue }
+        if ($line -match $pattern) {
+            return ($Matches[1].ToLowerInvariant() -eq 'true')
+        }
+    }
+    return $Default
+}
+
 function Set-TfVarString {
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -215,7 +231,8 @@ function Get-AzureDeploymentEvidence {
         [ValidateRange(1, 1800)][int]$ReadinessTimeoutSeconds = 300
     )
     $base = "https://management.azure.com/subscriptions/$SubscriptionId/resourceGroups/$($Outputs.resource_group_name.value)/providers/Microsoft.App"
-    $evidence = [ordered]@{ apps = [ordered]@{}; jobs = [ordered]@{}; entra_auth_required = $false }
+    $tracingExpected = [bool]($Outputs.PSObject.Properties['foundry_tracing_enabled'] -and $null -ne $Outputs.foundry_tracing_enabled -and $Outputs.foundry_tracing_enabled.value -eq $true)
+    $evidence = [ordered]@{ apps = [ordered]@{}; jobs = [ordered]@{}; entra_auth_required = $false; foundry_tracing_enabled = $false }
     foreach ($kind in @('api', 'web')) {
         $name = $Outputs."${kind}_app_name".value
         $expectedImage = if ($kind -eq 'api') { $ApiImage } else { $WebImage }
@@ -228,12 +245,21 @@ function Get-AzureDeploymentEvidence {
             throw "Latest $kind revision did not become ready within ${ReadinessTimeoutSeconds}s. No deployment was repeated."
         }
         $json = & $AzExe rest --method get --url "$base/containerApps/${name}?api-version=2024-03-01" `
-            --query '{state:properties.provisioningState,latest_revision:properties.latestRevisionName,ready_revision:properties.latestReadyRevisionName,image:properties.template.containers[0].image,target_port:properties.configuration.ingress.targetPort,external_ingress:properties.configuration.ingress.external,workflow_backend:properties.template.containers[0].env[?name==`OUTSIDE_IN_WORKFLOW_BACKEND`].value}' -o json
+            --query '{state:properties.provisioningState,latest_revision:properties.latestRevisionName,ready_revision:properties.latestReadyRevisionName,image:properties.template.containers[0].image,target_port:properties.configuration.ingress.targetPort,external_ingress:properties.configuration.ingress.external,workflow_backend:properties.template.containers[0].env[?name==`OUTSIDE_IN_WORKFLOW_BACKEND`].value,enable_tracing:properties.template.containers[0].env[?name==`OUTSIDE_IN_ENABLE_TRACING`].value,enable_instrumentation:properties.template.containers[0].env[?name==`ENABLE_INSTRUMENTATION`].value}' -o json
         if ($LASTEXITCODE -ne 0) { throw "Cannot verify deployed $kind app." }
         $app = $json | ConvertFrom-Json
         if ($app.state -ne 'Succeeded' -or -not $app.ready_revision -or
             $app.latest_revision -ne $app.ready_revision -or $app.image -ne $expectedImage) {
             throw "Deployed $kind app is not ready on the expected immutable image."
+        }
+        if ($kind -eq 'api') {
+            $tracingVal = if ($app.PSObject.Properties['enable_tracing']) { @($app.enable_tracing) | Select-Object -First 1 } else { $null }
+            $instrVal = if ($app.PSObject.Properties['enable_instrumentation']) { @($app.enable_instrumentation) | Select-Object -First 1 } else { $null }
+            $apiTracingEnabled = ($tracingVal -ceq 'true' -and $instrVal -ceq 'true')
+            if ($tracingExpected -and -not $apiTracingEnabled) {
+                throw "Deployed api app does not have Microsoft Foundry tracing enabled (OUTSIDE_IN_ENABLE_TRACING='$tracingVal', ENABLE_INSTRUMENTATION='$instrVal')."
+            }
+            $evidence.foundry_tracing_enabled = $apiTracingEnabled
         }
         $evidence.apps[$kind] = $app
     }
@@ -322,6 +348,7 @@ try {
     $acrName = Get-TfVarString -Lines $tfLines -Key 'acr_name'
     $workflowBackend = Get-TfVarString -Lines $tfLines -Key 'workflow_backend'
     if ([string]::IsNullOrWhiteSpace($workflowBackend)) { $workflowBackend = 'local' }
+    $foundryTracingEnabled = Get-TfVarBool -Lines $tfLines -Key 'enable_foundry_tracing' -Default $true
     $currentApiImage = Get-TfVarString -Lines $tfLines -Key 'api_image'
     $currentWebImage = Get-TfVarString -Lines $tfLines -Key 'web_image'
 
@@ -342,6 +369,7 @@ try {
 
     Write-Host "Python           : $pythonExe"
     Write-Host "workflow_backend : $workflowBackend"
+    Write-Host "foundry_tracing  : $foundryTracingEnabled"
     Write-Host "ImageBuildMode   : $ImageBuildMode"
     Write-Host "PyPI index       : $(Format-RedactedUrl $resolvedPipIndex)"
     Write-Host "npm registry     : $(Format-RedactedUrl $resolvedNpmRegistry)"
@@ -574,6 +602,9 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw 'Cannot read applied Terraform outputs.' }
                 $outputs = $outputsJson | ConvertFrom-Json
                 $webFqdn = $outputs.web_fqdn.value
+                if ($outputs.PSObject.Properties['foundry_tracing_enabled'] -and $null -ne $outputs.foundry_tracing_enabled) {
+                    $foundryTracingEnabled = [bool]$outputs.foundry_tracing_enabled.value
+                }
                 $azureEvidence = Get-AzureDeploymentEvidence -AzExe $azExe -SubscriptionId $subscriptionId `
                     -Outputs $outputs -ApiImage $newApiImage -WebImage $newWebImage `
                     -ReadinessTimeoutSeconds $RevisionReadyTimeoutSeconds
@@ -637,6 +668,7 @@ try {
         api_image_digest       = if ($newApiImage -match '@(sha256:[a-f0-9]+)$') { $Matches[1] } else { '<unpinned>' }
         web_image_digest       = if ($newWebImage -match '@(sha256:[a-f0-9]+)$') { $Matches[1] } else { '<unpinned>' }
         workflow_backend       = $workflowBackend
+        foundry_tracing_enabled = $foundryTracingEnabled
         hosted_agents_deployed = $hostedDeployed
         hosted_manifest_sha256 = $hostedManifestHashes
         terraform_applied      = $terraformApplied

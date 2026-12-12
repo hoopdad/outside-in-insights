@@ -23,6 +23,7 @@ Two decoupled passes per run:
 from __future__ import annotations
 
 import uuid
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -56,6 +57,7 @@ from outside_in_agents.helpers.models import (
     WorkflowRun,
     utc_now_iso,
 )
+from outside_in_agents.helpers.observability import set_span_attributes, start_workflow_span
 from outside_in_agents.helpers.podcast_stock import record_top_story_inflow
 from outside_in_agents.helpers.research_support import (
     build_evidence_summary_refs,
@@ -974,6 +976,8 @@ async def run_research_author(
     llm_client: FoundryLLMClient | None = llm
     decision: SystemOneDecisionClient | None = decision_client
     lease_acquired = False
+    span_stack = ExitStack()
+    span_exc: tuple[Any, Any, Any] = (None, None, None)
 
     try:
         # STAGE 0: Single-flight workflow lease prevents overlapping 1-minute Research Author runs.
@@ -1025,7 +1029,18 @@ async def run_research_author(
                 fiq = FoundryIQClient(settings, storage=storage)
             if llm_client is None:
                 llm_client = FoundryLLMClient(settings)
-            return await _run_clustering_pass(
+            workflow_span = span_stack.enter_context(
+                start_workflow_span(
+                    "research_author",
+                    **{
+                        "outside_in.run_id": run_id,
+                        "outside_in.pass": "clustering",
+                        "outside_in.sweep_id": target_sweep.id,
+                        "outside_in.facet": target_sweep.facet,
+                    },
+                )
+            )
+            cluster_run = await _run_clustering_pass(
                 settings=settings,
                 storage=storage,
                 sweep=target_sweep,
@@ -1036,6 +1051,18 @@ async def run_research_author(
                 started_at=started_at,
                 current_dt=current_dt,
             )
+            set_span_attributes(
+                workflow_span,
+                {
+                    "outside_in.run_id": cluster_run.id,
+                    "outside_in.status": cluster_run.status,
+                    "outside_in.pass": "clustering",
+                    "outside_in.artifacts_created": cluster_run.artifacts_created,
+                    "outside_in.idle": False,
+                    "outside_in.evidence_clustered": len(target_sweep_evidence),
+                },
+            )
+            return cluster_run
 
         # PASS 2: Select oldest FIFO eligible Development(s) (default 1 per run).
         all_devs = await storage.list_developments()
@@ -1055,7 +1082,17 @@ async def run_research_author(
                 llm_client = FoundryLLMClient(settings)
             if decision is None:
                 decision = SystemOneDecisionClient(settings)
-            return await _run_development_drafting_pass(
+            workflow_span = span_stack.enter_context(
+                start_workflow_span(
+                    "research_author",
+                    **{
+                        "outside_in.run_id": run_id,
+                        "outside_in.pass": "drafting",
+                        "outside_in.developments_selected": len(selected_devs),
+                    },
+                )
+            )
+            draft_run = await _run_development_drafting_pass(
                 settings=settings,
                 storage=storage,
                 developments_to_draft=selected_devs,
@@ -1066,6 +1103,21 @@ async def run_research_author(
                 started_at=started_at,
                 current_dt=current_dt,
             )
+            set_span_attributes(
+                workflow_span,
+                {
+                    "outside_in.run_id": draft_run.id,
+                    "outside_in.status": draft_run.status,
+                    "outside_in.pass": "drafting",
+                    "outside_in.artifacts_created": draft_run.artifacts_created,
+                    "outside_in.idle": False,
+                    "outside_in.revisions": draft_run.revisions,
+                    "outside_in.eval.passed": (
+                        draft_run.evaluation.passed if draft_run.evaluation is not None else None
+                    ),
+                },
+            )
+            return draft_run
 
         # BACKWARD-COMPATIBILITY FALLBACK: Legacy unprocessed CrawlItems (FIFO oldest-first).
         unprocessed = await storage.list_crawl_items(unprocessed_only=True)
@@ -1116,6 +1168,17 @@ async def run_research_author(
             )
             await storage.save_workflow_heartbeat(run)
             return run
+
+        workflow_span = span_stack.enter_context(
+            start_workflow_span(
+                "research_author",
+                **{
+                    "outside_in.run_id": run_id,
+                    "outside_in.pass": "legacy_drafting",
+                    "outside_in.batches_planned": len(batches),
+                },
+            )
+        )
 
         goals = await storage.get_goals()
         if fiq is None:
@@ -1455,8 +1518,24 @@ async def run_research_author(
             },
         )
         await storage.save_workflow_run(run, max_retained=settings.max_workflow_runs_retained)
+        set_span_attributes(
+            workflow_span,
+            {
+                "outside_in.run_id": run.id,
+                "outside_in.status": run.status,
+                "outside_in.pass": "legacy_drafting",
+                "outside_in.artifacts_created": run.artifacts_created,
+                "outside_in.idle": False,
+                "outside_in.revisions": run.revisions,
+                "outside_in.eval.passed": (run.evaluation.passed if run.evaluation is not None else None),
+            },
+        )
         return run
+    except BaseException as exc:
+        span_exc = (type(exc), exc, exc.__traceback__)
+        raise
     finally:
+        span_stack.__exit__(*span_exc)
         if lease_acquired:
             await storage.release_workflow_lease("research_author", run_id, now=now)
         if owns_fiq and fiq is not None:

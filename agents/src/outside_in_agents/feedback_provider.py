@@ -9,6 +9,7 @@ Lifecycle:
 from __future__ import annotations
 
 import uuid
+from contextlib import ExitStack
 from typing import Any
 
 from agent_framework import Workflow, WorkflowBuilder
@@ -39,6 +40,7 @@ from outside_in_agents.helpers.models import (
     WorkflowRun,
     utc_now_iso,
 )
+from outside_in_agents.helpers.observability import set_span_attributes, start_workflow_span
 from outside_in_agents.helpers.storage import StorageRepository
 from outside_in_agents.helpers.storage_tools import build_feedback_storage_tools
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
@@ -113,7 +115,19 @@ async def run_feedback_provider(
     llm_client = llm or FoundryLLMClient(settings)
     decision = decision_client or SystemOneDecisionClient(settings)
 
+    span_stack = ExitStack()
+    span_exc: tuple[Any, Any, Any] = (None, None, None)
     try:
+        workflow_span = span_stack.enter_context(
+            start_workflow_span(
+                "feedback_provider",
+                **{
+                    "outside_in.run_id": run_id,
+                    "outside_in.feedback_id": feedback_id,
+                    "outside_in.target_type": feedback.target_type,
+                },
+            )
+        )
         # STAGE 1: Audit deterministic routing/conflict/redundancy/goal guardrails and stage on disk.
         goals = await storage.get_goals()
         all_addendums = await storage.get_all_addendums()
@@ -247,8 +261,25 @@ async def run_feedback_provider(
             },
         )
         await storage.save_workflow_run(run, max_retained=settings.max_workflow_runs_retained)
+        set_span_attributes(
+            workflow_span,
+            {
+                "outside_in.run_id": run.id,
+                "outside_in.status": run.status,
+                "outside_in.artifacts_created": run.artifacts_created,
+                "outside_in.idle": False,
+                "outside_in.revisions": run.revisions,
+                "outside_in.eval.passed": (run.evaluation.passed if run.evaluation is not None else None),
+                "outside_in.feedback.included": final_included,
+                "outside_in.feedback.status": final_status,
+            },
+        )
         return record, run
+    except BaseException as exc:
+        span_exc = (type(exc), exc, exc.__traceback__)
+        raise
     finally:
+        span_stack.__exit__(*span_exc)
         if owns_llm:
             await llm_client.close()
         if owns_decision:

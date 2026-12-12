@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -42,6 +43,7 @@ from outside_in_agents.helpers.models import (
     WorkflowRun,
     utc_now_iso,
 )
+from outside_in_agents.helpers.observability import set_span_attributes, start_workflow_span
 from outside_in_agents.helpers.site_trust import TLSCertificateInfo, evaluate_site_auto_approval
 from outside_in_agents.helpers.storage import StorageRepository
 from outside_in_agents.helpers.storage_tools import build_trusted_site_scout_storage_tools
@@ -97,24 +99,19 @@ class _CandidateEntry:
     companion_domain: str | None = None
 
 
-async def _collect_and_inspect_all_candidates(
+async def _select_candidate_entries(
     *,
     storage: StorageRepository,
-    web_tools: WebIQToolSet,
     settings: Settings,
-    cert_overrides: dict[str, TLSCertificateInfo] | None = None,
-    filing_evidence_overrides: dict[str, list[dict[str, Any]]] | None = None,
     max_candidates: int = 1,
     force: bool = False,
     now: datetime,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int, list[str]]:
-    """Merge companion-search and outbound-link candidates, enforce cooldown/cap, and vet."""
+) -> tuple[list[_CandidateEntry], list[SiteRecord], dict[str, SiteRecord], list[str]]:
+    """Select up to `max_candidates` eligible companion/outbound candidates (storage-only)."""
     current_dt = _as_utc(now) or datetime.now(UTC)
     effective_max = max(1, int(max_candidates))
-    cooldown_delta = timedelta(hours=max(0, int(settings.site_scout_candidate_cooldown_hours)))
 
     existing_sites = await storage.list_sites()
-    effective_existing_sites = list(existing_sites)
     sites_by_id = {s.id: s for s in existing_sites}
     known_domains = {normalize_domain(s.domain) for s in existing_sites}
     known_domains |= {normalize_domain(s.domain).removeprefix("www.") for s in existing_sites}
@@ -215,7 +212,26 @@ async def _collect_and_inspect_all_candidates(
             entry.domain,
         ),
     )
-    selected_candidates = ordered_candidates[:effective_max]
+    return ordered_candidates[:effective_max], existing_sites, sites_by_id, consumed_during_screening
+
+
+async def _inspect_selected_candidates(
+    *,
+    selected_candidates: list[_CandidateEntry],
+    existing_sites: list[SiteRecord],
+    sites_by_id: dict[str, SiteRecord],
+    consumed_during_screening: list[str],
+    storage: StorageRepository,
+    web_tools: WebIQToolSet,
+    settings: Settings,
+    cert_overrides: dict[str, TLSCertificateInfo] | None = None,
+    filing_evidence_overrides: dict[str, list[dict[str, Any]]] | None = None,
+    now: datetime,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int, list[str]]:
+    """Inspect selected candidates via Web IQ / crawler and evaluate deterministic trust rules."""
+    current_dt = _as_utc(now) or datetime.now(UTC)
+    cooldown_delta = timedelta(hours=max(0, int(settings.site_scout_candidate_cooldown_hours)))
+    effective_existing_sites = list(existing_sites)
     if not selected_candidates:
         return [], [], 0, 0, consumed_during_screening
 
@@ -545,28 +561,25 @@ async def run_trusted_site_scout(
         elif settings.allow_direct_internet:
             web_crawler = WebCrawler()
 
+    span_stack = ExitStack()
+    span_exc: tuple[Any, Any, Any] = (None, None, None)
     try:
-        # STAGE 1: Merge companion-search + outbound-link candidates, enforce cooldown/cap, and vet.
-        web_tools = build_trusted_site_scout_web_tools(ws_client, web_crawler, storage, settings)
+        # STAGE 1a: Select eligible companion-search + outbound-link candidates (storage-only).
         (
-            inspected,
-            rejected,
-            total_candidates,
-            companion_inspected,
+            selected_candidates,
+            existing_sites,
+            sites_by_id,
             consumed_companions,
-        ) = await _collect_and_inspect_all_candidates(
+        ) = await _select_candidate_entries(
             storage=storage,
-            web_tools=web_tools,
             settings=settings,
-            cert_overrides=cert_overrides,
-            filing_evidence_overrides=filing_evidence_overrides,
             max_candidates=effective_max_candidates,
             force=force,
             now=current_dt,
         )
 
-        # Clean non-error idle short-circuit before invoking MAF/LLM/Eval when 0 candidates are eligible.
-        if total_candidates == 0:
+        # Clean non-error idle short-circuit before starting workflow span or invoking WebSearch/LLM/Eval.
+        if not selected_candidates:
             idle_run = WorkflowRun(
                 id=run_id,
                 workflow="trusted_site_scout",
@@ -596,6 +609,37 @@ async def run_trusted_site_scout(
             )
             await storage.save_workflow_heartbeat(idle_run)
             return idle_run
+
+        workflow_span = span_stack.enter_context(
+            start_workflow_span(
+                "trusted_site_scout",
+                **{
+                    "outside_in.run_id": run_id,
+                    "outside_in.candidates_selected": len(selected_candidates),
+                },
+            )
+        )
+
+        # STAGE 1b: Vet selected candidates via Web IQ / crawler and deterministic trust rules.
+        web_tools = build_trusted_site_scout_web_tools(ws_client, web_crawler, storage, settings)
+        (
+            inspected,
+            rejected,
+            total_candidates,
+            companion_inspected,
+            consumed_companions,
+        ) = await _inspect_selected_candidates(
+            selected_candidates=selected_candidates,
+            existing_sites=existing_sites,
+            sites_by_id=sites_by_id,
+            consumed_during_screening=consumed_companions,
+            storage=storage,
+            web_tools=web_tools,
+            settings=settings,
+            cert_overrides=cert_overrides,
+            filing_evidence_overrides=filing_evidence_overrides,
+            now=current_dt,
+        )
 
         # Also skip MAF/LLM/Eval when all inspected candidates failed deterministic vetting.
         if not inspected:
@@ -630,6 +674,17 @@ async def run_trusted_site_scout(
                 },
             )
             await storage.save_workflow_heartbeat(rejected_only_run)
+            set_span_attributes(
+                workflow_span,
+                {
+                    "outside_in.run_id": rejected_only_run.id,
+                    "outside_in.status": rejected_only_run.status,
+                    "outside_in.artifacts_created": 0,
+                    "outside_in.idle": False,
+                    "outside_in.candidates_inspected": total_candidates,
+                    "outside_in.candidates_rejected": len(rejected),
+                },
+            )
             return rejected_only_run
 
         if llm_client is None:
@@ -750,8 +805,26 @@ async def run_trusted_site_scout(
             },
         )
         await storage.save_workflow_run(run, max_retained=settings.max_workflow_runs_retained)
+        set_span_attributes(
+            workflow_span,
+            {
+                "outside_in.run_id": run.id,
+                "outside_in.status": run.status,
+                "outside_in.artifacts_created": run.artifacts_created,
+                "outside_in.idle": False,
+                "outside_in.revisions": run.revisions,
+                "outside_in.eval.passed": (run.evaluation.passed if run.evaluation is not None else None),
+                "outside_in.candidates_inspected": total_candidates,
+                "outside_in.auto_approved_count": len(auto_approved_sites),
+                "outside_in.suggestions_saved": len(suggested_sites),
+            },
+        )
         return run
+    except BaseException as exc:
+        span_exc = (type(exc), exc, exc.__traceback__)
+        raise
     finally:
+        span_stack.__exit__(*span_exc)
         try:
             if owns_ws and ws_client is not None:
                 await ws_client.close()
