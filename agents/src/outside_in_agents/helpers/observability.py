@@ -486,28 +486,43 @@ def _record_sanitized_span_error(span: Any, exc: Exception) -> None:
             span.set_status(Status(StatusCode.ERROR, err_msg[:500]))
 
 
+def _resolve_foundry_project_id() -> str | None:
+    """Resolve the Foundry project ARM resource ID from env when available."""
+    for key in ("FOUNDRY_PROJECT_ID", "AZURE_AI_PROJECT_ID"):
+        val = os.environ.get(key, "").strip()
+        if val:
+            return val
+    acct_id = os.environ.get("OUTSIDE_IN_FOUNDRY_RESOURCE_ID", "").strip().rstrip("/")
+    proj_ep = os.environ.get("OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT", "").strip().rstrip("/")
+    if acct_id and "/api/projects/" in proj_ep:
+        proj_name = proj_ep.rsplit("/api/projects/", 1)[-1].strip("/")
+        if proj_name:
+            return f"{acct_id}/projects/{proj_name}"
+    return None
+
+
 @contextmanager
 def start_workflow_span(workflow_name: str, **attributes: Any) -> Iterator[Any]:
     """Start an OpenTelemetry GenAI `invoke_agent` span recognized by Microsoft Foundry Tracing."""
     tracer = trace.get_tracer(_TRACER_NAME)
-    agent_name = f"outside-in-{workflow_name}"
+    agent_name = f"outside-in-{workflow_name.replace('_', '-')}"
     span_name = f"invoke_agent {agent_name}"
+    base_attrs: dict[str, Any] = {
+        "gen_ai.operation.name": "invoke_agent",
+        "gen_ai.agent.name": agent_name,
+        "gen_ai.system": "az.ai.foundry",
+        "outside_in.workflow": workflow_name,
+    }
+    project_id = _resolve_foundry_project_id()
+    if project_id:
+        base_attrs["microsoft.foundry.project.id"] = project_id
     with tracer.start_as_current_span(
         span_name,
         kind=SpanKind.INTERNAL,
         record_exception=False,
         set_status_on_exception=False,
     ) as span:
-        set_span_attributes(
-            span,
-            {
-                "gen_ai.operation.name": "invoke_agent",
-                "gen_ai.agent.name": agent_name,
-                "gen_ai.system": "az.ai.foundry",
-                "outside_in.workflow": workflow_name,
-            },
-            **attributes,
-        )
+        set_span_attributes(span, base_attrs, **attributes)
         try:
             yield span
         except Exception as exc:

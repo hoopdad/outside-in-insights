@@ -560,12 +560,30 @@ try {
         }
         else {
             Push-Location $HostedDir
+            $oldHttpsProxy = $env:HTTPS_PROXY
+            $oldAllProxy = $env:ALL_PROXY
             try {
+                if (-not [string]::IsNullOrWhiteSpace($SocksProxy)) {
+                    $env:HTTPS_PROXY = $SocksProxy
+                    $env:ALL_PROXY = $SocksProxy
+                }
                 & $azdExe deploy --no-prompt
                 if ($LASTEXITCODE -ne 0) { throw "azd deploy failed ($LASTEXITCODE)" }
                 $hostedDeployed = $true
             }
             finally {
+                if ([string]::IsNullOrEmpty($oldHttpsProxy)) {
+                    Remove-Item Env:HTTPS_PROXY -ErrorAction SilentlyContinue
+                }
+                else {
+                    $env:HTTPS_PROXY = $oldHttpsProxy
+                }
+                if ([string]::IsNullOrEmpty($oldAllProxy)) {
+                    Remove-Item Env:ALL_PROXY -ErrorAction SilentlyContinue
+                }
+                else {
+                    $env:ALL_PROXY = $oldAllProxy
+                }
                 Pop-Location
             }
         }

@@ -17,7 +17,10 @@ from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
 from outside_in_agents.helpers.foundry_tts import FoundryTTSClient
 from outside_in_agents.helpers.models import FeedbackRequest
-from outside_in_agents.helpers.observability import configure_foundry_tracing
+from outside_in_agents.helpers.observability import (
+    configure_foundry_tracing,
+    resolve_appinsights_connection_string,
+)
 from outside_in_agents.helpers.storage import create_storage_repository
 from outside_in_agents.helpers.systemone_client import SystemOneDecisionClient
 from outside_in_agents.helpers.web_search_client import WebSearchClient
@@ -142,13 +145,14 @@ async def dispatch_invocation(
             return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
 
         if workflow_name == "podcast_producer":
-            run = await run_podcast_producer(
-                cfg,
-                storage,
-                llm=llm,
-                decision_client=decision_client,
-                tts_client=tts_client,
-            )
+            pod_kwargs: dict[str, Any] = {
+                "llm": llm,
+                "decision_client": decision_client,
+                "tts_client": tts_client,
+            }
+            if force and _supports_kwarg(run_podcast_producer, "force"):
+                pod_kwargs["force"] = True
+            run = await run_podcast_producer(cfg, storage, **pod_kwargs)
             return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
 
         fb_payload = body.get("feedback") if isinstance(body.get("feedback"), dict) else body
@@ -203,18 +207,50 @@ def create_hosted_app(
     }
 
     otel_disabled = os.environ.get("OTEL_SDK_DISABLED", "").strip().lower() in {"true", "1"}
-    # Always own OTel provider initialization via configure_foundry_tracing so
-    # InvocationAgentServerHost never double-configures providers or bypasses
-    # OUTSIDE_IN_ENABLE_TRACING=false.
-    host_kwargs: dict[str, Any] = {
-        "openapi_spec": openapi_spec,
-        "configure_observability": None,
-    }
-    if enable_observability and not otel_disabled:
+    host_kwargs: dict[str, Any] = {"openapi_spec": openapi_spec}
+    if not enable_observability or otel_disabled:
+        host_kwargs["configure_observability"] = None
+    else:
         cfg = Settings.from_env()
-        if not os.environ.get("OTEL_SERVICE_NAME", "").strip():
-            cfg.otel_service_name = f"outside-in-{selected.replace('_', '-')}"
-        configure_foundry_tracing(cfg)
+        if not cfg.enable_tracing:
+            host_kwargs["configure_observability"] = None
+        else:
+            if not os.environ.get("OTEL_SERVICE_NAME", "").strip():
+                cfg.otel_service_name = f"outside-in-{selected.replace('_', '-')}"
+
+            def _configure_hosted_observability() -> None:
+                os.environ["OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"] = (
+                    "true" if cfg.enable_tracing_content else "false"
+                )
+                conn_str: str | None = None
+                try:
+                    conn_str, _source = resolve_appinsights_connection_string(cfg)
+                except Exception:  # noqa: BLE001 — fall back to host-injected env
+                    conn_str = None
+                try:
+                    from azure.ai.agentserver.core._tracing import (
+                        configure_observability as sdk_configure_observability,
+                    )
+
+                    # Preserve InvocationAgentServerHost's native _FoundryEnrichmentSpanProcessor
+                    # (microsoft.foundry.project.id, gen_ai.agent.name/id/version) as the single
+                    # OTel provider owner so traces populate Foundry Build -> Agents -> Traces.
+                    sdk_configure_observability(
+                        connection_string=conn_str or None,
+                        enable_sensitive_data=cfg.enable_tracing_content,
+                    )
+                    from agent_framework.observability import (
+                        enable_instrumentation,
+                        enable_sensitive_telemetry,
+                    )
+
+                    enable_instrumentation(force=True)
+                    if cfg.enable_tracing_content:
+                        enable_sensitive_telemetry(force=True)
+                except Exception:  # noqa: BLE001 — fall back to standalone exporter setup
+                    configure_foundry_tracing(cfg)
+
+            host_kwargs["configure_observability"] = _configure_hosted_observability
     app = InvocationAgentServerHost(**host_kwargs)
 
     @app.invoke_handler

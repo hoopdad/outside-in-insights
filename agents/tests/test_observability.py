@@ -348,11 +348,11 @@ async def test_workflow_web_search_and_decision_emit_genai_spans(
     spans_by_name = {s.name: s for s in spans}
 
     # 1. Workflow invoke_agent span
-    assert "invoke_agent outside-in-news_scout" in spans_by_name
-    wf_finished = spans_by_name["invoke_agent outside-in-news_scout"]
+    assert "invoke_agent outside-in-news-scout" in spans_by_name
+    wf_finished = spans_by_name["invoke_agent outside-in-news-scout"]
     wf_attrs = dict(wf_finished.attributes or {})
     assert wf_attrs["gen_ai.operation.name"] == "invoke_agent"
-    assert wf_attrs["gen_ai.agent.name"] == "outside-in-news_scout"
+    assert wf_attrs["gen_ai.agent.name"] == "outside-in-news-scout"
     assert wf_attrs["gen_ai.system"] == "az.ai.foundry"
     assert wf_attrs["outside_in.workflow"] == "news_scout"
     assert wf_attrs["outside_in.run_id"] == "run-test-1"
@@ -508,7 +508,7 @@ async def test_idle_news_scout_and_research_author_ticks_emit_zero_workflow_span
 
     _flush_spans()
     active_workflow_spans = [
-        s for s in exporter.get_finished_spans() if s.name == "invoke_agent outside-in-news_scout"
+        s for s in exporter.get_finished_spans() if s.name == "invoke_agent outside-in-news-scout"
     ]
     assert len(active_workflow_spans) == 1
     assert dict(active_workflow_spans[0].attributes or {}).get("outside_in.run_id") == active_news.id
