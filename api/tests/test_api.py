@@ -2570,3 +2570,32 @@ def test_api_status_foundry_tracing_reports_status_without_leaking_secrets(
             "capture_content",
             "detail",
         }
+
+
+def test_same_origin_referrer_policy_supports_aca_easy_auth_post_csrf(
+    client: TestClient,
+) -> None:
+    container: AppContainer = client.app.state.container
+    notif = UserNotification(
+        id="notif-referrer-check",
+        kind="instruction_updated",
+        agent_name="research_author",
+        title="Research Author instructions refined",
+        message="Auto-refined instruction rule.",
+        addendum_id="addendum-ref-check",
+    )
+    asyncio.run(container.storage.save_notification(notif))
+
+    status_res = client.get("/api/status")
+    assert status_res.status_code == 200
+    assert status_res.headers.get("referrer-policy") == "same-origin"
+
+    ack_res = client.post("/api/notifications/notif-referrer-check/acknowledge")
+    assert ack_res.status_code == 200
+    assert ack_res.headers.get("referrer-policy") == "same-origin"
+
+    nginx_conf = (
+        Path(__file__).resolve().parents[2] / "web" / "docker" / "default.conf.template"
+    ).read_text(encoding="utf-8")
+    assert "add_header Referrer-Policy same-origin always;" in nginx_conf
+    assert "Referrer-Policy no-referrer" not in nginx_conf

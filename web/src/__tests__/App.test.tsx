@@ -1708,7 +1708,7 @@ describe("Outside-in Insights Web App", () => {
       screen.getByLabelText("2 unacknowledged system notifications"),
     ).toBeInTheDocument();
 
-    // Revert Rule calls POST /api/notifications/{id}/revert and removes the instruction notification
+    // Revert Rule calls POST /api/notifications/{id}/revert with same-origin referrer/credentials
     await user.click(within(banner).getByRole("button", { name: "Revert Rule" }));
     await waitFor(() => {
       const revertCall = fetchMock.mock.calls.find(
@@ -1717,20 +1717,57 @@ describe("Outside-in Insights Web App", () => {
           String((callInit as RequestInit | undefined)?.method ?? "").toUpperCase() === "POST",
       );
       expect(revertCall).toBeTruthy();
+      expect((revertCall?.[1] as RequestInit | undefined)?.referrerPolicy).toBe("same-origin");
+      expect((revertCall?.[1] as RequestInit | undefined)?.credentials).toBe("same-origin");
     });
     expect(
       await screen.findByText(/Reverted auto-refined instruction rule/),
     ).toBeInTheDocument();
 
-    // Acknowledge the remaining quarantine alert clears the banner completely
+    // Acknowledge the remaining quarantine alert sends same-origin referrer/credentials and clears banner
     await user.click(within(banner).getByRole("button", { name: "Acknowledge" }));
     await waitFor(() => {
+      const ackCall = fetchMock.mock.calls.find(
+        ([callUrl, callInit]) =>
+          String(callUrl) === "/api/notifications/notif-quar-res-1/acknowledge" &&
+          String((callInit as RequestInit | undefined)?.method ?? "").toUpperCase() === "POST",
+      );
+      expect(ackCall).toBeTruthy();
+      expect((ackCall?.[1] as RequestInit | undefined)?.referrerPolicy).toBe("same-origin");
+      expect((ackCall?.[1] as RequestInit | undefined)?.credentials).toBe("same-origin");
       expect(
         screen.queryByRole("region", {
           name: "System and instruction refinement notifications",
         }),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("preserves plain-text error details when an API mutation fails with non-JSON 403", async () => {
+    const user = userEvent.setup();
+    notificationsState = [EVAL_TREND_NOTIFICATION];
+    const baseImpl = fetchMock.getMockImplementation() as (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/notifications/notif-trend-pod-1/acknowledge") {
+        return new Response("Forbidden by auth middleware", {
+          status: 403,
+          headers: { "Content-Type": "text/plain" },
+        });
+      }
+      return baseImpl(input, init);
+    });
+
+    render(<App />);
+    const banner = await screen.findByRole("region", {
+      name: "System and instruction refinement notifications",
+    });
+    await user.click(within(banner).getByRole("button", { name: "Acknowledge" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Forbidden by auth middleware");
   });
 
   it("renders quarantine reason fallback when backend notification provides details.reason", async () => {
