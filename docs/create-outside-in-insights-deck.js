@@ -36,7 +36,7 @@ function bg(slide, color = NAVY) {
   slide.background = { color };
 }
 
-function title(slide, kicker, headline, sectionColor = CYAN) {
+function title(slide, kicker, headline, sectionColor = CYAN, headlineColor = WHITE) {
   slide.addText(kicker.toUpperCase(), {
     x: 0.65, y: 0.38, w: 11.9, h: 0.28,
     fontFace: "Aptos", fontSize: 11, bold: true,
@@ -45,20 +45,20 @@ function title(slide, kicker, headline, sectionColor = CYAN) {
   slide.addText(headline, {
     x: 0.65, y: 0.72, w: 11.9, h: 0.58,
     fontFace: "Aptos Display", fontSize: 28, bold: true,
-    color: WHITE, margin: 0, breakLine: false
+    color: headlineColor, margin: 0, breakLine: false
   });
 }
 
-function footer(slide, number) {
+function footer(slide, number, color = MUTED) {
   slide.addText("OUTSIDE-IN INSIGHTS", {
     x: 0.65, y: 7.08, w: 2.4, h: 0.16,
     fontFace: "Aptos", fontSize: 7.5, bold: true,
-    charSpacing: 1.2, color: MUTED, margin: 0
+    charSpacing: 1.2, color, margin: 0
   });
   slide.addText(String(number).padStart(2, "0"), {
     x: 12.05, y: 7.03, w: 0.6, h: 0.22,
     fontFace: "Aptos", fontSize: 9, bold: true,
-    color: MUTED, align: "right", margin: 0
+    color, align: "right", margin: 0
   });
 }
 
@@ -125,7 +125,7 @@ function addCard(slide, x, y, w, h, heading, body, accent = CYAN) {
 {
   const slide = pres.addSlide();
   bg(slide, "F4F7FB");
-  title(slide, "The executive problem", "Leaders are not short on information. They are short on trusted action.", INK);
+  title(slide, "The executive problem", "Leaders are not short on information. They are short on trusted action.", INK, INK);
   slide.addText("Signal", {
     x: 0.75, y: 1.52, w: 2.2, h: 0.28,
     fontFace: "Aptos", fontSize: 13, bold: true, color: TEAL, margin: 0
@@ -169,7 +169,7 @@ function addCard(slide, x, y, w, h, heading, body, accent = CYAN) {
     x: 2.15, y: 5.55, w: 10.2, h: 0.72,
     fontFace: "Aptos", fontSize: 20, bold: true, color: INK, margin: 0
   });
-  footer(slide, 2);
+  footer(slide, 2, INK);
   notes(slide, "Set the frame before introducing technology. The customer's concern is not a lack of feeds or AI tools. It is the cost of separating useful external change from noise, then proving that the resulting briefing is grounded before teams make a decision.");
 }
 
@@ -194,7 +194,7 @@ function addCard(slide, x, y, w, h, heading, body, accent = CYAN) {
 {
   const slide = pres.addSlide();
   bg(slide, "F4F7FB");
-  title(slide, "Pattern 1 — Business", "One fact can create multiple moments of value.", INK);
+  title(slide, "Pattern 1 — Business", "One fact can create multiple moments of value.", INK, INK);
   slide.addImage({ path: newsScreenshot, x: 0.65, y: 1.42, w: 7.25, h: 4.62, sizing: { type: "cover", w: 7.25, h: 4.62 } });
   addCard(slide, 8.18, 1.42, 4.38, 1.26, "10 seconds", "Two sentences for an executive scan.", TEAL);
   addCard(slide, 8.18, 2.83, 4.38, 1.26, "1 minute", "Two paragraphs for business context.", SKY);
@@ -203,7 +203,7 @@ function addCard(slide, x, y, w, h, heading, body, accent = CYAN) {
     x: 8.18, y: 5.78, w: 4.38, h: 0.72,
     fontFace: "Aptos", fontSize: 14.5, bold: true, color: INK, margin: 0
   });
-  footer(slide, 4);
+  footer(slide, 4, INK);
   notes(slide, "The product's useful innovation is not simply more content. It is adaptive depth around the same verified facts. Executives get a fast answer. Product managers get context and impact. Architects get references and prior-story lineage. A weekly audio format extends the same evidence into a separate moment of consumption.");
 }
 
@@ -228,7 +228,7 @@ function addCard(slide, x, y, w, h, heading, body, accent = CYAN) {
 {
   const slide = pres.addSlide();
   bg(slide, "F4F7FB");
-  title(slide, "Pattern 2 — Technical", "Three feedback loops correct mistakes at the right timescale.", INK);
+  title(slide, "Pattern 2 — Technical", "Three feedback loops correct mistakes at the right timescale.", INK, INK);
 
   addCard(slide, 0.65, 1.55, 3.85, 3.9,
     "1 — Inner repair",
@@ -250,7 +250,7 @@ function addCard(slide, x, y, w, h, heading, body, accent = CYAN) {
     x: 1.1, y: 6.2, w: 11.1, h: 0.5,
     fontFace: "Aptos", fontSize: 18, bold: true, color: INK, align: "center", margin: 0
   });
-  footer(slide, 6);
+  footer(slide, 6, INK);
   notes(slide, "Explain each loop separately. The first fixes today's draft. The second prevents recurring causes from surviving across runs. The third lets the owner change goals and tone without editing code. The pattern deliberately separates these timescales so rapid correction does not become over-tuning.");
 }
 
@@ -275,7 +275,7 @@ function addCard(slide, x, y, w, h, heading, body, accent = CYAN) {
 {
   const slide = pres.addSlide();
   bg(slide, "F4F7FB");
-  title(slide, "Pattern 3 — Microsoft implementation", "The stack makes governance visible in the architecture.", INK);
+  title(slide, "Pattern 3 — Microsoft implementation", "The stack makes governance visible in the architecture.", INK, INK);
 
   slide.addImage({ path: referencesScreenshot, x: 0.65, y: 1.42, w: 6.15, h: 4.35, sizing: { type: "cover", w: 6.15, h: 4.35 } });
   addCard(slide, 7.05, 1.42, 5.55, 1.18, "Evidence over confidence",
@@ -291,7 +291,7 @@ function addCard(slide, x, y, w, h, heading, body, accent = CYAN) {
     x: 7.05, y: 5.62, w: 5.55, h: 0.82,
     fontFace: "Aptos", fontSize: 15.5, bold: true, color: INK, margin: 0
   });
-  footer(slide, 8);
+  footer(slide, 8, INK);
   notes(slide, "This is the most important Microsoft implementation story for architects and security reviewers. External web search leaves the Azure compliance boundary, so the architecture calls that out explicitly. Inside the private boundary, evidence is stored and synthesized offline, identity is managed, and tracing exposes run behavior. This is a reference pattern, not a claim of universal compliance.");
 }
 
