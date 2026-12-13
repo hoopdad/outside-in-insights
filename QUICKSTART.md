@@ -86,7 +86,7 @@ Key local configuration choices:
 - **`OUTSIDE_IN_AGENT_MODE=real`** is the default; `outside-in-api` validates your Microsoft Foundry endpoints during startup and fails fast if required endpoints are missing or still contain `<placeholder>` values.
 - **Local vs. Azure Blob storage:** Keep `OUTSIDE_IN_STORAGE_MODE=local` for fast local state under gitignored `.local-data/`, or set `OUTSIDE_IN_STORAGE_MODE=azure_blob` and configure `OUTSIDE_IN_STORAGE_ACCOUNT_URL`, `OUTSIDE_IN_STORAGE_CONTAINER`, and `OUTSIDE_IN_STORAGE_RESOURCE_ID` to share state in Azure Storage via Entra ID RBAC.
 - **In-process vs. Hosted Agents:** Keep `OUTSIDE_IN_WORKFLOW_BACKEND=local` to execute the five Microsoft Agent Framework workflows in-process against your Foundry LLMs, or set `OUTSIDE_IN_WORKFLOW_BACKEND=hosted` (requires `OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT`) to invoke your deployed Foundry Hosted Agents.
-- **Optional Foundry IQ / Web IQ:** Populate `OUTSIDE_IN_SEARCH_ENDPOINT` (and knowledge source/base names in `.env`) to enable live Foundry IQ and Web IQ synchronization from your local session.
+- **Optional Offline Foundry IQ Research KB:** Populate `OUTSIDE_IN_SEARCH_ENDPOINT` (with `OUTSIDE_IN_FOUNDRY_IQ_BLOB_KS` and `OUTSIDE_IN_FOUNDRY_IQ_RESEARCH_KB` in `.env`) to enable offline Research Author grounding and prior-story linking from your local session. *(Web IQ discovery uses Microsoft Foundry Responses API `web_search` directly with trusted `allowed_domains` from storage—legacy Foundry IQ web knowledge sources are retired.)*
 
 Install Python and frontend dependencies (honoring your local `pip.ini` and `~/.npmrc`):
 
@@ -129,7 +129,7 @@ npm run dev
   - Click the collapsed feedback icon on any article card—or use the permanently expanded single-turn **"Feedback for Outside-in"** card at the bottom—and press **Enter** to submit feedback. The Feedback Provider validates inclusion against core goals using `gpt-6.2-sol` + `Microsoft-Decision-1.1` and returns a 1-paragraph impact assessment.
 - **Trusted Sites**:
   - Review active domains configured in **Web IQ** (`allowed_domains`) alongside candidate domains discovered by **Trusted Source Scout** (screened for goal relevance, AI-slop risk, and paraphrased plagiarism via **Microsoft Decision 1.1** `assess_candidate_quality_with_decision` backed by a deterministic 5-gram verbatim overlap floor).
-  - Use **Include / Exclude** to approve or reject domains (inclusions sync into Web IQ when configured) and submit per-site or ad-hoc feedback.
+  - Use **Include / Exclude** to approve or reject domains (approvals immediately update the trusted `allowed_domains` list passed to News Scout's Foundry `web_search` sweeps) and submit per-site or ad-hoc feedback.
 - **Goals, Addendums & Workflows Drawer** (header button):
   - Edit owner goals and preferred language, inspect active per-agent feedback addendum rules persisted in storage, and trigger any of the five MAF workflows on demand.
   - Use the header accessibility controls to toggle **Light / Dark / High-Contrast**, text size (**Standard / Large / X-Large**), and **Reduced Motion**.
