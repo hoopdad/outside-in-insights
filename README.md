@@ -1,152 +1,266 @@
+<div align="center">
+
+<img src="docs/assets/outside-in-insights-hero-banner.png" alt="Outside-in Insights — Sustainable Long-Running Agents and Live Feedback Loops on Microsoft Foundry" width="100%" />
+
 # Outside-in Insights
 
-![Outside-in Insights — Sustainable Long-Running Agents & Live Feedback Loops](docs/assets/outside-in-insights-hero-banner.png)
+**Continuous, claim-verified external intelligence powered by five long-running Microsoft Foundry agents, three nested control loops, and a zero-public-IP private Azure topology.**
 
-Example implementation of the Outside-in Insights Agent pattern for uncovering insights that drive agent activity.
+[![License: MIT](https://img.shields.io/badge/License-MIT-2ea043?style=flat-square)](LICENSE)
+[![Microsoft Foundry](https://img.shields.io/badge/Microsoft_Foundry-gpt--6.2--sol_%2B_Decision--1.1-0078D4?style=flat-square)](docs/ARCHITECTURE.md)
+[![Microsoft Agent Framework](https://img.shields.io/badge/Microsoft_Agent_Framework-5_Cyclic_Workflows-5C2D91?style=flat-square)](agents/src/outside_in_agents/)
+[![Zero Public IPs · Entra ID RBAC](https://img.shields.io/badge/Zero_Public_IPs-Entra_ID_RBAC-0E7C66?style=flat-square)](SECURITY.md)
+[![Local CI Gate](https://img.shields.io/badge/CI-Local_PowerShell_Gate-1F2937?style=flat-square)](QUICKSTART.md)
 
-> **New here?** Start with our [**Pattern Documentation Suite**](docs/PATTERNS.md) (executive- and architect-ready guides for the **Outside-in Insights** business pattern, **Bounded Autonomy** technical pattern, and **Private Foundry Stock-and-Loop** implementation pattern, with Ignite and architecture-blueprint visuals). Then read the [**Systems Thinking Design Philosophy**](docs/DESIGN_PHILOSOPHY.md), explore our paired architect playbooks—[**Functional Architecture Playbook (`Needs -> Solutions`)**](docs/FUNCTIONAL_PLAYBOOK.md) and [**Technical Architecture Playbook (`Components -> When to Use Them`)**](docs/TECHNICAL_PLAYBOOK.md)—follow the [**Quickstart Guide**](QUICKSTART.md) to run locally in 2 minutes or deploy into a private Azure lab, and review the [**Architecture & Networking Design**](docs/ARCHITECTURE.md) (including our Internal Azure Container Apps ADR, Private Link / Web IQ topology, and local CI/CD gates).
+<p>
+  <a href="#why-outside-in-insights">Why Outside-in Insights</a> ·
+  <a href="#see-it-in-action">See It in Action</a> ·
+  <a href="#three-reusable-patterns">Three Reusable Patterns</a> ·
+  <a href="#meet-the-five-connected-agents--nested-control-loops">Meet the Agents</a> ·
+  <a href="#architect-playbooks--systems-thinking">Architect Playbooks</a> ·
+  <a href="#run-locally-or-deploy-privately">Quickstart</a> ·
+  <a href="ROADMAP.md">Roadmap</a>
+</p>
 
-## What's it do?
+</div>
 
-This implementation sweeps trusted sources on the Internet across each of the owner's stated goals via Microsoft Web IQ (Foundry Responses API `web_search`), captures claim-level evidence with verified citations, synthesizes multi-source developments offline, and discovers new candidate sources that can become trusted. It leverages reasoning large language models and decision models across a connected set of long-running AI agents.
+---
 
-## About the Implementation
+## Start Here by Role
 
-This example implementation is intended to demonstrate the pattern in an enterprise-scale
-Microsoft Foundry environment. The pattern is applicable to other Agentic Workspaces and
-Harnesses.
+| Role | Recommended Starting Points | What You'll Get |
+| --- | --- | --- |
+| **Executives & Product Leaders** | [**Pattern Guide**](docs/PATTERNS.md) · [**Business Pattern: Outside-in Insights**](docs/PATTERN_OUTSIDE_IN_INSIGHTS.md) · [**Product Vision & Roadmap**](ROADMAP.md) | Why continuous outside-in sensing beats noisy alerts, how claim-level provenance protects executive trust, and how owners steer agents in one turn. |
+| **Enterprise Architects** | [**Bounded Autonomy**](docs/PATTERN_BOUNDED_AUTONOMY.md) · [**Private Foundry Stock-and-Loop**](docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md) · [**Functional**](docs/FUNCTIONAL_PLAYBOOK.md) & [**Technical**](docs/TECHNICAL_PLAYBOOK.md) Playbooks · [**Architecture & ADRs**](docs/ARCHITECTURE.md) | Vendor-neutral control loops, `F-01`–`F-22` / `T-01`–`T-20` architect cards, editable `.drawio` blueprint, Private Link topology, and ADR-001 / ADR-002 trade-offs. |
+| **AI & Cloud Engineers** | [**Quickstart Guide**](QUICKSTART.md) · [**Systems Thinking Philosophy**](docs/DESIGN_PHILOSOPHY.md) · [**MAF Workflows**](agents/src/outside_in_agents/) · [**Contributing & Local CI**](CONTRIBUTING.md) | Run live against Microsoft Foundry locally in minutes, inspect teaching-first `WorkflowBuilder` graphs, or deploy privately with Terraform, Hosted Agents, and Foundry Routines. |
 
-## Agents
+---
 
-The set of Agents used in this repo do the following jobs. Goals of the owner (`goals[]`) are stored
-and accessed by all agents, and each goal defines a discovery facet for daily sweeps. For example,
-the owner may want to stay informed of the latest events, trends and discoveries in the insurance
-industry. When all agents know these goals, they can exercise judgement to gather evidence, synthesize
-developments, or suggest related sites. The agents follow instructions from Azure Storage as
-addendums; this is the live-feedback mechanism that lets them keep running.
+## Why Outside-in Insights?
 
-### News Scout
+Most enterprise dashboards look **inside-out**—tracking internal metrics while regulatory shifts, industry rulings, and market moves arrive as noisy link dumps or unverified AI summaries. Outside-in Insights demonstrates a production-grade, reusable reference pattern built for months of unattended operation:
 
-This agent is scheduled by **Microsoft Foundry Routines** (`outside-in-news-scout-routine`) on a **5-minute cadence** (`*/5 * * * *` UTC — Foundry Routines' platform minimum interval), executing **at most 1 due owner goal facet (`goals[]`) per run** with a **24-hour per-facet cooldown** (`OUTSIDE_IN_FACET_SWEEP_COOLDOWN_HOURS=24`), distributed single-flight leases, and clean no-op exits with zero LLM/Eval calls when no facet is due. For each due facet, News Scout calls **Microsoft Foundry Responses API `web_search`** (powered by **Microsoft Web IQ**, `gpt-6.2-sol`, configurable reasoning effort defaulting to `"medium"`, `include=["web_search_call.action.sources"]`) over the Foundry private endpoint across **all active trusted sites** (`filters.allowed_domains`, automatically chunked at `<= 100` domains per request — the verified hard API limit, with apex domains matching `www.` and subdomains) targeting developments published or materially updated over the last 24 hours:
-- **Claim-level Evidence Ledger (`EvidenceRecord`):** Uses a single-call hybrid output (inline-cited bullets + fenced JSON) to emit claims, model-extracted verbatim quotes, source metadata, and development hints. Deterministic **code guardrails** (not LLM judgment) retain an evidence record **only** when its URL appears in the response's native `url_citation` annotations **and** its normalized domain belongs to the trusted `allowed_domains` list — dropping all uncited or non-trusted-only claims — and deduplicate against the ledger by URL + claim hash.
-- **Open Companion Search:** After each facet sweep, runs **1 unrestricted companion `web_search`** on the facet's top development hints and routes cited non-trusted, non-blocked domains into the Trusted Source Scout candidate queue — **never** into the Evidence Ledger.
-- **Cost & Request Telemetry:** Records `tool_usage.web_search.num_requests` on every sweep run for request-volume and cost tracking.
+- **Outside-in Operating Rhythm:** Sweeps curated trusted sources daily across plain-language **Owner Goals** (`goals[]` facets) and delivers calm, multi-depth intelligence—from a 10-second `2 Sentences` scan to a cited `2 Pages` brief, claim-level `References`, and a commute-ready **Weekly Podcast**.
+- **Claim-Level Trust with Offline Synthesis:** Decouples online discovery (**Microsoft Web IQ** via Foundry Responses API `web_search` over approved `allowed_domains`) from **strictly offline** synthesis (Azure Blob Storage + offline **Foundry IQ** Blob KB). Deterministic Python guardrails retain only `url_citation`-backed claims from trusted domains, a network-free citation validator runs before LLM evaluation, and model-extracted quotes are transparently labeled `"quoted by agent from source"`.
+- **Bounded Autonomy that Self-Adapts Safely:** Treats autonomy as a server-side grant—capping work to `<= 1` unit per scheduled tick with `300s` single-flight leases, atomic ETag Blob stocks, FIFO draining with 3-strike quarantine, and **three nested feedback loops**: per-draft `Microsoft-Decision-1.1` evaluation (`<= 4` cycles), cross-run `11/20` eval-trend instruction refinement (with one-click Acknowledge/Revert), and single-turn owner steering.
+- **Enterprise-Private Zero-Trust Topology:** Runs on **Internal Azure Container Apps** with **zero Public IPs** and **zero Azure Policy exemptions** ([ADR-001](docs/ARCHITECTURE.md#2-adr-001-internal-azure-container-apps-vs-azure-static-web-apps--azure-functions)), enforced **Microsoft Entra ID Built-in Auth**, 100% Managed Identity RBAC (zero API or storage keys), Private Link across every PaaS data plane, and default-on **Microsoft Foundry OpenTelemetry GenAI Tracing** over AMPLS.
 
-### Trusted Source Scout
+---
 
-Seeded with curated, generally trustable websites (including authoritative `.gov` and industry sources), this agent is scheduled by **Microsoft Foundry Routines** (`outside-in-trusted-site-scout-routine`) on a **5-minute single-item cadence** (`*/5 * * * *` UTC, vetting **at most 1 candidate domain per run** with durable 24-hour candidate cooldowns and treating idle ticks as clean non-error runs). It consumes **open-companion search candidate domains** from News Scout alongside **outbound-link candidates** from trusted sites, vets candidate pages for goal relevance, AI-slop risk, and paraphrased plagiarism using **Microsoft Decision 1.1** (`assess_candidate_quality_with_decision`) backed by a deterministic **5-gram verbatim overlap floor**, and approves vetted sites directly into the trusted **`allowed_domains`** list used by News Scout's Foundry `web_search` sweeps (retiring the legacy Foundry IQ `web` knowledge source `outside-in-web-iq` / `outside-in-web-kb`):
-- Verified `.gov` domains (strict suffix check rejecting lookalikes),
-- Fortune 500 corporate websites whose TLS certificate organization matches their `.gov` corporate filings (e.g., SEC EDGAR), and
-- Outbound sites linked from any trusted source where the owner has enabled **"Trust sites to which this site links"** — bounded by a strict **trust propagation depth cap (`<= 1`)** and **per-parent promotion cap (`<= 10`)** to prevent runaway reinforcing loops.
+## See It in Action
 
-### Research Author
+Every screenshot below is a **live capture from a private Internal Azure Container Apps + Microsoft Foundry deployment (`workflow_backend=hosted`)** using the **Botanical Folio** editorial design system—self-hosted `Literata`, `Atkinson Hyperlegible Next`, and `Atkinson Hyperlegible Mono` (zero external font CDNs, WCAG AAA body ink), **zero seeded demo articles**, and **live Microsoft Foundry models only** (`OUTSIDE_IN_AGENT_MODE=real`).
 
-This agent is scheduled by **Microsoft Foundry Routines** (`outside-in-research-author-routine`) every **5 minutes** (`*/5 * * * *` UTC) and runs **strictly offline** against Azure Storage and the **Foundry IQ Research KB (`outside-in-research-kb` → `outside-in-blob-ks`) ONLY** — never touching the Internet or Web IQ (exiting cleanly when idle). It operates in two decoupled passes:
-1. **Clustering Pass** (one unit per completed sweep): Groups new `EvidenceRecord`s from the Evidence Ledger into **Developments** (topic clusters), merging across goal facets and with developments from the last ~48 hours, and querying Foundry IQ (`outside-in-research-kb`) to link each development to prior coverage (`story_parent_id`) **without reducing its novelty score**.
-2. **Drafting Pass** (at most **1 pending development per run**, **FIFO oldest-first**, with exponential retry backoff and automatic quarantine after 3 failed runs + owner notification so poison items never jam the pipeline): Authors a live brief across four tabs — **2 Sentences**, **2 Paragraphs**, **2 Pages**, and **References** — where every factual sentence maps to `>= 1` trusted evidence ID.
+### Botanical Folio Day (Light) & Night (Dark) — Today's News
 
-Before `Microsoft-Decision-1.1` evaluation runs, a **deterministic code citation validator** checks that every factual sentence maps to existing evidence IDs, every evidence ID resolves to a trusted URL, and there are no orphaned IDs (validation failures send the draft back to the author within the 4-cycle limit). Developments are ranked by **`importance = 0.6 × breadth + 0.4 × novelty`** (novelty = industry-first, breadth = industry-wide), and the **Top Story of the Day** is the highest-ranked development of the day. No demo articles are pre-seeded (only Owner Goals and initial trusted `allowed_domains` sites are initialized); every brief is live agent-authored.
+<table width="100%">
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/03-todays-news-light-mode-live.jpg" alt="Today's News in Botanical Folio Day Light Mode showing the museum-matted hero banner, Top Story of the Day on the NFIP Solvency Act, Breadth 84/100 and Novelty 77/100 gauges, Decision-1.1 Verified badge, 2 Foundry IQ connections, and 4-tab reader" width="100%" />
+      <br />
+      <sub><strong>Day (Light) Mode:</strong> Museum-matted hero banner, live Top Story of the Day, Breadth (<code>84/100</code>) &amp; Novelty (<code>77/100</code>) gauges, <code>Decision-1.1 Verified</code>, <code>2 Foundry IQ connections</code>, and 4-tab reader (<code>2 Sentences | 2 Paragraphs | 2 Pages | References (3)</code>).</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/01-todays-news-dark-mode.jpg" alt="Today's News in Botanical Folio Night Dark Mode showing identical live intelligence in a low-glare deep forest palette with WCAG AAA typography" width="100%" />
+      <br />
+      <sub><strong>Night (Dark) Mode:</strong> Identical live intelligence rendered in a calm, low-glare deep forest palette with WCAG AAA contrast (plus High-Contrast, All-Sans, text scaling, and Reduced Motion display controls).</sub>
+    </td>
+  </tr>
+</table>
 
-### Podcast Producer
+### Claim-Level Source Attribution (`References` Tab)
 
-Replaces the legacy one-story-per-day inflow with **end-of-week re-ranking** (`0 8 * * 0`, Sundays at 08:00 UTC): re-ranks the week's developments by `novelty × breadth` (`0.6 × breadth + 0.4 × novelty`) and selects the **top 7** (keeping the 7-story Stock bounded), then authors an offline, citation-validated closing **"Trends to Watch"** segment synthesized from those developments under the same citation rules. Using Microsoft Foundry's highest-quality Speech voices rotating across **US (`Andrew`, `Harper`) → UK (`Sonia`, `Harry`) → AUS (`Isla`, `Sienna`)**, it scripts a fresh personalized intro addressing the last Entra-authenticated user (or `"friend"`), introduces the voice host by name, weaves **explicit spoken transitions and distinct acoustic pauses between every consecutive story** (making it unmistakably clear when one story concludes and the next begins), closes with the Trends to Watch segment and a warm "see you next week" sign-off, assembles a single browser-streamable MP3, retains the last 4 episodes in Blob Storage, and cleans up orphaned segment blobs.
+<p align="center">
+  <img src="docs/screenshots/07-article-references-attribution.jpg" alt="Fourth References tab displaying numbered claim-level Web IQ citations C1 and C2, verbatim quotes transparently labeled quoted by agent from source, clickable trusted source URLs, domains, reported publication dates, and Foundry IQ prior-story connections" width="100%" />
+  <br />
+  <sub><strong>Fourth <code>References</code> Tab:</strong> Every factual sentence maps to verified Web IQ citations (<code>C1</code>, <code>C2</code>, ...), with model-extracted excerpts transparently labeled <code>"quoted by agent from source"</code>, clickable trusted URLs, source domains, reported dates, and offline Foundry IQ prior-story connections.</sub>
+</p>
 
-### Evaluator & Eval-Trend Adaptation Loop
+### Weekly Podcast — Top-7 Re-Rank, Rotating HD Voices & Spoken Segues
 
-The evaluator uses a Decision Model (`Microsoft-Decision-1.1`) to assess the quality of
-output of each agent (preceded by the deterministic code citation validator on Research Author briefs and Podcast Trends to Watch). It asks binary yes/no questions: did the output match the instructions in
-format? Is the content clearly connected to the owner's goals? Is the content in the language
-defined by the owner? Did the agent follow both the core and feedback-driven instructions (including claim-level grounding and clear inter-story transitions for the Weekly Podcast)? The
-decisions are made by the model; the workflow can send the work back to the respective agent up to 4 cycles if not.
+<p align="center">
+  <img src="docs/screenshots/08-weekly-podcast-live.jpg" alt="Weekly Podcast page showing End-of-Week Top-7 Re-Ranking by novelty times breadth, rotating Foundry Speech host Isla AUS MAI-Voice-2.1 next up, latest episode narrated by Sonia UK DragonHDV3Neural, personalized Entra ID greeting, Decision-1.1 Verified badge, HTTP Range MP3 player, and Covered Stories with explicit spoken SEGUE cues" width="100%" />
+  <br />
+  <sub><strong>Weekly Podcast:</strong> End-of-week Top-7 re-ranking (<code>novelty &times; breadth</code>) plus citation-validated <em>Trends to Watch</em>, rotating US &rarr; UK &rarr; AUS Foundry Speech Neural HD / <code>MAI-Voice-2.1</code> hosts (<code>Isla &middot; AUS</code> next up; latest episode narrated by <code>Sonia &middot; UK &middot; DragonHDV3Neural</code>), personalized Entra ID greeting, <code>Decision-1.1 Verified</code>, HTTP <code>206</code> Range MP3 streaming, and explicit spoken <code>SEGUE</code> transitions between every story.</sub>
+</p>
 
-Every evaluated run also flows into a per-agent **Eval Trend Stock** (bounded **20-run sliding window**). When the same feedback theme recurs in **11 or more of the last 20 runs** (outside a 10-run anti-oscillation cooldown), a Microsoft Foundry reasoning LLM (`gpt-6.2-sol`) synthesizes a surgical tweak to that agent's live instruction addendums, validates it against Owner Goals and conflict/redundancy guards, persists it live with full provenance, and emits an in-app **User Notification** with one-click **Acknowledge** and **Revert Rule** controls.
+### Trusted Sites Governance & `Microsoft-Decision-1.1` Source Discovery
 
-### Feedback Provider
+<table width="100%">
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/04-trusted-sites-web-iq.jpg" alt="Trusted Sites page showing Web IQ allowed_domains with 10 active domains, healthy source cards with pages-visited telemetry, and per-site Trust sites to which this site links toggles" width="100%" />
+      <br />
+      <sub><strong>Active Trusted Sites (<code>allowed_domains</code>):</strong> Live domain filter passed to Foundry <code>web_search</code> (<code>10 active domains</code>, auto-chunked <code>&lt;= 100</code>), health and visit telemetry, and bounded <em>"Trust sites to which this site links"</em> toggles (<code>depth &lt;= 1</code>, <code>&lt;= 10</code> promotions/parent).</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/05-trusted-sites-suggestions.jpg" alt="Suggested by Trusted Source Scout showing 9 pending candidates discovered via open companion search and vetted with Goal Relevance, Low AI-Slop Risk, Original Content Verified badges, and one-click Include in allowed_domains controls" width="100%" />
+      <br />
+      <sub><strong>Suggested by Trusted Source Scout (<code>9 pending review</code>):</strong> Open companion search discoveries vetted by <code>Microsoft-Decision-1.1</code> + a deterministic 5-gram plagiarism floor (<code>Goal Relevance 96%</code>, <code>Low AI-Slop Risk</code>, <code>Original Content Verified</code>) with one-click <code>Include in allowed_domains</code>.</sub>
+    </td>
+  </tr>
+</table>
 
-The feedback provider relays feedback from the owner to the respective agent. This can be steering
-towards better accuracy in site selection, in authoring tone, or relevancy. It can originate
-from the owner reviewing an article, a new suggested Trusted Site, a Weekly Podcast episode, or in pages to view. Or, it can
-be ad hoc feedback and the feedback provider can decide which agent or agents need the feedback.
-Feedback is stored in Azure Storage and the agent prevents redundancy, conflicting rules,
-and deviations from core goals.
+### Live Foundry & Loops Telemetry & Single-Turn Per-Item Feedback
 
-## Web Views on Outside-in Insights
+<table width="100%">
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/06-foundry-iq-and-agent-loops.jpg" alt="Goals, Addendums and Agent Loops drawer on the Foundry and Loops tab showing real mode, gpt-6.2-sol, Microsoft-Decision-1.1, 10 allowed_domains with 234 web_search requests over 7 days, healthy offline outside-in-research-kb, hosted workflow backend, azure_blob storage, and 17 Evidence Ledger records" width="100%" />
+      <br />
+      <sub><strong>Live <code>Foundry &amp; Loops</code> Drawer:</strong> Inspect live <code>real</code> mode, <code>gpt-6.2-sol</code>, <code>Microsoft-Decision-1.1</code>, Web IQ usage (<code>10 allowed_domains &middot; medium reasoning &middot; 234 reqs (7d)</code>), healthy offline <code>outside-in-research-kb</code>, <code>hosted</code> workflow backend, <code>azure_blob</code> storage, and <em>Systems Health &amp; Stocks</em> (<code>17</code> Evidence Ledger records).</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/02-live-single-turn-feedback-dark.jpg" alt="Expanded per-item single-turn feedback input bar in Botanical Folio Night Dark Mode directly on the Top Story card reading Single turn, not a chat — press Enter to route directly to the Feedback Provider agent" width="100%" />
+      <br />
+      <sub><strong>Per-Item Single-Turn Steering (Night Mode):</strong> Expanded single-turn feedback interface directly on any story, site, or episode (<em>"Single turn, not a chat &mdash; press Enter to route directly to the Feedback Provider agent"</em>), avoiding multi-turn prompt surgery.</sub>
+    </td>
+  </tr>
+</table>
 
-The web application is served from an authenticated private **Internal Azure Container App** (`outside-in-web`, enforcing **Microsoft Entra ID Built-in Authentication** before any traffic reaches the SPA or same-origin `/api/*` backend). The interface uses the **Botanical Folio** aesthetic across **Day (Light)**, **Night (Dark)**, and **High-Contrast** modes—pairing self-hosted **Literata** display typography with **Atkinson Hyperlegible Next** & **Atkinson Hyperlegible Mono** (zero external font CDNs, WCAG AAA body ink, one-click All-Sans headlines, text scaling, and Reduced Motion) alongside a compact, museum-matted dynamic hero banner.
+---
 
-### Today's News
+## Three Reusable Patterns
 
-This is the landing page and shows the live agent-authored development briefs created by the Research Author in
-reverse chronological order (zero seeded demo articles — only Owner Goals and initial trusted `allowed_domains`
-sites are initialized). Each brief opens across a 4-tab attribution view (**`2 Sentences | 2 Paragraphs | 2 Pages | References`**):
-- The **References** tab lists every claim-level citation across all source pages synthesized into that development, displaying the claim, its model-extracted verbatim quote (explicitly labeled **"quoted by agent from source"**), verified trusted URL, source title, domain, and reported publication date.
-- When Foundry IQ links a development to earlier coverage, a **"Story update"** badge links directly back to the prior development (`story_parent_id`).
+Mixing business value, agent control loops, and Azure infrastructure into one generic diagram hides what you can actually reuse. Outside-in Insights separates **three stacked patterns** in our [**Pattern Documentation Suite**](docs/PATTERNS.md):
 
-It shows a reasonable number on this page with blog-style paging navigation controls, an expandable per-item single-turn feedback card (starting collapsed as an icon), and a permanently expanded "Feedback for Outside-in" window at the bottom. Submitting feedback sends a single turn (not a chat) to Feedback Provider, which reports inclusion status or an error plus a 1-paragraph assessment of how the feedback may change outcomes.
+<table width="100%">
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/PATTERN_OUTSIDE_IN_INSIGHTS.md"><img src="docs/assets/pattern-outside-in-insights-ignite.png" alt="Business Pattern: Outside-in Insights diagram showing continuous goal-anchored sensing, claim verification, multi-depth delivery, and owner steering" width="100%" /></a>
+      <br />
+      <sub><strong>1. Business Pattern &mdash; <a href="docs/PATTERN_OUTSIDE_IN_INSIGHTS.md">Outside-in Insights</a>:</strong> Turn curated external signals into goal-anchored, claim-verified briefs and audio briefings that drive human decisions and downstream agents.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/PATTERN_BOUNDED_AUTONOMY.md"><img src="docs/assets/pattern-bounded-autonomy-ignite.png" alt="Technical Pattern: Bounded Autonomy diagram illustrating hard runtime envelopes, deterministic code guardrails, durable storage stocks, independent decision evaluator, and three nested feedback loops" width="100%" /></a>
+      <br />
+      <sub><strong>2. Technical Pattern &mdash; <a href="docs/PATTERN_BOUNDED_AUTONOMY.md">Bounded Autonomy</a>:</strong> Run long-lived agentic work safely in the background with server-side envelopes, deterministic code gates, durable stocks, and three nested feedback loops.</sub>
+    </td>
+  </tr>
+</table>
 
-### Weekly Podcast
+<p align="center">
+  <a href="docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md"><img src="docs/assets/pattern-private-foundry-stock-and-loop-blueprint.png" alt="Implementation Pattern: Private Foundry Stock-and-Loop architecture blueprint on Microsoft Foundry, offline Foundry IQ, Azure Blob Storage, Internal Azure Container Apps, Entra ID, and Private Link" width="100%" /></a>
+  <br />
+  <sub><strong>3. Implementation Pattern &mdash; <a href="docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md">Private Foundry Stock-and-Loop</a>:</strong> End-to-end private Microsoft Foundry &amp; Azure blueprint across Hosted Agents, Foundry Routines, Web IQ, offline Foundry IQ, atomic Blob stocks, Internal ACA, and AMPLS tracing &mdash; <a href="docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio">editable <code>.drawio</code> source included</a>.</sub>
+</p>
 
-Streams the last 4 weekly podcast episodes stored in Azure Blob Storage in descending order over HTTP `Range` (`206 Partial Content`), displays the weekly **Top-7 re-ranked developments** (`novelty × breadth`) plus the closing citation-validated **"Trends to Watch"** segment, shows the next voice in the US → UK → AUS Foundry voice rotation, lists story chapters and expandable transcripts, and lets the owner trigger on-demand episodes or submit single-turn feedback.
+---
 
-### Trusted Sites
+## Meet the Five Connected Agents & Nested Control Loops
 
-This page reflects all active trusted domains passed to News Scout's Web IQ `allowed_domains` filter (`filters.allowed_domains`, chunked automatically at `<= 100` domains per sweep), along with candidate sites discovered by Trusted Source Scout from both open companion `web_search` results and trusted outbound links. Active trusted sites include a **"Trust sites to which this site links"** toggle that automatically approves linked sites into `allowed_domains`, alongside provenance badges for `.gov`, Fortune 500 SSL ↔ `.gov` filing, curated, and parent-linked auto-approvals. The user can provide per-item or ad hoc feedback and toggle **"Include in Web IQ"** (which adds or removes a site from News Scout's `allowed_domains` filter; the legacy Foundry IQ web knowledge source is retired).
+Every workflow is implemented as a readable, teaching-first cyclic **Microsoft Agent Framework (`WorkflowBuilder`)** graph under [`agents/src/outside_in_agents/`](agents/src/outside_in_agents/), deployed as dual-protocol **Foundry Hosted Agents** (`responses` `2.0.0` in non-blocking background mode for scheduled Foundry Routines so 30–370s active runs never hit the 30s downstream HTTP timeout, plus `invocations` `2.0.0` for synchronous API triggers):
 
-## Tech Stack
+| Agent & Code | Schedule (Foundry Routines) | Network Boundary | Responsibility & Guardrails |
+| --- | --- | --- | --- |
+| **News Scout**<br />[`news_scout_workflow.py`](agents/src/outside_in_agents/news_scout_workflow.py)<br />[`news_scout_agent.py`](agents/src/outside_in_agents/news_scout_agent.py) | `*/5 * * * *` UTC<br />`outside-in-news-scout-routine`<br />*(max 1 due facet/run, 24h cooldown)* | Foundry Private Endpoint only *(Web IQ executes server-side; [ADR-002](docs/ARCHITECTURE.md#3-adr-002-web-iq-discovery-via-microsoft-foundry-responses-api-web_search))* | Sweeps all active trusted `allowed_domains` (chunked `<= 100`) via Foundry Responses API `web_search` (`gpt-6.2-sol`, `medium` reasoning); deterministic `url_citation` + trusted-domain + URL/claim-hash dedupe guardrails persist only verified claims to the **Evidence Ledger**; runs 1 open companion search feeding non-trusted domains strictly to the **Companion Candidate Queue**; tracks `tool_usage.web_search.num_requests`. |
+| **Trusted Source Scout**<br />[`trusted_site_scout_workflow.py`](agents/src/outside_in_agents/trusted_site_scout_workflow.py)<br />[`trusted_site_scout_agent.py`](agents/src/outside_in_agents/trusted_site_scout_agent.py) | `*/5 * * * *` UTC<br />`outside-in-trusted-site-scout-routine`<br />*(max 1 candidate/run, 24h cooldown)* | Foundry Private Endpoint + Blob Storage *(no direct Internet)* | Vets companion-search and outbound-link candidates for goal relevance, AI-slop risk, and paraphrased plagiarism using **`Microsoft-Decision-1.1`** anchored by a deterministic **5-gram verbatim overlap floor**; auto-approves verified `.gov` suffixes, Fortune 500 TLS ↔ `.gov` filings, and parent-linked sites (`depth <= 1`, `<= 10` promotions/parent) directly into `allowed_domains`. |
+| **Research Author**<br />[`research_author.py`](agents/src/outside_in_agents/research_author.py)<br />[`research_author_agent.py`](agents/src/outside_in_agents/research_author_agent.py) | `*/5 * * * *` UTC<br />`outside-in-research-author-routine`<br />*(1 sweep cluster or max 1 development/run)* | **Strictly Offline** *(Blob Storage + offline Foundry IQ `outside-in-research-kb` only)* | **Pass 1:** Clusters new Evidence Ledger records across facets & ~48h into **Developments** and links prior coverage via offline Foundry IQ (`story_parent_id`, no novelty penalty). **Pass 2:** Drafts 1 development/run (FIFO oldest-first, exponential backoff, 3-strike quarantine) into `2 Sentences`, `2 Paragraphs`, `2 Pages`, and `References`, gated by deterministic [`citation_validator.py`](agents/src/outside_in_agents/helpers/citation_validator.py) and ranked by `0.6 × breadth + 0.4 × novelty`. |
+| **Podcast Producer**<br />[`podcast_producer.py`](agents/src/outside_in_agents/podcast_producer.py)<br />[`podcast_producer_agent.py`](agents/src/outside_in_agents/podcast_producer_agent.py) | `0 8 * * 0` UTC<br />`outside-in-podcast-producer-routine`<br />*(Sundays 08:00 UTC)* | Foundry Private Endpoint (LLM + Speech HD TTS) + Blob Storage | Re-ranks the week's developments to the **Top 7** (`novelty × breadth`), synthesizes an offline citation-validated **"Trends to Watch"** closer, rotates US (`Andrew`/`Harper`) → UK (`Sonia`/`Harry`) → AUS (`Isla`/`Sienna`) Foundry Neural HD / `MAI-Voice-2.1` voices with personalized Entra greeting and explicit spoken + acoustic transitions between every story, streams HTTP `206` MP3s, and retains 4 episodes. |
+| **Feedback Provider**<br />[`feedback_provider.py`](agents/src/outside_in_agents/feedback_provider.py)<br />[`feedback_provider_agent.py`](agents/src/outside_in_agents/feedback_provider_agent.py) | **Event-driven**<br />*(synchronous single-turn owner UI submission)* | Foundry Private Endpoint + Blob Storage | Routes per-article, per-site, per-podcast, or ad-hoc owner guidance to target agent(s), prevents redundant, conflicting, or goal-drifting rules, persists live instruction addendums to Blob Storage, and returns inclusion status plus a 1-paragraph outcome-impact assessment. |
 
-- **Microsoft Foundry** hosting **`gpt-6.2-sol`** (reasoning/authoring + **Web IQ via Responses API `web_search`** with `filters.allowed_domains` chunked `<= 100`, configurable reasoning effort, `include=["web_search_call.action.sources"]`, and `tool_usage.web_search.num_requests` tracking), **`Microsoft-Decision-1.1`** (binary/choice Evaluator model), **`text-embedding-3-large`** (embeddings), and **Foundry Speech Neural HD / MAI-Voice-2.1** voices (`DragonHDV3Neural`, `MAI-Voice-2.1`, `DragonHDOmniLatestNeural`) — 100% Entra ID Managed Identity RBAC over Private Link, zero API keys (see [ADR-002 in `docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for Phase 0 lab validation and compliance-boundary caveats)
-- **Azure Storage Account** with dedicated private blob container (`outside-in-insights`) for owner goals (`goals[]` facets), trusted `allowed_domains`, agent addendums, **Evidence Ledger** (`EvidenceRecord`s), **Companion Candidate Queue**, **Developments**, research briefs, weekly top-7 podcast episodes & MP3 audio blobs, feedback audit history, and workflow traces
-- **Foundry IQ (Azure AI Search)** with an **`azureBlob` Knowledge Source (`outside-in-blob-ks`)** + **Research Knowledge Base (`outside-in-research-kb`)** strictly for offline Research Author grounding and prior-story linking (`story_parent_id`). Legacy Foundry IQ `web` knowledge source/base (`outside-in-web-iq` / `outside-in-web-kb`) are **retired** in favor of direct Foundry Responses API `web_search`
-- **Internal Azure Container Apps (`outside-in-web` + `outside-in-api`)** simplifying Static Web App + Azure Functions into a single private HTTPS origin with zero Public IPs (see [ADR-001 in `docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)), enforced by **Microsoft Entra ID Built-in Authentication (`authConfigs`)** provisioned via `scripts/New-OutsideInEntraApp.ps1` (no unauthenticated web deployments permitted)
-- **Microsoft Foundry Routines (`scripts/Provision-FoundryRoutines.py`)** as the sole native scheduler, invoking the dual-protocol **Foundry Hosted Agents** (`responses` `2.0.0` + `invocations` `2.0.0`) via `invoke_agent_responses_api` in non-blocking **Responses background mode** (which avoids Foundry Routines' 30-second downstream HTTP timeout during 30–370s active workflow runs) — **News Scout** (`outside-in-news-scout-routine`, `*/5 * * * *` UTC — Foundry Routines' 5-minute platform minimum interval, max 1 due goal facet/run with 24h facet cooldown), **Research Author** (`outside-in-research-author-routine`, `*/5 * * * *` UTC, strictly offline clustering of 1 sweep or drafting max 1 development/run), **Trusted Source Scout** (`outside-in-trusted-site-scout-routine`, `*/5 * * * *` UTC, max 1 candidate domain/run with Decision-1.1 quality vetting), and weekly **Podcast Producer** (`outside-in-podcast-producer-routine`, `0 8 * * 0` UTC, top-7 weekly re-rank + Trends to Watch) — guarded by single-flight storage leases and clean non-error idle short-circuiting, while **Feedback Provider** stays event-driven via owner UI submissions
-- **Private Link enabled** across Foundry, Storage, Foundry IQ (Azure AI Search), Container Registry, and Key Vault
-- **Microsoft Foundry Tracing (Enabled by Default):** Deploying to Microsoft Foundry enables OpenTelemetry GenAI tracing by default (`enable_foundry_tracing = true` → `OUTSIDE_IN_ENABLE_TRACING=true` + `ENABLE_INSTRUMENTATION=true`, with `enable_foundry_tracing_content = true` for prompt/completion/tool content capture), exporting MAF workflow/agent, Foundry `web_search`, and `Microsoft-Decision-1.1` spans over Private Link (AMPLS) into the Foundry project's connected Application Insights resource so every run appears in **Microsoft Foundry Portal → Tracing**
-- **Teaching-First MAF Workflows (`agents/src/outside_in_agents/`)** & **Foundry Hosted Agents** (`hosted/`) implementing real cyclic **Microsoft Agent Framework (`WorkflowBuilder`)** graphs (`agent -> [deterministic citation validator ->] eval [-> agent -> eval ... up to 4 cycles]`) with durable disk/Blob storage handoffs, scoped MAF `@tool` bindings (Storage, Foundry `web_search` for News Scout only, offline Foundry IQ Research KB for Research Author only, Foundry Speech TTS for Podcast Producer), and **Microsoft Decision 1.1** (`POST /providers/microsoft/v1/systemone`) in `eval.py`:
-  - `news_scout_workflow.py` + `news_scout_agent.py` (`outside-in-news-scout`)
-  - `trusted_site_scout_workflow.py` + `trusted_site_scout_agent.py` (`outside-in-trusted-site-scout`)
-  - `research_author.py` + `research_author_agent.py` (`outside-in-research-author`)
-  - `feedback_provider.py` + `feedback_provider_agent.py` (`outside-in-feedback-provider`)
-  - `podcast_producer.py` + `podcast_producer_agent.py` (`outside-in-podcast-producer`)
-  - `eval.py` (shared `EvalAgent` driven by each workflow's `EVAL_INSTRUCTIONS` rubric) + `helpers/`
+> **Shared Quality Gate & Self-Adapting Eval-Trend Loop:** Every non-idle workflow run passes through [`eval.py`](agents/src/outside_in_agents/eval.py) (**`Microsoft-Decision-1.1`** via SystemOne API, up to **4 evaluation cycles**, preceded by [`citation_validator.py`](agents/src/outside_in_agents/helpers/citation_validator.py) on Research Author briefs and Podcast *Trends to Watch*). Outcomes flow into a bounded **20-run per-agent Eval Trend Stock** ([`eval_trends.py`](agents/src/outside_in_agents/helpers/eval_trends.py)): when the same critique theme recurs in **`>= 11/20` runs** (outside a 10-run cooldown, max 1 vote/theme/run), `gpt-6.2-sol` synthesizes a surgical live addendum validated against Owner Goals and conflict guards and emits an in-app notification with one-click **Acknowledge** and **Revert Rule** controls.
 
-## Screenshots
+---
 
-Captured from a live private Azure Container Apps & Microsoft Foundry deployment (illustrative UI captures; discovery now uses Foundry Responses API `web_search` `allowed_domains` with claim-level References):
+## Architect Playbooks & Systems Thinking
 
-### Today's News — Dark Mode & Site Health Alerts
+Use our paired architect playbooks to map stakeholder requirements directly to verified Microsoft Foundry & Azure building blocks:
 
-![Today's News in Dark Mode showing the Top Story of the Day and notification banner](docs/screenshots/01-todays-news-dark-mode.jpg)
+<table width="100%">
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/FUNCTIONAL_PLAYBOOK.md"><img src="docs/assets/outside-in-insights-top10-functional-needs.png" alt="Top 10 Most Impactful Functional Needs diagram across Trust and Discovery, Autonomous Quality and Control, and Enterprise Scale and Delivery" width="100%" /></a>
+      <br />
+      <sub><strong><a href="docs/FUNCTIONAL_PLAYBOOK.md">Functional Architecture Playbook (<code>F-01</code>&ndash;<code>F-22</code>)</a>:</strong> <em>Needs &rarr; Solutions</em> catalog mapping 22 stakeholder requirements to proven guardrails, boundaries, and paired technical cards.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/TECHNICAL_PLAYBOOK.md"><img src="docs/assets/outside-in-insights-top10-technical-components.png" alt="Top 10 Most Impactful Technical Components diagram across Foundational Microsoft Foundry and Grounding Primitives, Orchestration and Deterministic Safety, Durable State and Zero-Trust Boundaries, and Default-On Observability" width="100%" /></a>
+      <br />
+      <sub><strong><a href="docs/TECHNICAL_PLAYBOOK.md">Technical Architecture Playbook (<code>T-01</code>&ndash;<code>T-20</code>)</a>:</strong> <em>Components &rarr; When to Use Them</em> catalog detailing when to reach for each Microsoft Foundry, MAF, Storage, and zero-trust Azure primitive—and where each needs a partner control.</sub>
+    </td>
+  </tr>
+</table>
 
-### Single-Turn Feedback with Live `gpt-6.2-sol` + `Decision-1.1` Assessment
+Want the deep dive on *why* the queues, cooldowns, single-flight leases, and three nested loops stay stable over months? Read [**Systems Thinking Design Philosophy (`docs/DESIGN_PHILOSOPHY.md`)**](docs/DESIGN_PHILOSOPHY.md) for the full Loops, Stocks, and Flows model and anti-pattern remediation ledger.
 
-![Expanded per-item single-turn feedback showing Included status, routed Research Author badge, and 1-paragraph outcome assessment](docs/screenshots/02-live-single-turn-feedback-dark.jpg)
+---
 
-### Today's News — Live Agent-Authored Briefing (Light Mode, 4-Tab Reader)
+## Run Locally or Deploy Privately
 
-![Live Today's News in Light Mode with 100% agent-authored Top Story, Breadth of Impact and Novelty gauges, and 2 Sentences / 2 Paragraphs / 2 Pages / References tabs](docs/screenshots/03-todays-news-light-mode-live.jpg)
+> **Live Model Requirement:** Outside-in Insights always runs against live **Microsoft Foundry** LLMs (`OUTSIDE_IN_AGENT_MODE=real`, Entra ID auth—zero API keys, zero stub runtime mode). Isolated mock fixtures exist strictly inside automated `pytest` unit tests.
 
-### Source Attribution & Foundry IQ Connections (`References` Tab)
+### Option A — Local Microsoft Foundry Run
 
-![Fourth References tab displaying claim-level Web IQ source citations, domains, timestamps, model-extracted quotes, clickable URLs, and Foundry IQ prior-story links](docs/screenshots/07-article-references-attribution.jpg)
+```powershell
+# 1. Authenticate via Microsoft Entra ID and configure gitignored .env
+az login
+Copy-Item .env.example .env   # Set your Microsoft Foundry endpoints in .env
 
-### Trusted Sites — Active Web IQ `allowed_domains` & Trusted Source Scout Suggestions
+# 2. Install Python and Web dependencies (honors local pip.ini / ~/.npmrc proxies)
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e "agents[dev]" -r api/requirements.txt
+Push-Location web; npm ci; Pop-Location
 
-![Trusted Sites page showing active Web IQ allowed_domains entries and provenance badges](docs/screenshots/04-trusted-sites-web-iq.jpg)
+# 3. Start FastAPI (:8000) in Terminal 1 and Vite SPA (:5173) in Terminal 2
+Set-Location api; uvicorn app.main:app --port 8000
+# In a second terminal:
+Set-Location web; npm run dev
+```
 
-![Suggested by Trusted Source Scout cards with Goal Relevance, Low AI-Slop Risk, Original Content Verified badges, and Include in Web IQ allowed_domains controls](docs/screenshots/05-trusted-sites-suggestions.jpg)
+### Option B — Private Azure Deployment (Terraform + Hosted Agents + Foundry Routines)
 
-### Goals, Instruction Addendums, Hosted Agents & Cron Schedules
+Deploy into any existing Hub-and-Spoke Azure VNet with **zero Public IPs** and **zero new Private DNS zones**:
 
-![Goals, Addendums & Agent Loops drawer showing live gpt-6.2-sol, Microsoft-Decision-1.1, healthy offline Foundry IQ Research KB, Web IQ discovery status, workflow_backend, and scheduled cron badges](docs/screenshots/06-foundry-iq-and-agent-loops.jpg)
+1. **Configure:** Copy `infra/terraform.tfvars.example` to gitignored `infra/terraform.tfvars` and register the Entra ID app (`scripts/New-OutsideInEntraApp.ps1`).
+2. **Provision & Build:** Run `scripts/Deploy-OutsideInLab.ps1 -Step All` for initial bootstrap or `scripts/Start-OutsideInDeploy.ps1` for repeatable digest-pinned releases (supports AMD64 builds from ARM64 laptops and optional private-VM Bastion transport).
+3. **Wire Offline Grounding, Hosted Agents & Native Schedules:** Provision offline Foundry IQ (`scripts/Provision-FoundryIQ.py`), stage & deploy the 5 dual-protocol Hosted Agents (`python hosted/build_hosted_packages.py` + `azd deploy` in `hosted/`), and apply/verify the 4 **Microsoft Foundry Routines** (`scripts/Provision-FoundryRoutines.py`).
 
-## Documentation & Local CI/CD
+### Local CI/CD Gate (No GitHub Actions)
 
-- **[docs/PATTERNS.md](docs/PATTERNS.md)** — Executive, PM, and Architect Pattern Guide with authoritative Microsoft & industry naming reference and links to all three patterns:
-  - **[docs/PATTERN_OUTSIDE_IN_INSIGHTS.md](docs/PATTERN_OUTSIDE_IN_INSIGHTS.md)** — Business Pattern: **Outside-in Insights** (Ignite Arctic Cerulean visual)
-  - **[docs/PATTERN_BOUNDED_AUTONOMY.md](docs/PATTERN_BOUNDED_AUTONOMY.md)** — Technical Pattern: **Bounded Autonomy** for long-running agentic work (Ignite Ocean Teal & Lavender visual)
-  - **[docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md](docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md)** — Implementation Pattern: **Private Foundry Stock-and-Loop** (Architecture Blueprint PNG + editable [`.drawio`](docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio))
-- **[docs/DESIGN_PHILOSOPHY.md](docs/DESIGN_PHILOSOPHY.md)** — Systems Thinking design philosophy (Loops, Stocks, and Flows), Evidence Ledger & Development stocks, nested feedback loops (`11/20` eval-trend adaptation), and anti-pattern remediation ledger
-- **[QUICKSTART.md](QUICKSTART.md)** — Local Microsoft Foundry setup, local CI/CD (`.\scripts\Invoke-LocalCI.ps1`), and private Azure deployment
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System architecture, Private Link networking, ADR-001 (Internal ACA vs. Static Web App + Functions), ADR-002 (Web IQ Discovery via Foundry Responses API `web_search` + Phase 0 validation + compliance caveats), and Entra ID RBAC security
-- **Local CI/CD (no GitHub Actions):** Run `pwsh -NoProfile -File .\scripts\Invoke-LocalCI.ps1` to execute secret/public-repo hygiene checks, `ruff`, `pytest` (`agents` + `api`), Hosted Agent SHA256 verification, TypeScript check, Vitest, Vite production build, `npm audit`, and `terraform validate`.
+Because target Azure services live strictly behind Private Link, this repository enforces **local CI with zero `.github/workflows/` files**:
 
+```powershell
+# Full validation gate (secret hygiene, Pester, ruff, pytest, Hosted SHA256, pip-audit, tsc, Vitest, Vite build, npm audit, terraform validate)
+pwsh -NoProfile -File .\scripts\Invoke-LocalCI.ps1
+
+# Standalone public-repo secret & environment hygiene scanner
+pwsh -NoProfile -File .\scripts\Test-SecretHygiene.ps1
+```
+
+See [**`QUICKSTART.md`**](QUICKSTART.md) for complete step-by-step commands and [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md) for Private Link diagrams, RBAC matrices, and release gates.
+
+---
+
+## Tech Stack at a Glance
+
+| Layer | Implementation & Key Invariants |
+| --- | --- |
+| **Models & Speech (Microsoft Foundry)** | **`gpt-6.2-sol`** (reasoning, authoring & Responses API `web_search`, configurable reasoning effort defaulting to `medium`), **`Microsoft-Decision-1.1`** (SystemOne Evaluator + Site Scout candidate vetting), **`text-embedding-3-large`**, and **Foundry Speech Neural HD / `MAI-Voice-2.1`** (`DragonHDV3Neural`, `MAI-Voice-2.1`, `DragonHDOmniLatestNeural`). |
+| **Discovery & Offline Grounding** | **Microsoft Web IQ** via Foundry Responses API `web_search` (`filters.allowed_domains` auto-chunked `<= 100`, `include=["web_search_call.action.sources"]`, `tool_usage.web_search.num_requests`); strictly offline **Foundry IQ** (`outside-in-blob-ks` `azureBlob` + `outside-in-research-kb` for Research Author prior-story linking; legacy web KS/KB retired). |
+| **Orchestration & Native Scheduling** | **Microsoft Agent Framework (`WorkflowBuilder`)** cyclic graphs, 5 dual-protocol **Foundry Hosted Agents** (`responses` `2.0.0` background mode + `invocations` `2.0.0`), and 4 **Microsoft Foundry Routines** (`api-version=v1`, retiring separate ACA Jobs). |
+| **Durable Stocks & Private App Tier** | **Azure Blob Storage** (`outside-in-insights` container, ETag atomic `update_json`, `300s` single-flight leases); **Internal Azure Container Apps** (`outside-in-web` + `outside-in-api`, zero Public IPs, [ADR-001](docs/ARCHITECTURE.md#2-adr-001-internal-azure-container-apps-vs-azure-static-web-apps--azure-functions)) enforcing **Microsoft Entra ID Built-in Auth (`authConfigs`)** and 100% Managed Identity RBAC. |
+| **Observability & Editorial SPA** | Default-on **Microsoft Foundry OpenTelemetry GenAI Tracing** (`enable_foundry_tracing = true`, exported privately over AMPLS into **Foundry Portal → Tracing**); **Botanical Folio** React 19 + TypeScript + Vite SPA (Day / Night / High-Contrast, self-hosted variable fonts, unprivileged nginx with strict CSP). |
+
+> **Azure Compliance-Boundary Notice ([ADR-002](docs/ARCHITECTURE.md#compliance-policy--provenance-caveats)):** Even though API transport stays on the Microsoft Foundry Private Endpoint, queries sent to Microsoft Web IQ via Foundry Responses API `web_search` **leave the Azure compliance boundary** for server-side web search processing. Keep Owner Goals (`goals[]`) strictly non-confidential; offline Research Author synthesis stays 100% inside the Azure boundary. See [`SECURITY.md`](SECURITY.md) for the full defense-in-depth model.
+
+---
+
+## Documentation, Roadmap & Community
+
+| Document | Purpose |
+| --- | --- |
+| [**`docs/PATTERNS.md`**](docs/PATTERNS.md) | Executive, PM, and Architect Pattern Guide & authoritative naming reference |
+| [**`docs/PATTERN_OUTSIDE_IN_INSIGHTS.md`**](docs/PATTERN_OUTSIDE_IN_INSIGHTS.md) | **Business Pattern:** Outside-in Insights operating model & trust boundaries |
+| [**`docs/PATTERN_BOUNDED_AUTONOMY.md`**](docs/PATTERN_BOUNDED_AUTONOMY.md) | **Technical Pattern:** Long-running Bounded Autonomy & 3 nested feedback loops |
+| [**`docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md`**](docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md) | **Implementation Pattern:** Private Foundry Stock-and-Loop (+ editable [`.drawio`](docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio)) |
+| [**`docs/FUNCTIONAL_PLAYBOOK.md`**](docs/FUNCTIONAL_PLAYBOOK.md) | Functional Architecture Playbook (*Needs → Solutions*, `F-01`–`F-22`) |
+| [**`docs/TECHNICAL_PLAYBOOK.md`**](docs/TECHNICAL_PLAYBOOK.md) | Technical Architecture Playbook (*Components → When to Use Them*, `T-01`–`T-20`) |
+| [**`docs/DESIGN_PHILOSOPHY.md`**](docs/DESIGN_PHILOSOPHY.md) | Systems Thinking Design Philosophy (Loops, Stocks, Flows & anti-pattern ledger) |
+| [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md) | System architecture, Private Link networking, ADR-001, ADR-002 & Entra RBAC |
+| [**`QUICKSTART.md`**](QUICKSTART.md) | Local Microsoft Foundry setup, local CI/CD & private Azure deployment guide |
+| [**`ROADMAP.md`**](ROADMAP.md) | Outcome-based product vision, shipped requirements & next-horizon exploration |
+| [**`CONTRIBUTING.md`**](CONTRIBUTING.md) | Prerequisites, branching workflow, local CI gates & public-repo hygiene checklist |
+| [**`SECURITY.md`**](SECURITY.md) | Private vulnerability disclosure & zero-trust security posture |
+| [**`LICENSE`**](LICENSE) | MIT License |
