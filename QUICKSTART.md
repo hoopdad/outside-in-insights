@@ -15,7 +15,7 @@ Practical guide to running **Outside-in Insights** locally with **Microsoft Foun
 | **PowerShell** | 7.2+ (`pwsh`) | Local CI/CD (`Invoke-LocalCI.ps1`), secret hygiene, and deployment helper scripts |
 | **Azure CLI (`az`)** | Latest | Entra ID login (`az login`) for local Foundry execution and Azure deployment |
 | **Terraform** | >= 1.9.0 | Infrastructure provisioning (`infra/`, Option 3) |
-| **Docker** | Latest | Building and pushing container images (`api/Dockerfile`, `web/Dockerfile`, Option 3) |
+| **WSL Containers (`wslc.exe`)** | WSL >= 2.9.3 | Local Linux container builds on Windows (**never use or install Docker Desktop**; see [WSL Containers](https://learn.microsoft.com/en-us/windows/wsl/tutorials/wsl-containers#build-and-run-your-own-container-image)). For `linux/amd64` Azure Container Apps builds from ARM64 Windows hosts, use `-ImageBuildMode PrivateVm` or `-ImageBuildMode AcrBuild` (Option 3). |
 | **Azure Developer CLI (`azd`)** | >= 1.34.2 + `azure.ai.agents` (`>= 1.0.0-beta.18`) | Packaging and deployment of the 5 dual-protocol Foundry Hosted Agents (`hosted/`, Option 3) |
 
 ### Optional Corporate Package Registry Configuration (Never Committed)
@@ -201,12 +201,9 @@ For repeat deployments from clean, reviewed `main`, use the end-to-end PowerShel
 pwsh -NoProfile -File .\scripts\Start-OutsideInDeploy.ps1
 ```
 
-It checks Docker's Linux engine before staging or building, starts a stopped Docker
-Desktop `desktop-linux` context with a bounded readiness wait (180 seconds by default,
-adjustable with `-DockerStartupTimeoutSeconds`), and builds `linux/amd64` images even
-on ARM64 laptops. It never switches Docker contexts or silently falls back to cloud
-builds. `-DryRun` previews startup without starting Docker. For an explicitly configured
-ACR Tasks build environment, select `-ImageBuildMode AcrBuild` instead.
+> **Container Runtime Policy (Windows):** **Never use or install Docker Desktop.** Use **WSL Containers (`wslc.exe`)**, built directly into WSL **>= 2.9.3** (`wsl --update`, verify with `wsl --version` and `wslc version`), for local Windows Linux-container workflows ([Microsoft Learn](https://learn.microsoft.com/en-us/windows/wsl/tutorials/wsl-containers#build-and-run-your-own-container-image)). Because `wslc build` targets the host WSL architecture and currently has no `--platform` cross-architecture flag, build `linux/amd64` Azure Container Apps images from ARM64 Windows workstations via `-ImageBuildMode PrivateVm` (native x86_64 Linux Command VM) or `-ImageBuildMode AcrBuild` (`az acr build`), or run `-ImageBuildMode LocalWslc` on an x86_64 Windows host.
+
+The script defaults to `-ImageBuildMode LocalWslc` (unless overridden by gitignored `.local-data\deploy.private.json`), verifies `wslc version` / `wslc info` (WSL >= 2.9.3) and host architecture match before staging or building, and fails fast if `-ImageBuildMode LocalDocker` (Docker Desktop) is requested or if `LocalWslc` is invoked on an ARM64 Windows host for a `linux/amd64` target. It never silently falls back to cloud builds. `-DryRun` previews preflight without mutating state. For an explicitly configured ACR Tasks build environment, select `-ImageBuildMode AcrBuild` instead.
 The script pins immutable image digests, applies Terraform, and saves release evidence
 under gitignored `.local-data\releases\`.
 After apply, it waits up to 300 seconds per app for Azure's latest revision to
@@ -214,13 +211,13 @@ become ready (`-RevisionReadyTimeoutSeconds` overrides the timeout), then checks
 the exact deployed digests, Foundry Routines schedules, and Entra enforcement. A readiness
 timeout fails verification without repeating the deployment.
 
-For the existing private lab, `PrivateVm` builds natively on the existing AMD64
-command VM, avoiding ARM64/QEMU build failures and desktop access to private ACR.
+For the existing private lab (and recommended on ARM64 Windows laptops), `PrivateVm` builds natively on the existing AMD64
+command VM, avoiding ARM64 cross-arch limitations and desktop access to private ACR.
 `scripts\Invoke-OutsideInPrivateTransport.ps1` reuses the lab-owned Bastion/SSH
 configuration and Windows Job-based process cleanup. It transfers only a
 SHA256-verified `git archive HEAD`, uses the VM's existing managed identity for
 ACR push, and verifies private HTTPS after Terraform. No network exposure,
-Docker context changes, credential forwarding, or new role assignments are needed.
+local Docker Desktop installation, credential forwarding, or new role assignments are needed.
 
 The kickoff automatically reads gitignored `.local-data\deploy.private.json`
 (or `-PrivateRegistryConfigFile`). Its fields are `ImageBuildMode` (`"PrivateVm"`),
@@ -231,24 +228,27 @@ when deallocated. Existing strict SSH host trust is required. Package sources
 still come from the desktop's configured pip/npm proxies; no public-registry
 fallback is used. Keep this environment-specific configuration out of Git.
 
-Build `outside-in/api` (from the repository root) and `outside-in/web` (from `web/`). Both Dockerfiles support optional corporate package registries via build arguments (`PIP_INDEX_URL`, `NPM_REGISTRY`) without committing credentials or persisting tokens in image layers. When your ACR has `publicNetworkAccess = Disabled`, run the build/push from a VNet-connected build host or private CI runner.
+Build `outside-in/api` (from the repository root) and `outside-in/web` (from `web/`). Both Dockerfiles support optional corporate package registries via build arguments (`PIP_INDEX_URL`, `NPM_REGISTRY`) without committing credentials or persisting tokens in image layers. On an **x86_64 Windows host** with WSL >= 2.9.3, use `wslc` directly (from an ARM64 Windows host, use `-ImageBuildMode PrivateVm` or `az acr build` so images target `linux/amd64`; when your ACR has `publicNetworkAccess = Disabled`, run the build/push from a VNet-connected x86_64 build host or private CI runner):
 
-```bash
-# Set PIP_INDEX_URL to your corporate PyPI proxy (from pip.ini) or https://pypi.org/simple
-# Optionally set NPM_REGISTRY to your corporate npm registry (from ~/.npmrc)
-docker build -f api/Dockerfile \
-  --build-arg PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple}" \
-  --build-arg APP_VERSION="0.1.0" \
-  -t <your-acr-name>.azurecr.io/outside-in/api:0.1.0 .
+```powershell
+# Set $env:PIP_INDEX_URL to your corporate PyPI proxy (from pip.ini) or https://pypi.org/simple
+# Optionally set $env:NPM_REGISTRY to your corporate npm registry (from ~/.npmrc)
+# Run on an x86_64 Windows host (WSL >= 2.9.3); never install or use Docker Desktop
+wslc build -f api/Dockerfile `
+  --build-arg "PIP_INDEX_URL=$($env:PIP_INDEX_URL ?? 'https://pypi.org/simple')" `
+  --build-arg "APP_VERSION=0.1.0" `
+  -t "<your-acr-name>.azurecr.io/outside-in/api:0.1.0" .
 
-docker build -f web/Dockerfile \
-  --build-arg NPM_REGISTRY="${NPM_REGISTRY:-}" \
-  --build-arg APP_VERSION="0.1.0" \
-  -t <your-acr-name>.azurecr.io/outside-in/web:0.1.0 web/
+wslc build -f web/Dockerfile `
+  --build-arg "NPM_REGISTRY=$($env:NPM_REGISTRY ?? '')" `
+  --build-arg "APP_VERSION=0.1.0" `
+  -t "<your-acr-name>.azurecr.io/outside-in/web:0.1.0" web/
 
-az acr login --name <your-acr-name>
-docker push <your-acr-name>.azurecr.io/outside-in/api:0.1.0
-docker push <your-acr-name>.azurecr.io/outside-in/web:0.1.0
+$acrToken = az acr login --name <your-acr-name> --expose-token --query accessToken -o tsv
+$acrToken | wslc login <your-acr-name>.azurecr.io --username 00000000-0000-0000-0000-000000000000 --password-stdin
+$acrToken = $null
+wslc push <your-acr-name>.azurecr.io/outside-in/api:0.1.0
+wslc push <your-acr-name>.azurecr.io/outside-in/web:0.1.0
 ```
 
 > **Air-gapped / Restricted Build Hosts:** If your VNet build host cannot reach your corporate package proxy directly, pre-download Linux wheels via your local `pip.ini` and build `web/dist` via your local `~/.npmrc`, transfer the build artifacts securely to the build host, and assemble the container images offline.
@@ -342,7 +342,7 @@ For full architectural rationale, Private Link diagrams, and Entra ID RBAC matri
 - **Common Operational Checks:**
   - *Local API fails fast on startup:* Verify `.env` sets `OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT` and `OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT` (with no `<placeholder>` values), confirm `OUTSIDE_IN_AGENT_MODE=real`, and ensure `az login` succeeded.
   - *RBAC propagation:* Wait 1–2 minutes after the first Terraform apply before running `Provision-FoundryIQ.py` or live workflows so Entra ID role assignments take effect.
-  - *Docker build fails on `PIP_INDEX_URL`:* `api/Dockerfile` intentionally fails fast when `PIP_INDEX_URL` is unset so builds explicitly use your intended PyPI index; pass `--build-arg PIP_INDEX_URL="<your-index-url>"`.
+  - *Container build fails on `PIP_INDEX_URL`:* `api/Dockerfile` intentionally fails fast when `PIP_INDEX_URL` is unset so builds explicitly use your intended PyPI index; pass `--build-arg PIP_INDEX_URL="<your-index-url>"`.
   - *`npm audit` returns `429`:* `Invoke-LocalCI.ps1` automatically retries registry rate limits; rerun once quota resets.
   - *Web UI shows unreachable/502 right after deploy:* Confirm the `outside-in-api` readiness probe passes (`/health`) and verify `API_UPSTREAM=outside-in-api:80` in `infra/apps.tf`.
 

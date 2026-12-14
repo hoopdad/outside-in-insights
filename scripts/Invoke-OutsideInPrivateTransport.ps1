@@ -121,13 +121,20 @@ try {
     }
     else {
         foreach ($image in @($api, $web)) {
-            $platform = & docker image inspect $image --format '{{.Os}}/{{.Architecture}}'
-            if ($LASTEXITCODE -ne 0 -or $platform -ne 'linux/amd64') {
-                throw "Refusing to publish non-linux/amd64 image: $image"
+            $inspectRaw = (& wslc image inspect -f json $image) | Out-String
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($inspectRaw)) {
+                throw "Refusing to publish image not found in WSL Containers (wslc): $image"
+            }
+            $entry = @($inspectRaw | ConvertFrom-Json) | Select-Object -First 1
+            $imgOs = if ($entry.PSObject.Properties['os']) { $entry.os } elseif ($entry.PSObject.Properties['platform']) { $entry.platform.os } else { '' }
+            $imgArch = if ($entry.PSObject.Properties['architecture']) { $entry.architecture } elseif ($entry.PSObject.Properties['platform']) { $entry.platform.architecture } else { '' }
+            $platform = "$imgOs/$imgArch".ToLowerInvariant()
+            if ($platform -ne 'linux/amd64') {
+                throw "Refusing to publish non-linux/amd64 image ($platform): $image. Build on an x86_64 host or use -ImageBuildMode PrivateVm."
             }
         }
-        & docker save -o $archive $api $web
-        if ($LASTEXITCODE -ne 0) { throw 'docker save failed.' }
+        & wslc save -o $archive $api $web
+        if ($LASTEXITCODE -ne 0) { throw 'wslc save failed.' }
     }
     $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     $scpArgs = @($sshArgs[0..($sshArgs.Count - 2)])
