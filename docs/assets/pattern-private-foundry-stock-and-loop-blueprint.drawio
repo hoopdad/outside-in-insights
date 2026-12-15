@@ -1,77 +1,77 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mxfile host="app.diagrams.net">
   <diagram name="Private Foundry Stock-and-Loop Blueprint">
-    <mxGraphModel dx="1680" dy="960" grid="1" gridSize="10" page="0">
+    <mxGraphModel dx="1720" dy="960" grid="1" gridSize="10" page="0">
       <root>
         <mxCell id="0"/>
         <mxCell id="1" parent="0"/>
 
-        <mxCell id="2" value="Private Foundry Stock-and-Loop - Implementation Pattern Blueprint&#xa;Microsoft Foundry and Private Azure Reference Topology (Rev 1.0)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#0B2545;strokeColor=#0B2545;fontColor=#F8FAFC;fontSize=15;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="40" y="20" width="1500" height="60" as="geometry"/>
+        <mxCell id="2" value="Private Foundry Stock-and-Loop - Implementation Pattern Blueprint&#xa;6 Dual-Protocol MAF Hosted Agents - 5 Foundry Routines - Private Azure Topology (Rev 2.0)" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#0B2545;strokeColor=#0B2545;fontColor=#F8FAFC;fontSize=15;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="1610" height="64" as="geometry"/>
         </mxCell>
 
         <mxCell id="3" value="Private App and Identity Boundary (Internal ACA - Zero Public IPs)" style="swimlane;startSize=32;rounded=1;arcSize=3;whiteSpace=wrap;html=1;fillColor=#F4F8FC;strokeColor=#1E3A5F;strokeWidth=1.5;dashed=1;dashPattern=6 4;fontColor=#0B2545;fontSize=11;fontStyle=1;align=center;verticalAlign=middle;collapsible=0;" vertex="1" parent="1">
-          <mxGeometry x="40" y="110" width="300" height="640" as="geometry"/>
+          <mxGeometry x="40" y="110" width="320" height="670" as="geometry"/>
         </mxCell>
 
         <mxCell id="4" value="Microsoft Foundry Project (Private Link - Managed Identity RBAC)" style="swimlane;startSize=32;rounded=1;arcSize=3;whiteSpace=wrap;html=1;fillColor=#EFF6FF;strokeColor=#0078D4;strokeWidth=1.5;dashed=1;dashPattern=6 4;fontColor=#0B2545;fontSize=12;fontStyle=1;align=center;verticalAlign=middle;collapsible=0;" vertex="1" parent="1">
-          <mxGeometry x="410" y="110" width="740" height="380" as="geometry"/>
+          <mxGeometry x="450" y="110" width="790" height="400" as="geometry"/>
         </mxCell>
 
         <mxCell id="5" value="Private Data and Offline Knowledge (Private Link - Entra RBAC)" style="swimlane;startSize=32;rounded=1;arcSize=3;whiteSpace=wrap;html=1;fillColor=#F0FDFA;strokeColor=#0F766E;strokeWidth=1.5;dashed=1;dashPattern=6 4;fontColor=#134E4A;fontSize=12;fontStyle=1;align=center;verticalAlign=middle;collapsible=0;" vertex="1" parent="1">
-          <mxGeometry x="410" y="540" width="740" height="210" as="geometry"/>
+          <mxGeometry x="450" y="570" width="790" height="210" as="geometry"/>
         </mxCell>
 
         <mxCell id="6" value="External Compliance Boundary (Microsoft Web IQ)" style="swimlane;startSize=32;rounded=1;arcSize=3;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#B45309;strokeWidth=1.5;dashed=1;dashPattern=8 4;fontColor=#78350F;fontSize=11;fontStyle=1;align=center;verticalAlign=middle;collapsible=0;" vertex="1" parent="1">
-          <mxGeometry x="1230" y="110" width="310" height="460" as="geometry"/>
+          <mxGeometry x="1340" y="110" width="310" height="460" as="geometry"/>
         </mxCell>
 
-        <mxCell id="7" value="Owner Browser&#xa;Botanical Folio SPA (WCAG AAA)&#xa;Self-Hosted Low-Vision Fonts" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#1E3A5F;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="3">
-          <mxGeometry x="40" y="60" width="220" height="90" as="geometry"/>
+        <mxCell id="7" value="Owner Browser&#xa;Botanical Folio SPA (WCAG AAA)&#xa;Actions Already Taken and M365 Workspace Viewer&#xa;Self-Hosted Low-Vision Fonts" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#1E3A5F;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="3">
+          <mxGeometry x="30" y="55" width="260" height="110" as="geometry"/>
         </mxCell>
 
         <mxCell id="8" value="outside-in-web&#xa;Internal ACA (authConfigs Entra ID)&#xa;nginx-unprivileged :8080" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0078D4;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="3">
-          <mxGeometry x="40" y="250" width="220" height="90" as="geometry"/>
+          <mxGeometry x="30" y="260" width="260" height="95" as="geometry"/>
         </mxCell>
 
-        <mxCell id="9" value="outside-in-api&#xa;Internal ACA - FastAPI :8000&#xa;HTTP 206 Audio - SSRF Guard" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0078D4;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="3">
-          <mxGeometry x="40" y="460" width="220" height="120" as="geometry"/>
+        <mxCell id="9" value="outside-in-api&#xa;Internal ACA - FastAPI :8000&#xa;Actions and Artifacts - HITL Commit&#xa;HTTP 206 Audio - SSRF Guard" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0078D4;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="3">
+          <mxGeometry x="30" y="465" width="260" height="135" as="geometry"/>
         </mxCell>
 
-        <mxCell id="10" value="Microsoft Foundry Routines (Sole Scheduler)&#xa;5m Daily (*/5 * * * * UTC) - Sunday 08:00 UTC Weekly" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0078D4;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="4">
-          <mxGeometry x="40" y="50" width="300" height="75" as="geometry"/>
+        <mxCell id="10" value="5 Microsoft Foundry Routines (Sole Scheduler - Zero ACA Jobs)&#xa;*/5m Daily (News / Site / Research / Action) - Sun Weekly (Podcast)" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0078D4;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="4">
+          <mxGeometry x="30" y="50" width="350" height="80" as="geometry"/>
         </mxCell>
 
-        <mxCell id="11" value="5 Dual-Protocol Hosted Workflows (MAF Cyclic Graphs)&#xa;Non-Blocking Background Mode (30-370s runs)&#xa;News Scout - Site Scout - Research Author (Offline)&#xa;Podcast Producer - Feedback Provider (Event-Driven)" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#0078D4;strokeWidth=2;fontColor=#0B2545;fontSize=11;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="4">
-          <mxGeometry x="40" y="195" width="300" height="140" as="geometry"/>
+        <mxCell id="11" value="6 Dual-Protocol Hosted Workflows (MAF Cyclic Graphs)&#xa;Non-Blocking Background Mode (30-370s runs)&#xa;News Scout - Site Scout - Research Author (Offline)&#xa;Podcast Producer - Action Agent (Offline)&#xa;Feedback Provider (Event-Driven)" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#0078D4;strokeWidth=2;fontColor=#0B2545;fontSize=11;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="4">
+          <mxGeometry x="30" y="205" width="350" height="165" as="geometry"/>
         </mxCell>
 
-        <mxCell id="12" value="Foundry Models and Speech&#xa;gpt-6.2-sol (Reasoning and Authoring)&#xa;Microsoft-Decision-1.1 (Eval and Vetting)&#xa;Neural HD Speech (6 US/UK/AUS Voices)" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0078D4;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="4">
-          <mxGeometry x="440" y="60" width="260" height="140" as="geometry"/>
+        <mxCell id="12" value="Foundry Models and Speech&#xa;gpt-6.2-sol (Reasoning and Authoring)&#xa;Microsoft-Decision-1.1 (Eval and Vetting)&#xa;Neural HD Speech / MAI-Voice-2.1 (6 Voices)" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0078D4;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="4">
+          <mxGeometry x="500" y="60" width="260" height="150" as="geometry"/>
         </mxCell>
 
         <mxCell id="13" value="Microsoft Foundry Tracing&#xa;OpenTelemetry GenAI (Default-On)&#xa;App Insights via AMPLS Private Link" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#475569;strokeWidth=1.5;fontColor=#1E293B;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="4">
-          <mxGeometry x="440" y="260" width="260" height="80" as="geometry"/>
+          <mxGeometry x="500" y="275" width="260" height="95" as="geometry"/>
         </mxCell>
 
-        <mxCell id="14" value="Azure Blob Storage Stocks (outside-in-insights)&#xa;ETag Atomic update_json - 300s Single-Flight Leases&#xa;Evidence Ledger - Developments - Addendums - MP3s" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0F766E;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="5">
-          <mxGeometry x="40" y="60" width="300" height="120" as="geometry"/>
+        <mxCell id="14" value="Azure Blob Storage Stocks (outside-in-insights)&#xa;ETag Atomic update_json - 300s Single-Flight Leases&#xa;Evidence Ledger - Developments - Addendums - MP3s&#xa;Personas - Actions - .pptx / .docx / .ics / .eml Artifacts" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0F766E;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="5">
+          <mxGeometry x="30" y="50" width="350" height="135" as="geometry"/>
         </mxCell>
 
         <mxCell id="15" value="Offline Foundry IQ (Azure AI Search)&#xa;outside-in-blob-ks to outside-in-research-kb&#xa;Prior-Story Lineage Only (Zero Internet Access)" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0F766E;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="5">
-          <mxGeometry x="440" y="60" width="260" height="120" as="geometry"/>
+          <mxGeometry x="500" y="50" width="260" height="135" as="geometry"/>
         </mxCell>
 
         <mxCell id="16" value="Microsoft Web IQ&#xa;Responses API web_search&#xa;allowed_domains up to 100 per chunk&#xa;News Scout and Site Scout Only" style="rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#B45309;strokeWidth=1.5;fontColor=#0F172A;fontSize=11;align=center;verticalAlign=middle;" vertex="1" parent="6">
-          <mxGeometry x="35" y="60" width="240" height="140" as="geometry"/>
+          <mxGeometry x="30" y="60" width="250" height="150" as="geometry"/>
         </mxCell>
 
-        <mxCell id="17" value="ADR-002 Compliance Boundary&#xa;Web IQ queries leave the Azure compliance&#xa;boundary even over Private Link. Keep&#xa;confidential data out of queries. Research&#xa;Author remains strictly offline." style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#B45309;strokeWidth=1;fontColor=#78350F;fontSize=10;align=left;verticalAlign=middle;spacingLeft=10;spacingRight=10;" vertex="1" parent="6">
-          <mxGeometry x="35" y="260" width="240" height="150" as="geometry"/>
+        <mxCell id="17" value="ADR-002 Compliance Boundary&#xa;Web IQ queries leave the Azure compliance&#xa;boundary even over Private Link. Keep&#xa;confidential data out of queries. Research&#xa;Author and Action Agent stay strictly offline." style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#B45309;strokeWidth=1;fontColor=#78350F;fontSize=10;align=left;verticalAlign=middle;spacingLeft=10;spacingRight=10;" vertex="1" parent="6">
+          <mxGeometry x="30" y="260" width="250" height="170" as="geometry"/>
         </mxCell>
 
         <mxCell id="18" value="Security and Operations Baseline: Private Link Everywhere - 100% Managed Identity RBAC - Zero API or Storage Keys - deny-internet-outbound - Terraform IaC - Local CI" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#E2E8F0;strokeColor=#475569;strokeWidth=1;fontColor=#0F172A;fontSize=11;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
-          <mxGeometry x="40" y="790" width="1500" height="50" as="geometry"/>
+          <mxGeometry x="40" y="810" width="1610" height="50" as="geometry"/>
         </mxCell>
 
         <mxCell id="19" value="HTTPS / Entra ID Auth" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#0078D4;strokeWidth=1.5;fontColor=#0F172A;fontSize=10;labelBackgroundColor=#F4F8FC;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;endArrow=classic;" edge="1" parent="1" source="7" target="8">
@@ -85,13 +85,13 @@
         <mxCell id="21" value="invocations 2.0 (sync)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#0078D4;strokeWidth=1.5;fontColor=#0F172A;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.25;exitDx=0;exitDy=0;entryX=0;entryY=0.6;entryDx=0;entryDy=0;endArrow=classic;" edge="1" parent="1" source="9" target="11">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
-              <mxPoint x="375" y="600"/>
-              <mxPoint x="375" y="389"/>
+              <mxPoint x="405" y="609"/>
+              <mxPoint x="405" y="414"/>
             </Array>
           </mxGeometry>
         </mxCell>
 
-        <mxCell id="22" value="Entra RBAC" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#0F766E;strokeWidth=1.5;fontColor=#0F172A;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.75;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;endArrow=classic;" edge="1" parent="1" source="9" target="14">
+        <mxCell id="22" value="Entra RBAC" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#0F766E;strokeWidth=1.5;fontColor=#0F172A;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.83;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;endArrow=classic;" edge="1" parent="1" source="9" target="14">
           <mxGeometry relative="1" as="geometry"/>
         </mxCell>
 
@@ -102,25 +102,25 @@
         <mxCell id="24" value="Private Link (LLM / Eval / TTS)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#0078D4;strokeWidth=1.5;fontColor=#0F172A;fontSize=10;labelBackgroundColor=#EFF6FF;exitX=1;exitY=0.25;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;endArrow=classic;" edge="1" parent="1" source="11" target="12">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
-              <mxPoint x="800" y="340"/>
-              <mxPoint x="800" y="240"/>
+              <mxPoint x="890" y="356"/>
+              <mxPoint x="890" y="245"/>
             </Array>
           </mxGeometry>
         </mxCell>
 
-        <mxCell id="25" value="OTel GenAI Spans" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#475569;strokeWidth=1.5;dashed=1;dashPattern=5 3;fontColor=#334155;fontSize=10;labelBackgroundColor=#EFF6FF;exitX=1;exitY=0.75;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;endArrow=classic;" edge="1" parent="1" source="11" target="13">
+        <mxCell id="25" value="OTel GenAI Spans" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#475569;strokeWidth=1.5;dashed=1;dashPattern=5 3;fontColor=#334155;fontSize=10;labelBackgroundColor=#EFF6FF;exitX=1;exitY=0.71;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;endArrow=classic;" edge="1" parent="1" source="11" target="13">
           <mxGeometry relative="1" as="geometry"/>
         </mxCell>
 
-        <mxCell id="26" value="Atomic Stocks + Leases" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#0F766E;strokeWidth=1.5;fontColor=#0F172A;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;endArrow=classic;" edge="1" parent="1" source="11" target="14">
+        <mxCell id="26" value="Atomic Stocks + Leases" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#0F766E;strokeWidth=1.5;fontColor=#0F172A;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.35;exitY=1;exitDx=0;exitDy=0;entryX=0.35;entryY=0;entryDx=0;entryDy=0;endArrow=classic;" edge="1" parent="1" source="11" target="14">
           <mxGeometry relative="1" as="geometry"/>
         </mxCell>
 
         <mxCell id="27" value="Offline Research KB Only" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#0F766E;strokeWidth=1.5;fontColor=#0F172A;fontSize=10;labelBackgroundColor=#FFFFFF;exitX=0.8;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;endArrow=classic;" edge="1" parent="1" source="11" target="15">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
-              <mxPoint x="690" y="515"/>
-              <mxPoint x="980" y="515"/>
+              <mxPoint x="760" y="540"/>
+              <mxPoint x="1080" y="540"/>
             </Array>
           </mxGeometry>
         </mxCell>

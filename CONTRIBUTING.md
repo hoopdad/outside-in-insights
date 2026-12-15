@@ -19,7 +19,7 @@ Before diving in, skim [`README.md`](README.md), [`QUICKSTART.md`](QUICKSTART.md
 
 **Optional (for live Microsoft Foundry runs & Azure deployment):**
 - **Azure CLI (`az`)** for Entra ID authentication (`az login`) when running the app locally against live Microsoft Foundry LLMs (`OUTSIDE_IN_AGENT_MODE=real`)
-- **Docker** and **Azure Developer CLI (`azd` >= 1.34.2 + `azure.ai.agents`)** when building container images or deploying the 5 dual-protocol Foundry Hosted Agents
+- **Docker** and **Azure Developer CLI (`azd` >= 1.34.2 + `azure.ai.agents`)** when building container images or deploying the 6 dual-protocol Foundry Hosted Agents and provisioning the 5 Microsoft Foundry Routines
 
 **Corporate Package Proxies:** If your organization requires internal npm or PyPI registries, configure them only in user/system files outside Git (`~/.npmrc` and `pip.ini`). Never commit registry tokens or hardcode internal index URLs in tracked files.
 
@@ -35,9 +35,11 @@ Before diving in, skim [`README.md`](README.md), [`QUICKSTART.md`](QUICKSTART.md
    ```
 2. **Keep changes focused and cleanly scoped:**
    - Write clear, concise commit messages describing the *why* as well as the *what*.
-   - Preserve key architectural invariants: 100% Entra ID RBAC (zero API/storage keys), strictly offline Research Author, deterministic pre-eval citation validation, and zero stub runtime mode (isolated mock fixtures live strictly in unit tests under `agents/tests/` and `api/tests/`).
+   - Preserve key architectural invariants: 100% Entra ID RBAC (zero API/storage keys), strictly offline Research Author and Action Agent, deterministic pre-eval citation and action validation, HITL-by-design approval before workspace commits, 5 Microsoft Foundry Routines as the sole scheduler (zero ACA Jobs), and zero stub runtime mode (isolated mock fixtures live strictly in unit tests under `agents/tests/` and `api/tests/`).
+   - Keep fictional persona/workspace test fixtures strictly on RFC 2606 `.example` domains (such as `crestline-ins.example`) so public-repo hygiene checks stay clean.
 3. **Update related documentation and index entries:**
-   - Update affected docs (`README.md`, `QUICKSTART.md`, `docs/ARCHITECTURE.md`, or pattern/playbook guides) whenever behavior, configuration, or architecture changes.
+   - Update affected docs (`README.md`, `QUICKSTART.md`, `docs/ARCHITECTURE.md`, `docs/DESIGN_PERSONA_ACTION_AGENT.md`, or pattern/playbook guides) whenever behavior, configuration, or architecture changes.
+   - When adding or modifying a workflow, keep Hosted Agent packaging (`hosted/entrypoints/`, `hosted/azure.yaml.template`, `python hosted/build_hosted_packages.py --check`), 5-Routine provisioning (`scripts/Provision-FoundryRoutines.py`), and action/workflow unit, API, and UI tests in sync.
    - Refresh `.github/repo-index.md` when adding or deleting files or making architecture-significant changes.
 4. **Run the full local CI gate** (below) and fix all warnings/failures before opening your pull request.
 5. **Open a pull request** against `main` summarizing the change, motivation, and local CI verification results.
@@ -68,10 +70,10 @@ pwsh -NoProfile -File .\scripts\Test-SecretHygiene.ps1
 | **No GitHub Actions Workflows** | Confirms `.github/workflows/` remains absent |
 | **Deployment Script Preflight Tests** | `scripts/tests/Start-OutsideInDeploy.Tests.ps1` and `scripts/tests/PrivateTransport.Tests.ps1` |
 | **Python Lint & Format** | `ruff check` and `ruff format --check` across `agents/`, `api/`, `hosted/`, and `scripts/` |
-| **Python Unit & API Tests** | `pytest` on `agents/tests` and `api/tests` (using isolated deterministic mock fixtures—no live LLM quota consumed) |
-| **Hosted Agent Package Integrity** | `python hosted/build_hosted_packages.py --check` (template hygiene, entrypoints, SHA256 manifest) |
+| **Python Unit & API Tests** | `pytest` on `agents/tests` (including `test_action_agent.py`, `test_action_validator.py`, `test_action_artifacts.py`, `test_persona_storage.py`) and `api/tests` (`test_api.py`, `test_actions_api.py`) using isolated deterministic mock fixtures—no live LLM quota consumed |
+| **Hosted Agent Package Integrity** | `python hosted/build_hosted_packages.py --check` (all 6 Hosted Agent entrypoints, template hygiene, SHA256 manifest) |
 | **Python Dependency & CVE Check** | `pip check` and `pip-audit` (when installed in the active virtual environment) |
-| **Web TypeScript, Tests & Build** | `npm run typecheck`, `npm test -- --run` (Vitest), and `npm run build` (Vite) in `web/` |
+| **Web TypeScript, Tests & Build** | `npm run typecheck`, `npm test -- --run` (Vitest, including `App.test.tsx` and `ActionsAlreadyTaken.test.tsx`), and `npm run build` (Vite) in `web/` |
 | **Web Dependency CVE Audit** | `npm audit --omit=dev --audit-level=high` in `web/` |
 | **Terraform Format & Validate** | `terraform fmt -check -recursive`, `terraform init -backend=false`, and `terraform validate` in `infra/` |
 
@@ -83,13 +85,13 @@ For faster inner-loop iterations while developing, `Invoke-LocalCI.ps1` supports
 
 | Directory | Purpose |
 | --- | --- |
-| `agents/` | Core Python package (`outside-in-agents`): the 5 Microsoft Agent Framework (`WorkflowBuilder`) cyclic workflows, explicit agent classes, shared `Microsoft-Decision-1.1` `EvalAgent`, Web IQ `web_search` client, deterministic citation validator, OpenTelemetry Foundry tracing, storage/lease helpers, and `pytest` suite (`agents/tests/`). |
-| `api/` | FastAPI backend (`outside-in-api`), REST routers (`/api/articles`, `/api/developments`, `/api/sites`, `/api/podcasts`, `/api/notifications`, `/api/goals`, `/api/feedback`, `/api/workflows`, `/api/status`), Hosted Agent gateway, SSRF validator (`api/app/security.py`), hardened `api/Dockerfile`, and `api/tests/`. |
-| `web/` | React 19 + TypeScript + Vite SPA (**Botanical Folio** design system with Day/Night/High-Contrast modes and self-hosted variable fonts), Vitest tests (`web/src/__tests__/`), and hardened unprivileged nginx `web/Dockerfile`. |
-| `hosted/` | Dual-protocol (`responses` `2.0.0` + `invocations` `2.0.0`) Foundry Hosted Agent entrypoints (`hosted/entrypoints/`), deterministic SHA256 bundle packager (`build_hosted_packages.py`), and sanitized `azure.yaml.template`. |
-| `infra/` | Parameterized Terraform configuration provisioning the workload resource group, UAMI, Foundry project, Blob container, least-privilege Entra ID RBAC, Internal ACA apps with mandatory Entra Built-in Auth, optional Foundry Tracing wiring, and `terraform.tfvars.example`. |
-| `scripts/` | Local CI runner (`Invoke-LocalCI.ps1`), secret hygiene scanner (`Test-SecretHygiene.ps1`), Entra ID app registration (`New-OutsideInEntraApp.ps1`), Terraform/release deploy scripts (`Deploy-OutsideInLab.ps1`, `Start-OutsideInDeploy.ps1`, `Invoke-OutsideInPrivateTransport.ps1`), Foundry IQ & Foundry Routines provisioners (`Provision-FoundryIQ.py`, `Provision-FoundryRoutines.py`), and Pester tests (`scripts/tests/`). |
-| `docs/` | Architecture & ADRs (`ARCHITECTURE.md`), Systems Thinking design philosophy (`DESIGN_PHILOSOPHY.md`), Pattern Documentation Suite (`PATTERNS.md`, `PATTERN_*.md`), Functional & Technical Playbooks (`FUNCTIONAL_PLAYBOOK.md`, `TECHNICAL_PLAYBOOK.md`), diagrams (`docs/assets/`), and UI screenshots (`docs/screenshots/`). |
+| `agents/` | Core Python package (`outside-in-agents`): the 6 Microsoft Agent Framework (`WorkflowBuilder`) cyclic workflows (`news_scout_workflow.py`, `trusted_site_scout_workflow.py`, `research_author.py`, `podcast_producer.py`, `action_agent_workflow.py`, `feedback_provider.py`), explicit agent classes (including `action_agent.py`), shared `Microsoft-Decision-1.1` `EvalAgent`, Web IQ `web_search` client, deterministic citation & action validators (`helpers/citation_validator.py`, `helpers/action_validator.py`), Crestline Specialty Insurance persona fixtures & offline real artifact builders (`helpers/persona_seed_data.py`, `helpers/action_artifacts.py`), OpenTelemetry Foundry tracing, storage/lease helpers, and `pytest` suite (`agents/tests/`). |
+| `api/` | FastAPI backend (`outside-in-api`), REST routers (`api/app/routers/{actions,articles,feedback,goals,notifications,podcasts,sites,workflows}.py` including `/api/personas`, `/api/actions`, hardened artifact downloads, and HITL workspace commits), Hosted Agent gateway, SSRF validator (`api/app/security.py`), hardened `api/Dockerfile`, and `api/tests/` (`test_api.py`, `test_actions_api.py`). |
+| `web/` | React 19 + TypeScript + Vite SPA (**Botanical Folio** design system with Day/Night/High-Contrast modes, self-hosted variable fonts, `Today's News`, **`Actions Already Taken`** via `web/src/pages/ActionsAlreadyTakenPage.tsx` + `ActionCard.tsx` + `M365WorkspaceViewer.tsx`, `Weekly Podcast`, and `Trusted Sites`), Vitest tests (`web/src/__tests__/`), and hardened unprivileged nginx `web/Dockerfile`. |
+| `hosted/` | 6 dual-protocol (`responses` `2.0.0` + `invocations` `2.0.0`) Foundry Hosted Agent entrypoints (`hosted/entrypoints/`, including `action_agent_main.py`), deterministic SHA256 bundle packager (`build_hosted_packages.py`), and sanitized `azure.yaml.template`. |
+| `infra/` | Parameterized Terraform configuration provisioning the workload resource group, UAMI, Foundry project, Blob container, least-privilege Entra ID RBAC, Internal ACA apps with mandatory Entra Built-in Auth, optional Foundry Tracing wiring, Action Agent config vars (zero ACA Jobs), and `terraform.tfvars.example`. |
+| `scripts/` | Local CI runner (`Invoke-LocalCI.ps1`), secret hygiene scanner (`Test-SecretHygiene.ps1`), Entra ID app registration (`New-OutsideInEntraApp.ps1`), Terraform/release deploy scripts (`Deploy-OutsideInLab.ps1`, `Start-OutsideInDeploy.ps1`, `Invoke-OutsideInPrivateTransport.ps1`), offline Foundry IQ & 5-Routine Foundry Routines provisioners (`Provision-FoundryIQ.py`, `Provision-FoundryRoutines.py`), and Pester tests (`scripts/tests/`). |
+| `docs/` | Architecture & ADRs (`ARCHITECTURE.md`), Persona Action Agent design spec (`DESIGN_PERSONA_ACTION_AGENT.md`), Systems Thinking design philosophy (`DESIGN_PHILOSOPHY.md`), Pattern Documentation Suite (`PATTERNS.md`, `PATTERN_*.md`), Functional & Technical Playbooks (`FUNCTIONAL_PLAYBOOK.md`, `TECHNICAL_PLAYBOOK.md`), diagrams (`docs/assets/`), and UI screenshots (`docs/screenshots/`). |
 
 ---
 

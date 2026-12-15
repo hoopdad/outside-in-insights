@@ -16,7 +16,7 @@ Practical guide to running **Outside-in Insights** locally with **Microsoft Foun
 | **Azure CLI (`az`)** | Latest | Entra ID login (`az login`) for local Foundry execution and Azure deployment |
 | **Terraform** | >= 1.9.0 | Infrastructure provisioning (`infra/`, Option 3) |
 | **Docker** | Latest | Building and pushing container images (`api/Dockerfile`, `web/Dockerfile`, Option 3) |
-| **Azure Developer CLI (`azd`)** | >= 1.34.2 + `azure.ai.agents` (`>= 1.0.0-beta.18`) | Packaging and deployment of the 5 dual-protocol Foundry Hosted Agents (`hosted/`, Option 3) |
+| **Azure Developer CLI (`azd`)** | >= 1.34.2 + `azure.ai.agents` (`>= 1.0.0-beta.18`) | Packaging and deployment of the 6 dual-protocol Foundry Hosted Agents (`hosted/`, Option 3) |
 
 ### Optional Corporate Package Registry Configuration (Never Committed)
 
@@ -85,7 +85,7 @@ Key local configuration choices:
 
 - **`OUTSIDE_IN_AGENT_MODE=real`** is the default; `outside-in-api` validates your Microsoft Foundry endpoints during startup and fails fast if required endpoints are missing or still contain `<placeholder>` values.
 - **Local vs. Azure Blob storage:** Keep `OUTSIDE_IN_STORAGE_MODE=local` for fast local state under gitignored `.local-data/`, or set `OUTSIDE_IN_STORAGE_MODE=azure_blob` and configure `OUTSIDE_IN_STORAGE_ACCOUNT_URL`, `OUTSIDE_IN_STORAGE_CONTAINER`, and `OUTSIDE_IN_STORAGE_RESOURCE_ID` to share state in Azure Storage via Entra ID RBAC.
-- **In-process vs. Hosted Agents:** Keep `OUTSIDE_IN_WORKFLOW_BACKEND=local` to execute the five Microsoft Agent Framework workflows in-process against your Foundry LLMs, or set `OUTSIDE_IN_WORKFLOW_BACKEND=hosted` (requires `OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT`) to invoke your deployed Foundry Hosted Agents.
+- **In-process vs. Hosted Agents:** Keep `OUTSIDE_IN_WORKFLOW_BACKEND=local` to execute the six Microsoft Agent Framework workflows in-process against your Foundry LLMs, or set `OUTSIDE_IN_WORKFLOW_BACKEND=hosted` (requires `OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT`) to invoke your six deployed GA Foundry Hosted Agents.
 - **Optional Offline Foundry IQ Research KB:** Populate `OUTSIDE_IN_SEARCH_ENDPOINT` (with `OUTSIDE_IN_FOUNDRY_IQ_BLOB_KS` and `OUTSIDE_IN_FOUNDRY_IQ_RESEARCH_KB` in `.env`) to enable offline Research Author grounding and prior-story linking from your local session. *(Web IQ discovery uses Microsoft Foundry Responses API `web_search` directly with trusted `allowed_domains` from storage—legacy Foundry IQ web knowledge sources are retired.)*
 
 Install Python and frontend dependencies (honoring your local `pip.ini` and `~/.npmrc`):
@@ -122,16 +122,21 @@ npm run dev
 ### 4. Explore the App at `http://localhost:5173`
 
 - **Today's News** (landing view):
-  - Starts with **zero seeded demo articles** (initialization seeds only **Owner Goals** and initial **trusted Web IQ sites**). Trigger **News Scout** followed by **Research Author** from the Goals & Workflows drawer (or let **Microsoft Foundry Routines** run on their `*/5 * * * *` UTC schedule in Azure) to author live briefs.
+  - Starts with **zero seeded demo articles** (initialization seeds only **Owner Goals**, initial **trusted Web IQ sites**, and the 3 fixed **Crestline Specialty Insurance** persona profiles and simulated M365 workspace fixtures). Trigger **News Scout** followed by **Research Author** (and **Action Agent**) from the Goals & Workflows drawer—or let the 5 **Microsoft Foundry Routines** run on their `*/5 * * * *` UTC schedule in Azure—to author live briefs and role-specific action drafts.
   - Browse live research articles in reverse chronological order with blog-style pagination and a highlighted **Top Story** (ranked by breadth of impact and novelty).
   - Switch each brief across the 4-tab attribution view: **2 Sentences** (summary), **2 Paragraphs** (overview), **2 Pages** (deep dive with cross-article connections), and **References** (grounded source URLs and citations).
+  - Click the **`Actions Already Taken (N)`** or **`Generate Actions`** badge on any eligible story (or Weekly Podcast *Trends to Watch* segment) to jump straight to persona drafts grounded in that signal.
   - Check the **3-day unreachable site alert** banner whenever a trusted source fails connectivity checks for three consecutive days (News Scout pauses retries until the owner acts).
   - Click the collapsed feedback icon on any article card—or use the permanently expanded single-turn **"Feedback for Outside-in"** card at the bottom—and press **Enter** to submit feedback. The Feedback Provider validates inclusion against core goals using `gpt-6.2-sol` + `Microsoft-Decision-1.1` and returns a 1-paragraph impact assessment.
+- **Actions Already Taken** (proactive HITL action queue & simulated M365 workspaces):
+  - Switch across the 3 fixed **Crestline Specialty Insurance** (`crestline-ins.example`) personas—**Elena Vance** (Commercial Account Executive), **Marcus Thorne, FCAS** (Chief Risk & Actuarial Lead), and **Priya Nair, JD** (VP, Regulatory & Compliance Counsel)—and click **Run Persona Review Now** (or wait for the 5-minute `outside-in-action-agent-routine` in Azure) to draft role-specific next steps strictly offline from eligible stories and weekly *Trends to Watch*.
+  - Inspect rich inline previews (`.pptx` slide carousel, `.docx` structured proposal/memo, `.ics` calendar invite, `.eml` Outlook draft, Teams card, and sandboxed SharePoint advisory page) and download the real offline-generated artifacts (`GET /api/actions/{id}/artifact` — `.pptx`, `.docx`, `.ics`, `.eml` with companion attachment, `.md`, `.html`).
+  - Inline-edit any draft to atomically regenerate its binary artifact, then click **Approve & Send / Book / Post / Publish** to watch it commit live into the persona's simulated **Outlook Mail**, **Teams Chat**, **Outlook Calendar**, or **SharePoint** workspace (use **Reset Demo Workspace** anytime to restore the seeded baseline).
 - **Trusted Sites**:
   - Review active domains configured in **Web IQ** (`allowed_domains`) alongside candidate domains discovered by **Trusted Source Scout** (screened for goal relevance, AI-slop risk, and paraphrased plagiarism via **Microsoft Decision 1.1** `assess_candidate_quality_with_decision` backed by a deterministic 5-gram verbatim overlap floor).
   - Use **Include / Exclude** to approve or reject domains (approvals immediately update the trusted `allowed_domains` list passed to News Scout's Foundry `web_search` sweeps) and submit per-site or ad-hoc feedback.
 - **Goals, Addendums & Workflows Drawer** (header button):
-  - Edit owner goals and preferred language, inspect active per-agent feedback addendum rules persisted in storage, and trigger any of the five MAF workflows on demand.
+  - Edit owner goals and preferred language, inspect active per-agent feedback addendum rules persisted in storage, and trigger any of the six MAF workflows (`news_scout`, `trusted_site_scout`, `research_author`, `podcast_producer`, `action_agent`, `feedback_provider`) on demand.
   - Use the header accessibility controls to toggle **Light / Dark / High-Contrast**, text size (**Standard / Large / X-Large**), and **Reduced Motion**.
 
 ---
@@ -153,8 +158,8 @@ Optional skip flags for faster inner-loop iterations: `-SkipWeb`, `-SkipPython`,
 | **Secret & Public-Repo Hygiene** | `scripts/Test-SecretHygiene.ps1` | Zero private keys, tokens, SAS/storage keys, personal user paths, private RFC 1918 IPs, real subscription GUID paths, or local blocklist matches |
 | **No GitHub Actions** | `.github/workflows` check | Enforces local-only CI/CD policy |
 | **Python Lint & Format** | `ruff check` + `ruff format --check` | Style and lint across `agents/`, `api/`, `hosted/`, and `scripts/` |
-| **Python Unit & API Tests** | `pytest` (`agents/tests`, `api/tests`) | All 5 MAF workflows, `Decision-1.1` evaluator & candidate quality vetting, Web IQ/crawler logic, SSRF guards, and FastAPI routes using isolated deterministic mock fixtures |
-| **Hosted Package Integrity** | `python hosted/build_hosted_packages.py --check` | Template hygiene (`azure.yaml.template`), workflow entrypoints, and SHA256 `manifest.json` integrity |
+| **Python Unit & API Tests** | `pytest` (`agents/tests`, `api/tests`) | All 6 MAF workflows (including Action Agent offline validator & `.pptx`/`.docx`/`.ics`/`.eml` artifact builders), `Decision-1.1` evaluator & candidate quality vetting, Web IQ/crawler logic, SSRF guards, and FastAPI routes using isolated deterministic mock fixtures |
+| **Hosted Package Integrity** | `python hosted/build_hosted_packages.py --check` | Template hygiene (`azure.yaml.template`), all 6 workflow entrypoints, and SHA256 `manifest.json` integrity |
 | **Python Dependency & CVE Check** | `pip check` + `pip-audit` | Dependency resolution consistency and known Python CVEs |
 | **Web TypeScript Check** | `npm run typecheck` (`tsc --noEmit`) | Strict TypeScript compilation |
 | **Web Unit Tests** | `npm test -- --run` (Vitest) | Component, view, and accessibility unit tests |
@@ -287,11 +292,11 @@ This creates or updates:
 
 > **Important Knowledge Base Setting:** Assign a sufficient-capacity KB planning model such as `gpt-4.1` (`--kb-model-deployment gpt-4.1`) to avoid query-planning throttling.
 
-### Step 5 — Deploy the 5 Dual-Protocol Foundry Hosted Agents & Provision Microsoft Foundry Routines
+### Step 5 — Deploy the 6 Dual-Protocol Foundry Hosted Agents & Provision 5 Microsoft Foundry Routines
 
-Scheduled automation runs natively in **Microsoft Foundry Routines** (`scripts/Provision-FoundryRoutines.py`), invoking the five dual-protocol **Foundry Hosted Agents** (`python_3_14`, supporting both `responses` `2.0.0` for Foundry Routines and `invocations` `2.0.0` for synchronous API dispatch) via `invoke_agent_responses_api` in non-blocking **Responses background mode**. Background mode immediately acknowledges the routine dispatch and executes the workflow asynchronously so 30–370s active runs never hit Foundry Routines' 30-second downstream HTTP timeout.
+Scheduled automation runs natively in **Microsoft Foundry Routines** (`scripts/Provision-FoundryRoutines.py`, sole scheduler with zero ACA Jobs), invoking the six GA dual-protocol **Foundry Hosted Agents** (`python_3_14`, supporting both `responses` `2.0.0` for Foundry Routines and `invocations` `2.0.0` for synchronous API dispatch—Microsoft's recommended Hosted Agent path following the Dec 1, 2026 retirement of visual Workflow Agents) via `invoke_agent_responses_api` in non-blocking **Responses background mode**. Background mode immediately acknowledges the routine dispatch and executes the workflow asynchronously so 30–370s active runs never hit Foundry Routines' 30-second downstream HTTP timeout.
 
-1. Stage all five deterministic source bundles and SHA256 manifests under `hosted/dist/`:
+1. Stage all six deterministic source bundles and SHA256 manifests under `hosted/dist/`:
    ```powershell
    python hosted/build_hosted_packages.py
    ```
@@ -302,11 +307,11 @@ Scheduled automation runs natively in **Microsoft Foundry Routines** (`scripts/P
    azd deploy
    Pop-Location
    ```
-4. Add the five Hosted Agent managed identity principal IDs to `hosted_agent_identities` and set `workflow_backend = "hosted"` in `infra/terraform.tfvars`, then re-apply:
+4. Add the six Hosted Agent managed identity principal IDs to `hosted_agent_identities` and set `workflow_backend = "hosted"` in `infra/terraform.tfvars`, then re-apply:
    ```powershell
    pwsh -NoProfile -File .\scripts\Deploy-OutsideInLab.ps1 -Step Terraform
    ```
-5. Provision and verify the four **Microsoft Foundry Routines** (`api-version=v1`, Entra ID auth; omit `--socks-proxy` when running inside the VNet):
+5. Provision and verify the five **Microsoft Foundry Routines** (`api-version=v1`, Entra ID auth; omit `--socks-proxy` when running inside the VNet):
    ```powershell
    python scripts/Provision-FoundryRoutines.py `
      --project-endpoint "https://<your-foundry-account>.services.ai.azure.com/api/projects/<your-project>" `
@@ -320,10 +325,11 @@ Scheduled automation runs natively in **Microsoft Foundry Routines** (`scripts/P
    ```
    This configures the sole scheduled triggers (`*/5 * * * *` is Foundry Routines' 5-minute platform minimum interval):
    - **News Scout** (`outside-in-news-scout-routine`): `*/5 * * * *` UTC (max 1 due goal facet/run, 24h facet cooldown, clean idle no-op)
-   - **Research Author** (`outside-in-research-author-routine`): `*/5 * * * *` UTC (offline clustering of 1 sweep or drafting max 1 development/run, clean idle no-op)
+   - **Research Author** (`outside-in-research-author-routine`): `*/5 * * * *` UTC (strictly offline clustering of 1 sweep or drafting max 1 development/run, clean idle no-op)
    - **Trusted Source Scout** (`outside-in-trusted-site-scout-routine`): `*/5 * * * *` UTC (max 1 candidate domain/run with Decision-1.1 quality vetting, 24h cooldown, clean idle no-op)
    - **Podcast Producer** (`outside-in-podcast-producer-routine`): `0 8 * * 0` UTC (weekly Sundays at 08:00 UTC)
-   - *(**Feedback Provider** runs event-driven on owner UI submissions.)*
+   - **Action Agent** (`outside-in-action-agent-routine`): `*/5 * * * *` UTC (strictly offline Blob-Storage-only persona review & real artifact generation for max 1 due `(persona_id, source)` pair/run, round-robin across 3 Crestline Specialty Insurance personas, clean idle no-op)
+   - *(**Feedback Provider** runs strictly event-driven on owner UI submissions—never a scheduled Routine.)*
 
 ### Step 6 — Configure Private Network Access & Verify the App
 
@@ -331,6 +337,7 @@ Because `outside-in-web` reverse-proxies `/api/*` same-origin to the internal-on
 
 1. Configure your organization's DNS forwarder or VPN DNS server to forward `<web-fqdn>` (or your Internal ACA Environment domain suffix) to your Azure DNS Private Resolver, or access the application from a VNet-connected jump host, corporate VPN, or Azure Bastion.
 2. Verify live health and configuration from your private network at `https://<web-fqdn>/health` and `https://<web-fqdn>/api/status`, then open `https://<web-fqdn>/` in your browser.
+3. Open **Actions Already Taken** (`https://<web-fqdn>/`) to review offline-generated persona drafts, preview or download real `.pptx`/`.docx`/`.ics`/`.eml`/Teams/SharePoint artifacts (`GET /api/actions/{id}/artifact`), and approve a draft to verify live commits into the simulated M365 workspace.
 
 ---
 

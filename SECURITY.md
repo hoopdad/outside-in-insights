@@ -48,17 +48,24 @@ Outside-in Insights is architected as a zero-trust, enterprise-private multi-age
 - `outside-in-web` enforces **Microsoft Entra ID authentication** via **Azure Container Apps Built-in Authentication** (`authConfigs`, with fail-fast Terraform preconditions on `require_entra_auth = true`).
 - Unauthenticated requests are intercepted by the ACA platform layer and redirected to Microsoft Entra ID before reaching `nginx-unprivileged` or `/api/*`. Anonymous web deployments are not permitted.
 
-### 5. SSRF Guards, Provenance Guardrails & Hardened Containers
+### 5. SSRF Guards, Provenance & Action Guardrails, HITL Controls & Hardened Containers
 
 - **SSRF & URL Validation (`api/app/security.py`):** `validate_public_url` enforces public `http://`/`https://` URLs and rejects embedded credentials, raw or numeric IP literals (IPv4/IPv6/decimal/hex/octal), RFC 1918 private, loopback, link-local, and cloud metadata addresses, internal and `.privatelink.*` hostnames, non-standard ports (only 80/443), and private DNS resolutions.
-- **Deterministic Code Guardrails:** News Scout persists a claim into the Evidence Ledger only when its URL appears in native `url_citation` annotations **and** its normalized domain belongs to the approved trusted `allowed_domains` list. Research Author briefs and Podcast "Trends to Watch" segments pass a deterministic code citation validator (`helpers/citation_validator.py`) before `Microsoft-Decision-1.1` evaluation.
+- **Deterministic Provenance & Pre-Eval Action Guardrails:**
+  - **News Scout (`helpers/web_search_client.py`):** Persists a claim into the Evidence Ledger only when its URL appears in native `url_citation` annotations **and** its normalized domain belongs to the approved trusted `allowed_domains` list.
+  - **Research Author & Podcast Trends (`helpers/citation_validator.py`):** Research Author briefs and Podcast "Trends to Watch" segments pass a deterministic, network-free code citation validator before `Microsoft-Decision-1.1` evaluation.
+  - **Action Agent (`helpers/action_validator.py`):** Every role-specific action draft passes a deterministic pre-eval code validator before `Microsoft-Decision-1.1` evaluation—verifying citation `evidence_id` grounding against source `evidence_refs`, strict M365 recipient/channel/SharePoint library allowlist membership against the persona's seeded workspace (blocking arbitrary external targeting), conflict-free weekday calendar slots, structured payload completeness, and zero meta-demo leakage (`hypothetical`, `simulated`, `fictional`).
+- **Human-in-the-Loop (HITL) Approval & Hardened Artifact Downloads (`api/app/routers/actions.py`):**
+  - **HITL by Design:** All Action Agent outputs remain strictly in `Awaiting Approval` draft state until an Entra-authenticated user explicitly approves (`POST /api/actions/{action_id}/approve`) to commit into the persona's simulated M365 workspace; inline edits (`PATCH /api/actions/{action_id}`) atomically regenerate stored binary artifacts.
+  - **Hardened Download Headers:** `GET /api/actions/{action_id}/artifact` enforces authenticated access, strict MIME-type allowlisting (falling back to `application/octet-stream`), `X-Content-Type-Options: nosniff`, sanitized `Content-Disposition: attachment; filename="..."` headers, and a sandboxed HTML CSP (`Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`) on zero-script SharePoint `.html` briefs built offline by `helpers/action_artifacts.py`.
 - **Hardened Multi-Stage Non-Root Images:** `api/Dockerfile` runs as non-root `USER 10001` (`nologin`, with `pip` uninstalled from the runtime layer); `web/Dockerfile` runs `nginxinc/nginx-unprivileged` as `USER 101` with `server_tokens off`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, strict CSP (`default-src 'self'; connect-src 'self'; frame-ancestors 'none'`), and self-hosted fonts with zero external font CDNs.
 - **Dependency CVE Auditing:** Local CI (`scripts/Invoke-LocalCI.ps1`) runs `pip check`, `pip-audit`, and `npm audit --omit=dev --audit-level=high`.
 
-### 6. Strict Offline Isolation of Research Author
+### 6. Strict Offline Isolation of Research Author & Action Agent
 
 - **Research Author** (`agents/src/outside_in_agents/research_author.py`) and its citation validator (`helpers/citation_validator.py`) are **strictly offline by construction**: they have zero Internet, `web_search`, or web crawler tool bindings and read exclusively from Azure Blob Storage and the offline Foundry IQ Blob Knowledge Base (`outside-in-research-kb` → `outside-in-blob-ks`).
-- Combined with `OUTSIDE_IN_ALLOW_DIRECT_INTERNET=false` and `deny-internet-outbound`, even an adversarial prompt cannot cause Research Author to fetch external URLs or exfiltrate corpus data over the Internet.
+- **Action Agent** (`agents/src/outside_in_agents/action_agent.py`, `action_agent_workflow.py`), its deterministic pre-eval validator (`helpers/action_validator.py`), and its real binary/text artifact builders (`helpers/action_artifacts.py` generating `.pptx`, `.docx`, `.ics`, `.eml`, Teams `.md`, and SharePoint `.html`) are **strictly offline by construction**: they hold zero `web_search`, HTTP, or crawler bindings and access **Azure Blob Storage only**.
+- Combined with `OUTSIDE_IN_ALLOW_DIRECT_INTERNET=false` and `deny-internet-outbound`, even an adversarial prompt cannot cause Research Author or Action Agent to fetch external URLs, contact external recipients, or exfiltrate corpus data over the Internet.
 
 ### 7. Web IQ Azure Compliance-Boundary Notice (ADR-002)
 
@@ -66,7 +73,7 @@ Outside-in Insights is architected as a zero-trust, enterprise-private multi-age
 >
 > - **Never place confidential, regulated, customer-private, or internal-only data** into Owner Goals (`goals[]`), discovery queries, or feedback addendums routed to News Scout or Trusted Source Scout.
 > - Keep Owner Goals scoped strictly to non-confidential external topic descriptions.
-> - Internal corpus clustering and briefing synthesis in **Research Author** run strictly offline and never leave the Azure compliance boundary.
+> - Internal corpus clustering and briefing synthesis in **Research Author** and persona action/artifact generation in **Action Agent** run strictly offline and never leave the Azure compliance boundary.
 > - If your tenant or subscription disables Foundry `web_search` via Azure Policy, do **not** open broad Internet egress from the ACA subnet; see [ADR-002](docs/ARCHITECTURE.md#compliance-policy--provenance-caveats) for the narrow allowlisted fallback (`api.microsoft.ai`).
 
 ---
