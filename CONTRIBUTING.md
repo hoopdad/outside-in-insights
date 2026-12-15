@@ -19,7 +19,7 @@ Before diving in, skim [`README.md`](README.md), [`QUICKSTART.md`](QUICKSTART.md
 
 **Optional (for live Microsoft Foundry runs & Azure deployment):**
 - **Azure CLI (`az`)** for Entra ID authentication (`az login`) when running the app locally against live Microsoft Foundry LLMs (`OUTSIDE_IN_AGENT_MODE=real`)
-- **Docker** and **Azure Developer CLI (`azd` >= 1.34.2 + `azure.ai.agents`)** when building container images or deploying the 6 dual-protocol Foundry Hosted Agents and provisioning the 5 Microsoft Foundry Routines
+- **WSL Containers (`wslc.exe`, WSL >= 2.9.3)** — **never use or install Docker Desktop** on Windows workstations (see [WSL Containers](https://learn.microsoft.com/en-us/windows/wsl/tutorials/wsl-containers#build-and-run-your-own-container-image)); use `-ImageBuildMode PrivateVm` (native x86_64 Linux Command VM) or `-ImageBuildMode AcrBuild` for `linux/amd64` Azure images from ARM64 Windows hosts — and **Azure Developer CLI (`azd` >= 1.34.2 + `azure.ai.agents`)** when building container images or deploying the 6 dual-protocol Foundry Hosted Agents and provisioning the 5 Microsoft Foundry Routines
 
 **Corporate Package Proxies:** If your organization requires internal npm or PyPI registries, configure them only in user/system files outside Git (`~/.npmrc` and `pip.ini`). Never commit registry tokens or hardcode internal index URLs in tracked files.
 

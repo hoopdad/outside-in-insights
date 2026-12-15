@@ -8,6 +8,24 @@ $global:OutsideInTestRemote = ''
 $global:OutsideInTestTransferExit = 0
 $global:OutsideInTestDigest = 'sha256:' + ('a' * 64)
 $global:OutsideInTestClosingSnapshots = 0
+$global:OutsideInTestWslcArch = 'amd64'
+$global:OutsideInTestWslcCalls = [System.Collections.Generic.List[string]]::new()
+
+function wslc {
+    $global:OutsideInTestWslcCalls.Add($args -join ' ')
+    $global:LASTEXITCODE = 0
+    if ($args[0] -eq 'image' -and $args[1] -eq 'inspect') {
+        "[{`"os`":`"linux`",`"architecture`":`"$global:OutsideInTestWslcArch`"}]"
+        return
+    }
+    if ($args[0] -eq 'save') {
+        $outIdx = $args.IndexOf('-o')
+        Set-Content -LiteralPath $args[$outIdx + 1] -Value 'wslc image archive fixture'
+        return
+    }
+    throw "Unexpected wslc call: $args"
+}
+function docker { throw "Local docker must never be called on Windows workstation: $args" }
 
 function az {
     $global:LASTEXITCODE = 0
@@ -111,10 +129,33 @@ function Stop-LabChild { $global:OutsideInTestClosed=$true }
         throw 'Closure failure masked the original transfer failure.'
     }
     Write-Host 'PASS: Persistent closure failure retains both the operation error and CLOSURE_UNKNOWN'
+
+    $global:OutsideInTestTransferExit = 0
+    $global:OutsideInTestClosingSnapshots = 0
+    $global:OutsideInTestWslcCalls.Clear()
+    $global:OutsideInTestWslcArch = 'amd64'
+    $publishResult = & $helper -ConfigFile $config -Action Publish -Registry testregistry.azurecr.io -ImageTag main-test
+    if ($publishResult.api_image -ne "testregistry.azurecr.io/outside-in/api@$global:OutsideInTestDigest" -or
+        $global:OutsideInTestWslcCalls.Count -ne 3 -or
+        $global:OutsideInTestWslcCalls[2] -notlike 'save -o *') {
+        throw 'Publish action did not inspect and save images via wslc.'
+    }
+    Write-Host 'PASS: Local image Publish action uses WSL Containers (wslc) without local docker'
+
+    $global:OutsideInTestWslcArch = 'arm64'
+    $caught = $null
+    try {
+        & $helper -ConfigFile $config -Action Publish -Registry testregistry.azurecr.io -ImageTag main-test
+    }
+    catch { $caught = $_.Exception.Message }
+    if ($caught -notlike '*non-linux/amd64*linux/arm64*') {
+        throw "Expected non-linux/amd64 rejection, got '$caught'."
+    }
+    Write-Host 'PASS: Local image Publish action rejects non-linux/amd64 wslc images'
 }
 finally {
     Remove-Module FoundryBrowser, Owner -ErrorAction SilentlyContinue
     Remove-Variable OutsideInTestClosed -Scope Global -ErrorAction SilentlyContinue
-    Remove-Variable OutsideInTestRemote, OutsideInTestTransferExit, OutsideInTestDigest, OutsideInTestClosingSnapshots -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable OutsideInTestRemote, OutsideInTestTransferExit, OutsideInTestDigest, OutsideInTestClosingSnapshots, OutsideInTestWslcArch, OutsideInTestWslcCalls -Scope Global -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }

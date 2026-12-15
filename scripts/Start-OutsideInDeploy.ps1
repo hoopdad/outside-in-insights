@@ -36,8 +36,7 @@ param(
     [string]$TfVarsFile = (Join-Path $PSScriptRoot '..\infra\terraform.tfvars'),
     [string]$AzureConfigDir = '',
     [string]$PrivateRegistryConfigFile = (Join-Path $PSScriptRoot '..\.local-data\deploy.private.json'),
-    [ValidateSet('LocalDocker', 'PrivateVm', 'AcrBuild', 'Skip')][string]$ImageBuildMode = 'LocalDocker',
-    [ValidateRange(1, 600)][int]$DockerStartupTimeoutSeconds = 180,
+    [ValidateSet('LocalWslc', 'PrivateVm', 'AcrBuild', 'Skip', 'LocalDocker')][string]$ImageBuildMode = 'LocalWslc',
     [ValidateRange(1, 1800)][int]$RevisionReadyTimeoutSeconds = 300,
     [string]$PipIndexUrl = '',
     [string]$NpmRegistry = '',
@@ -221,36 +220,70 @@ function Assert-ToolAvailable {
     return $cmd.Source
 }
 
-function Assert-DockerReady {
+function Get-HostArchitecture {
+    $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+    if ($arch -ieq 'X64') { return 'amd64' }
+    if ($arch -ieq 'Arm64') { return 'arm64' }
+    return $arch.ToLowerInvariant()
+}
+
+function Assert-ImageBuildModeAllowed {
+    param([Parameter(Mandatory)][string]$Mode)
+    if ($Mode -eq 'LocalDocker') {
+        throw "ImageBuildMode 'LocalDocker' (Docker Desktop) is prohibited. Never use or install Docker Desktop. Use -ImageBuildMode LocalWslc (WSL Containers on an x86_64 Windows host with WSL >= 2.9.3), -ImageBuildMode PrivateVm (native x86_64 Linux Command VM), or -ImageBuildMode AcrBuild (az acr build). Docs: https://learn.microsoft.com/en-us/windows/wsl/tutorials/wsl-containers#build-and-run-your-own-container-image"
+    }
+}
+
+function Assert-WslcReady {
     param(
-        [Parameter(Mandatory)][string]$DockerExe,
-        [Parameter(Mandatory)][int]$TimeoutSeconds,
+        [Parameter(Mandatory)][string]$WslcExe,
+        [string]$HostArchitecture = (Get-HostArchitecture),
+        [string]$TargetArchitecture = 'amd64',
         [switch]$Preview
     )
-    $osType = & $DockerExe info --format '{{.OSType}}' 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        $context = & $DockerExe context show 2>$null
-        if ($LASTEXITCODE -ne 0 -or $context -ne 'desktop-linux' -or $env:DOCKER_HOST) {
-            throw "Docker engine is unavailable (context='$context'). Start the selected engine and verify 'docker info'. No build mode or Docker context was changed."
-        }
-        if ($Preview) {
-            Write-Host "[DryRun] Docker Linux engine is stopped; deployment would run 'docker desktop start --timeout $TimeoutSeconds' and verify readiness."
-            return
-        }
-        Write-Host 'Docker Linux engine is stopped; starting Docker Desktop...' -ForegroundColor Yellow
-        & $DockerExe desktop start --timeout $TimeoutSeconds
-        if ($LASTEXITCODE -ne 0) {
-            throw "Docker Desktop did not start within ${TimeoutSeconds}s. Run 'docker desktop start' and 'docker info' to diagnose, then rerun this script. No images were built."
-        }
-        $osType = & $DockerExe info --format '{{.OSType}}' 2>$null
-        if ($LASTEXITCODE -ne 0) {
-            throw "Docker Desktop started but its engine is unavailable. Verify 'docker info', then rerun this script."
-        }
+    $minWslVersion = [version]'2.9.3'
+    $versionLines = @(& $WslcExe version 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $versionLines.Count -eq 0) {
+        throw "WSL Containers ('wslc.exe') is unavailable. Never use or install Docker Desktop; update WSL to >= 2.9.3 ('wsl --update') and verify 'wslc version'. Docs: https://learn.microsoft.com/en-us/windows/wsl/tutorials/wsl-containers#build-and-run-your-own-container-image"
     }
-    if ($osType -ne 'linux') {
-        throw "Docker is using '$osType' containers; this deployment requires Linux containers. Select the Docker Desktop Linux engine and rerun."
+    $versionText = ($versionLines -join "`n").Trim()
+    $parsedVersion = $null
+    if ($versionText -match '(\d+\.\d+\.\d+(?:\.\d+)?)') {
+        $parsedVersion = [version]$Matches[1]
     }
-    Write-Host 'Docker Linux engine is ready (build target: linux/amd64).' -ForegroundColor Green
+
+    $infoLines = @(& $WslcExe info 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $infoLines.Count -eq 0) {
+        throw "WSL Containers ('wslc info') failed. Verify WSL >= 2.9.3 ('wsl --version' and 'wslc info') without installing Docker Desktop."
+    }
+    $infoText = ($infoLines -join "`n").Trim()
+    if ($infoText -match 'WSL version:\s*(\d+\.\d+\.\d+(?:\.\d+)?)') {
+        $parsedVersion = [version]$Matches[1]
+    }
+    if ($null -eq $parsedVersion) {
+        throw "Could not determine WSL version from 'wslc version' / 'wslc info' output ('$versionText'). Verify 'wsl --version' reports >= 2.9.3."
+    }
+    if ($parsedVersion -lt $minWslVersion) {
+        throw "WSL version $parsedVersion is below the minimum required $minWslVersion for WSL Containers (wslc.exe). Run 'wsl --update' and verify 'wsl --version' and 'wslc version'."
+    }
+
+    $normalizedHost = $HostArchitecture.Trim().ToLowerInvariant()
+    if ($normalizedHost -in @('x64', 'x86_64', 'amd64')) { $normalizedHost = 'amd64' }
+    elseif ($normalizedHost -in @('arm64', 'aarch64')) { $normalizedHost = 'arm64' }
+
+    $normalizedTarget = $TargetArchitecture.Trim().ToLowerInvariant()
+    if ($normalizedTarget -in @('x64', 'x86_64', 'amd64')) { $normalizedTarget = 'amd64' }
+    elseif ($normalizedTarget -in @('arm64', 'aarch64')) { $normalizedTarget = 'arm64' }
+
+    if ($normalizedHost -ne $normalizedTarget) {
+        throw "WSL Containers (wslc build) builds for the host WSL architecture (linux/$normalizedHost) and has no --platform cross-architecture flag for linux/$normalizedTarget. From an $normalizedHost Windows host, use -ImageBuildMode PrivateVm (native x86_64 Linux Command VM) or -ImageBuildMode AcrBuild (az acr build) for linux/$normalizedTarget Azure Container Apps images. Never install or use Docker Desktop."
+    }
+
+    if ($Preview) {
+        Write-Host "[DryRun] WSL Containers ready (wslc / WSL $parsedVersion, host=linux/$normalizedHost, target=linux/$normalizedTarget)." -ForegroundColor Green
+        return
+    }
+    Write-Host "WSL Containers ready (wslc / WSL $parsedVersion, build target: linux/$normalizedTarget)." -ForegroundColor Green
 }
 
 function Resolve-FoundryProjectEndpoint {
@@ -458,6 +491,8 @@ function Get-AzureDeploymentEvidence {
     return $evidence
 }
 
+Assert-ImageBuildModeAllowed -Mode $ImageBuildMode
+
 if (-not (Test-Path -LiteralPath $TfVarsFile -PathType Leaf)) {
     throw "Missing gitignored tfvars file: $TfVarsFile. Copy infra/terraform.tfvars.example and populate locally."
 }
@@ -534,7 +569,7 @@ try {
     $pythonExe = Resolve-PythonExe
     $azExe = Assert-ToolAvailable -Name 'az'
     $null = Assert-ToolAvailable -Name 'terraform'
-    if ($ImageBuildMode -eq 'LocalDocker') { $null = Assert-ToolAvailable -Name 'docker' }
+    if ($ImageBuildMode -eq 'LocalWslc') { $null = Assert-ToolAvailable -Name 'wslc' }
 
     $resolvedPipIndex = Resolve-PipIndexUrl -ExplicitUrl $PipIndexUrl -PythonExe $pythonExe
     $resolvedNpmRegistry = Resolve-NpmRegistry -ExplicitRegistry $NpmRegistry
@@ -572,11 +607,10 @@ try {
         Write-Host 'Azure CLI subscription matches infra/terraform.tfvars.' -ForegroundColor Green
     }
 
-    if ($ImageBuildMode -eq 'LocalDocker') {
-        Assert-DockerReady -DockerExe (Assert-ToolAvailable -Name 'docker') `
-            -TimeoutSeconds $DockerStartupTimeoutSeconds -Preview:$DryRun
+    if ($ImageBuildMode -eq 'LocalWslc') {
+        Assert-WslcReady -WslcExe (Assert-ToolAvailable -Name 'wslc') -Preview:$DryRun
     }
-    if ($usePrivateTransport -and $ImageBuildMode -in @('LocalDocker', 'PrivateVm') -and -not $DryRun) {
+    if ($usePrivateTransport -and $ImageBuildMode -in @('LocalWslc', 'PrivateVm') -and -not $DryRun) {
         & $PrivateTransportScript -ConfigFile $PrivateRegistryConfigFile -Action Check `
             -Registry "$acrName.azurecr.io" -PipIndexUrl $resolvedPipIndex -NpmRegistry $resolvedNpmRegistry
     }
@@ -614,18 +648,18 @@ try {
             Write-Host "[DryRun] Mode=$ImageBuildMode -> would build & push $apiRepo`:$imageTag and $webRepo`:$imageTag to ACR, resolve @sha256 digests, and update api_image/web_image in $TfVarsFile."
         }
         else {
-            if ($ImageBuildMode -eq 'LocalDocker') {
-                $dockerExe = Assert-ToolAvailable -Name 'docker'
+            if ($ImageBuildMode -eq 'LocalWslc') {
+                $wslcExe = Assert-ToolAvailable -Name 'wslc'
                 Push-Location $RepoRoot
                 try {
-                    & $dockerExe build --platform linux/amd64 -f api/Dockerfile `
+                    & $wslcExe build -f api/Dockerfile `
                         --build-arg "PIP_INDEX_URL=$resolvedPipIndex" `
                         --build-arg "APP_VERSION=$imageTag" `
                         -t $apiTagged .
-                    if ($LASTEXITCODE -ne 0) { throw "docker build (api) failed ($LASTEXITCODE)" }
+                    if ($LASTEXITCODE -ne 0) { throw "wslc build (api) failed ($LASTEXITCODE)" }
 
                     $webBuildArgs = @(
-                        'build', '--platform', 'linux/amd64', '-f', (Join-Path $WebDir 'Dockerfile'),
+                        'build', '-f', (Join-Path $WebDir 'Dockerfile'),
                         '--build-arg', "APP_VERSION=$imageTag",
                         '-t', $webTagged
                     )
@@ -633,22 +667,28 @@ try {
                         $webBuildArgs += @('--build-arg', "NPM_REGISTRY=$resolvedNpmRegistry")
                     }
                     $webBuildArgs += $WebDir
-                    & $dockerExe @webBuildArgs
-                    if ($LASTEXITCODE -ne 0) { throw "docker build (web) failed ($LASTEXITCODE)" }
+                    & $wslcExe @webBuildArgs
+                    if ($LASTEXITCODE -ne 0) { throw "wslc build (web) failed ($LASTEXITCODE)" }
 
                     if ($usePrivateTransport) {
                         $published = & $PrivateTransportScript -ConfigFile $PrivateRegistryConfigFile `
                             -Action Publish -Registry $acrLoginServer -ImageTag $imageTag
                     }
                     else {
-                        & $azExe acr login --name $acrName
-                        if ($LASTEXITCODE -ne 0) { throw "az acr login failed ($LASTEXITCODE)" }
+                        $acrToken = (& $azExe acr login --name $acrName --expose-token --query accessToken -o tsv)
+                        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($acrToken)) {
+                            throw "az acr login --expose-token failed ($LASTEXITCODE)"
+                        }
+                        $acrToken.Trim() | & $wslcExe login $acrLoginServer --username '00000000-0000-0000-0000-000000000000' --password-stdin
+                        $loginExit = $LASTEXITCODE
+                        $acrToken = $null
+                        if ($loginExit -ne 0) { throw "wslc login ($acrLoginServer) failed ($loginExit)" }
 
-                        & $dockerExe push $apiTagged
-                        if ($LASTEXITCODE -ne 0) { throw "docker push (api) failed ($LASTEXITCODE)" }
+                        & $wslcExe push $apiTagged
+                        if ($LASTEXITCODE -ne 0) { throw "wslc push (api) failed ($LASTEXITCODE)" }
 
-                        & $dockerExe push $webTagged
-                        if ($LASTEXITCODE -ne 0) { throw "docker push (web) failed ($LASTEXITCODE)" }
+                        & $wslcExe push $webTagged
+                        if ($LASTEXITCODE -ne 0) { throw "wslc push (web) failed ($LASTEXITCODE)" }
                     }
                 }
                 finally {
@@ -688,7 +728,7 @@ try {
                 }
             }
 
-            if ($ImageBuildMode -in @('LocalDocker', 'PrivateVm') -and $usePrivateTransport) {
+            if ($ImageBuildMode -in @('LocalWslc', 'PrivateVm') -and $usePrivateTransport) {
                 $apiDigest = ($published.api_image -split '@')[1]
                 $webDigest = ($published.web_image -split '@')[1]
             }

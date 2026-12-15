@@ -9,101 +9,120 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     $scriptPath, [ref]$tokens, [ref]$parseErrors
 )
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-$helper = $ast.Find({
-    param($node)
-    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-    $node.Name -eq 'Assert-DockerReady'
-}, $true)
-. ([scriptblock]::Create($helper.Extent.Text))
+foreach ($helperName in @('Get-HostArchitecture', 'Assert-ImageBuildModeAllowed', 'Assert-WslcReady')) {
+    $helper = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq $helperName
+    }, $true)
+    if ($null -eq $helper) { throw "Missing helper function $helperName in Start-OutsideInDeploy.ps1." }
+    . ([scriptblock]::Create($helper.Extent.Text))
+}
+
+$scriptSource = Get-Content -LiteralPath $scriptPath -Raw
+if ($scriptSource -match 'desktop\s+start|desktop-linux|Assert-DockerReady|\$DockerExe|\$dockerExe') {
+    throw 'Start-OutsideInDeploy.ps1 must never invoke Docker Desktop or assume desktop-linux.'
+}
+Write-Host 'PASS: Start-OutsideInDeploy.ps1 contains no Docker Desktop auto-start or context assumptions'
+
+$buildModeParam = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'ImageBuildMode' }) | Select-Object -First 1
+if ($null -eq $buildModeParam -or $buildModeParam.DefaultValue.Extent.Text -ne "'LocalWslc'") {
+    throw "Expected default ImageBuildMode to be 'LocalWslc'."
+}
+Write-Host "PASS: Start-OutsideInDeploy.ps1 defaults -ImageBuildMode to 'LocalWslc'"
 
 function Test-Case {
     param([string]$Name, [scriptblock]$Action)
     $script:Calls = [System.Collections.Generic.List[string]]::new()
-    $script:Ready = $false
-    $script:StartExit = 0
-    $script:Engine = 'linux'
-    $script:Context = 'desktop-linux'
-    $script:StaysStopped = $false
+    $script:VersionExit = 0
+    $script:VersionOutput = 'wslc 3.1.0.0'
+    $script:InfoExit = 0
+    $script:InfoOutput = @(
+        'Client:',
+        'WSL version: 3.1.0.0',
+        'Server:',
+        'Session manager version: 3.1.0'
+    )
+    $script:HostArch = 'amd64'
+    $script:TargetArch = 'amd64'
     $script:Preview = $false
     & $Action
     Write-Host "PASS: $Name"
 }
 
-function Invoke-FakeDocker {
+function Invoke-FakeWslc {
     $script:Calls.Add($args -join ' ')
     $global:LASTEXITCODE = 0
     switch ($args[0]) {
+        'version' {
+            $global:LASTEXITCODE = $script:VersionExit
+            if ($script:VersionExit -eq 0) { $script:VersionOutput }
+        }
         'info' {
-            if ($script:Ready) { $script:Engine }
-            else { $global:LASTEXITCODE = 1 }
+            $global:LASTEXITCODE = $script:InfoExit
+            if ($script:InfoExit -eq 0) { $script:InfoOutput }
         }
-        'context' { $script:Context }
-        'desktop' {
-            $global:LASTEXITCODE = $script:StartExit
-            $script:Ready = -not $script:StaysStopped
-        }
-        default { throw "Unexpected Docker call: $args" }
+        default { throw "Unexpected wslc call: $args" }
     }
 }
 
 function Invoke-Check {
-    Assert-DockerReady -DockerExe 'Invoke-FakeDocker' -TimeoutSeconds 30 -Preview:$script:Preview
+    Assert-WslcReady -WslcExe 'Invoke-FakeWslc' -HostArchitecture $script:HostArch `
+        -TargetArchitecture $script:TargetArch -Preview:$script:Preview
 }
 
 function Assert-Throws {
-    param([string]$Pattern)
+    param([string]$Pattern, [scriptblock]$Action = { Invoke-Check })
     $caught = $null
-    try { Invoke-Check } catch { $caught = $_.Exception.Message }
+    try { & $Action } catch { $caught = $_.Exception.Message }
     if (-not $caught -or $caught -notlike $Pattern) {
         throw "Expected error '$Pattern', received '$caught'."
     }
 }
 
-$oldDockerHost = $env:DOCKER_HOST
-try {
-    Remove-Item Env:DOCKER_HOST -ErrorAction SilentlyContinue
-    Test-Case 'Running engine is not restarted' {
-        $script:Ready = $true
-        Invoke-Check
-        if ($script:Calls.Count -ne 1) { throw 'Running engine was modified.' }
-    }
-    Test-Case 'Stopped Desktop is started with a bounded wait and rechecked' {
-        Invoke-Check
-        if ($script:Calls.Count -ne 4 -or $script:Calls[2] -ne 'desktop start --timeout 30' -or
-            $script:Calls[3] -notlike 'info *') { throw 'Missing startup or readiness check.' }
-    }
-    Test-Case 'Dry run does not start Docker' {
-        $script:Preview = $true
-        Invoke-Check
-        if ($script:Calls.Count -ne 2) { throw 'Preview mutated Docker.' }
-    }
-    Test-Case 'Startup failure stops deployment' {
-        $script:StartExit = 1
-        Assert-Throws '*did not start within 30s*'
-    }
-    Test-Case 'Successful startup still requires a responsive engine' {
-        $script:StaysStopped = $true
-        Assert-Throws '*started but its engine is unavailable*'
-    }
-    Test-Case 'Windows containers are rejected' {
-        $script:Ready = $true
-        $script:Engine = 'windows'
-        Assert-Throws '*requires Linux containers*'
-    }
-    Test-Case 'Remote contexts are not changed' {
-        $script:Context = 'remote-build'
-        Assert-Throws '*No build mode or Docker context was changed*'
-        if ($script:Calls.Count -ne 2) { throw 'Remote engine was modified.' }
-    }
-    Test-Case 'DOCKER_HOST override is not replaced by Desktop' {
-        $env:DOCKER_HOST = 'tcp://build-host:2376'
-        Assert-Throws '*No build mode or Docker context was changed*'
-        if ($script:Calls.Count -ne 2) { throw 'Explicit Docker host was modified.' }
+Test-Case 'LocalDocker mode fails fast with prohibited Docker Desktop error' {
+    Assert-Throws '*Docker Desktop*prohibited*LocalWslc*PrivateVm*AcrBuild*' {
+        Assert-ImageBuildModeAllowed -Mode 'LocalDocker'
     }
 }
-finally {
-    if ($null -eq $oldDockerHost) { Remove-Item Env:DOCKER_HOST -ErrorAction SilentlyContinue }
-    else { $env:DOCKER_HOST = $oldDockerHost }
+Test-Case 'Allowed non-Docker-Desktop modes pass build mode policy check' {
+    foreach ($allowed in @('LocalWslc', 'PrivateVm', 'AcrBuild', 'Skip')) {
+        Assert-ImageBuildModeAllowed -Mode $allowed
+    }
+}
+Test-Case 'WSL Containers passes on x86_64 host with WSL >= 2.9.3' {
+    Invoke-Check
+    if ($script:Calls.Count -ne 2 -or $script:Calls[0] -ne 'version' -or $script:Calls[1] -ne 'info') {
+        throw "Expected version + info checks; got: $($script:Calls -join ', ')"
+    }
+}
+Test-Case 'Dry run checks WSL Containers readiness without mutating state' {
+    $script:Preview = $true
+    Invoke-Check
+    if ($script:Calls.Count -ne 2) { throw 'Unexpected preview calls.' }
+}
+Test-Case 'Unavailable wslc fails closed without falling back to Docker Desktop' {
+    $script:VersionExit = 1
+    Assert-Throws '*Never use or install Docker Desktop*wsl --update*'
+}
+Test-Case 'Failed wslc info fails closed' {
+    $script:InfoExit = 1
+    Assert-Throws "*wslc info*failed*"
+}
+Test-Case 'WSL version below 2.9.3 is rejected' {
+    $script:VersionOutput = 'wslc 2.8.9.0'
+    $script:InfoOutput = @('Client:', 'WSL version: 2.8.9.0')
+    Assert-Throws '*below the minimum required 2.9.3*'
+}
+Test-Case 'ARM64 Windows host targeting linux/amd64 is blocked and pointed to PrivateVm/AcrBuild' {
+    $script:HostArch = 'arm64'
+    $script:TargetArch = 'amd64'
+    Assert-Throws '*no --platform cross-architecture flag*PrivateVm*AcrBuild*'
+}
+Test-Case 'ARM64 Windows host targeting linux/arm64 succeeds for local container work' {
+    $script:HostArch = 'arm64'
+    $script:TargetArch = 'arm64'
+    Invoke-Check
 }
 
 $evidenceHelper = $ast.Find({
