@@ -24,6 +24,7 @@ from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
 from outside_in_agents.helpers.foundry_tts import FoundryTTSClient
 from outside_in_agents.helpers.models import FeedbackRequest
 from outside_in_agents.helpers.observability import (
+    configure_airgapped_azure_monitor_env,
     configure_foundry_tracing,
     resolve_appinsights_connection_string,
 )
@@ -288,6 +289,7 @@ def create_hosted_app(
         if not cfg.enable_tracing:
             host_kwargs["configure_observability"] = None
         else:
+            configure_airgapped_azure_monitor_env(cfg)
             if not os.environ.get("OTEL_SERVICE_NAME", "").strip():
                 cfg.otel_service_name = f"outside-in-{selected.replace('_', '-')}"
 
@@ -299,6 +301,7 @@ def create_hosted_app(
                 instrumentation_options: dict[str, dict[str, Any]] | None = None,
                 **extra_kwargs: Any,
             ) -> None:
+                configure_airgapped_azure_monitor_env(cfg)
                 capture_content = bool(cfg.enable_tracing_content or enable_sensitive_data)
                 os.environ["OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"] = (
                     "true" if capture_content else "false"

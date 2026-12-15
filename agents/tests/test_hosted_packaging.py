@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -228,6 +229,76 @@ def test_create_hosted_app_wires_invocations_server(monkeypatch: pytest.MonkeyPa
     assert len(called) == 1
     assert called[0]["enable_sensitive_data"] is True
     assert "InstrumentationKey=00000000" in str(called[0]["connection_string"])
+
+
+def test_create_hosted_app_disables_airgapped_azure_monitor_before_sdk_observability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from azure.ai.agentserver.responses import InMemoryResponseProvider
+
+    from outside_in_agents.helpers.observability import (
+        configure_airgapped_azure_monitor_env as real_configure_airgapped,
+    )
+
+    call_order: list[str] = []
+    observed_env_at_sdk: list[tuple[str | None, str | None]] = []
+
+    def _spy_airgapped(cfg: Settings) -> None:
+        call_order.append("airgapped_env")
+        real_configure_airgapped(cfg)
+
+    def _fake_sdk_obs(
+        *,
+        connection_string: str | None = None,
+        log_level: str | None = None,
+        enable_sensitive_data: bool = False,
+    ) -> None:
+        del connection_string, log_level, enable_sensitive_data
+        call_order.append("sdk_configure_observability")
+        observed_env_at_sdk.append(
+            (
+                os.environ.get("APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL"),
+                os.environ.get("APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED"),
+            )
+        )
+
+    monkeypatch.setattr(hosted_entrypoint, "configure_airgapped_azure_monitor_env", _spy_airgapped)
+    monkeypatch.setattr("azure.ai.agentserver.core._tracing.configure_observability", _fake_sdk_obs)
+    monkeypatch.setenv("OUTSIDE_IN_ENABLE_TRACING", "true")
+    monkeypatch.setenv("OUTSIDE_IN_ALLOW_DIRECT_INTERNET", "false")
+    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
+    for var in ("APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL", "APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED"):
+        monkeypatch.setenv(var, "")
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(
+        "APPLICATIONINSIGHTS_CONNECTION_STRING",
+        "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://example.invalid/",
+    )
+
+    app = create_hosted_app(
+        "news_scout",
+        enable_observability=True,
+        response_store=InMemoryResponseProvider(),
+    )
+    assert app is not None
+    assert call_order == ["airgapped_env", "airgapped_env", "sdk_configure_observability"]
+    assert observed_env_at_sdk == [("true", "true")]
+
+    # When OUTSIDE_IN_ALLOW_DIRECT_INTERNET=true, neither env var is force-set.
+    call_order.clear()
+    observed_env_at_sdk.clear()
+    monkeypatch.setenv("OUTSIDE_IN_ALLOW_DIRECT_INTERNET", "true")
+    monkeypatch.delenv("APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL", raising=False)
+    monkeypatch.delenv("APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED", raising=False)
+
+    app_direct = create_hosted_app(
+        "news_scout",
+        enable_observability=True,
+        response_store=InMemoryResponseProvider(),
+    )
+    assert app_direct is not None
+    assert call_order == ["airgapped_env", "airgapped_env", "sdk_configure_observability"]
+    assert observed_env_at_sdk == [(None, None)]
 
 
 @pytest.mark.asyncio

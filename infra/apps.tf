@@ -244,6 +244,14 @@ resource "azurerm_container_app" "api" {
         name  = "OTEL_SERVICE_NAME"
         value = "${var.name_prefix}-api"
       }
+      env {
+        name  = "APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL"
+        value = tostring(!var.allow_direct_internet)
+      }
+      env {
+        name  = "APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED"
+        value = tostring(!var.allow_direct_internet)
+      }
       dynamic "env" {
         for_each = local.has_app_insights && var.enable_foundry_tracing ? [1] : []
         content {

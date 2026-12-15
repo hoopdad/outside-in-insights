@@ -60,6 +60,20 @@ def _is_otel_sdk_disabled() -> bool:
     return os.environ.get("OTEL_SDK_DISABLED", "").strip().lower() in {"true", "1"}
 
 
+def configure_airgapped_azure_monitor_env(settings: Settings) -> None:
+    """Disable Azure Monitor exporter internal Statsbeat and OneSettings in air-gapped subnets.
+
+    When `settings.allow_direct_internet` is False (deny-internet-outbound private subnets using
+    AMPLS), `azure-monitor-opentelemetry-exporter` otherwise attempts external DNS lookups to
+    Microsoft's EU Statsbeat endpoint (`westeurope-5.in.applicationinsights.azure.com`) and the
+    OneSettings control plane (`settings.sdk.monitor.azure.com`). Uses `os.environ.setdefault`
+    so explicit operator overrides are always respected.
+    """
+    if not settings.allow_direct_internet:
+        os.environ.setdefault("APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL", "true")
+        os.environ.setdefault("APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED", "true")
+
+
 def _acquire_sync_foundry_token(settings: Settings) -> str:
     """Acquire a synchronous Entra ID bearer token for the Microsoft Foundry project scope."""
     from azure.identity import DefaultAzureCredential, ManagedIdentityCredential
@@ -283,6 +297,7 @@ def configure_foundry_tracing(
         os.environ["OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"] = (
             "true" if settings.enable_tracing_content else "false"
         )
+        configure_airgapped_azure_monitor_env(settings)
 
         try:
             selected_exporters: list[Any]
