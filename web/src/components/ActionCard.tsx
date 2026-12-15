@@ -14,7 +14,6 @@ import {
   BookOpen,
   Calendar,
   CalendarCheck2,
-  CalendarPlus,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -27,7 +26,6 @@ import {
   ExternalLink,
   FileText,
   FolderOpen,
-  Globe,
   Hash,
   Layers,
   Mail,
@@ -36,7 +34,6 @@ import {
   Newspaper,
   Paperclip,
   Pencil,
-  Presentation,
   Quote,
   Radio,
   ShieldCheck,
@@ -63,6 +60,11 @@ import {
   normalizeScorePercent,
 } from "../utils/format";
 import { FeedbackCard, FeedbackToggleButton } from "./FeedbackCard";
+import {
+  ACTION_TYPE_TO_MICROSOFT_SERVICE,
+  MicrosoftServiceIcon,
+  type MicrosoftServiceId,
+} from "./MicrosoftServiceIcon";
 
 export interface ActionCardProps {
   action: ActionItem;
@@ -79,6 +81,7 @@ export interface ActionCardProps {
 }
 
 interface ActionTypeMeta {
+  service: MicrosoftServiceId;
   label: string;
   approveLabel: string;
   previewHeader: string;
@@ -88,46 +91,88 @@ interface ActionTypeMeta {
 
 const ACTION_TYPE_META: Record<ActionType, ActionTypeMeta> = {
   pitch_deck: {
+    service: ACTION_TYPE_TO_MICROSOFT_SERVICE.pitch_deck,
     label: "PowerPoint Pitch Deck",
     approveLabel: "Approve & Publish to SharePoint",
     previewHeader: "PowerPoint Presentation Preview",
     defaultExt: ".pptx",
-    renderIcon: (size = 14) => <Presentation size={size} aria-hidden="true" />,
+    renderIcon: (size = 16) => (
+      <MicrosoftServiceIcon
+        service={ACTION_TYPE_TO_MICROSOFT_SERVICE.pitch_deck}
+        size={size}
+        decorative
+      />
+    ),
   },
   proposal_doc: {
+    service: ACTION_TYPE_TO_MICROSOFT_SERVICE.proposal_doc,
     label: "Word Proposal / Memo",
     approveLabel: "Approve & Publish to SharePoint",
     previewHeader: "Word Document Preview",
     defaultExt: ".docx",
-    renderIcon: (size = 14) => <FileText size={size} aria-hidden="true" />,
+    renderIcon: (size = 16) => (
+      <MicrosoftServiceIcon
+        service={ACTION_TYPE_TO_MICROSOFT_SERVICE.proposal_doc}
+        size={size}
+        decorative
+      />
+    ),
   },
   calendar_invite: {
+    service: ACTION_TYPE_TO_MICROSOFT_SERVICE.calendar_invite,
     label: "Calendar Invite",
     approveLabel: "Approve & Book",
     previewHeader: "Outlook Calendar Invite Preview",
     defaultExt: ".ics",
-    renderIcon: (size = 14) => <CalendarPlus size={size} aria-hidden="true" />,
+    renderIcon: (size = 16) => (
+      <MicrosoftServiceIcon
+        service={ACTION_TYPE_TO_MICROSOFT_SERVICE.calendar_invite}
+        size={size}
+        decorative
+      />
+    ),
   },
   email_draft: {
+    service: ACTION_TYPE_TO_MICROSOFT_SERVICE.email_draft,
     label: "Outlook Email Draft",
     approveLabel: "Approve & Send",
     previewHeader: "Outlook Compose Preview",
     defaultExt: ".eml",
-    renderIcon: (size = 14) => <Mail size={size} aria-hidden="true" />,
+    renderIcon: (size = 16) => (
+      <MicrosoftServiceIcon
+        service={ACTION_TYPE_TO_MICROSOFT_SERVICE.email_draft}
+        size={size}
+        decorative
+      />
+    ),
   },
   teams_message: {
+    service: ACTION_TYPE_TO_MICROSOFT_SERVICE.teams_message,
     label: "Teams Message",
     approveLabel: "Approve & Post",
     previewHeader: "Microsoft Teams Channel Card",
     defaultExt: ".md",
-    renderIcon: (size = 14) => <MessageSquare size={size} aria-hidden="true" />,
+    renderIcon: (size = 16) => (
+      <MicrosoftServiceIcon
+        service={ACTION_TYPE_TO_MICROSOFT_SERVICE.teams_message}
+        size={size}
+        decorative
+      />
+    ),
   },
   sharepoint_brief: {
+    service: ACTION_TYPE_TO_MICROSOFT_SERVICE.sharepoint_brief,
     label: "SharePoint Brief",
     approveLabel: "Approve & Publish to SharePoint",
     previewHeader: "SharePoint Site Page Preview",
     defaultExt: ".html",
-    renderIcon: (size = 14) => <Globe size={size} aria-hidden="true" />,
+    renderIcon: (size = 16) => (
+      <MicrosoftServiceIcon
+        service={ACTION_TYPE_TO_MICROSOFT_SERVICE.sharepoint_brief}
+        size={size}
+        decorative
+      />
+    ),
   },
 };
 
@@ -1141,7 +1186,7 @@ export function ActionCard({
           <div className="preview-frame" aria-label="Outlook email draft preview">
             <div className="preview-frame-header">
               <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
-                <Mail size={14} aria-hidden="true" />
+                {typeMeta.renderIcon(16)}
                 <span>{typeMeta.previewHeader}</span>
               </span>
               <span className="badge badge-neutral mono">Draft · X-Unsent</span>
@@ -1229,7 +1274,7 @@ export function ActionCard({
           <div className="preview-frame" aria-label="Microsoft Teams message preview">
             <div className="preview-frame-header">
               <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
-                <MessageSquare size={14} aria-hidden="true" />
+                {typeMeta.renderIcon(16)}
                 <span>{typeMeta.previewHeader}</span>
               </span>
               <button
@@ -1328,7 +1373,7 @@ export function ActionCard({
           <div className="preview-frame" aria-label="Outlook calendar invitation preview">
             <div className="preview-frame-header">
               <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
-                <CalendarPlus size={14} aria-hidden="true" />
+                {typeMeta.renderIcon(16)}
                 <span>{typeMeta.previewHeader}</span>
               </span>
               {durationLabel && <span className="badge badge-neutral mono">{durationLabel}</span>}
@@ -1453,7 +1498,7 @@ export function ActionCard({
           >
             <div className="preview-frame-header">
               <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
-                <Presentation size={14} aria-hidden="true" />
+                {typeMeta.renderIcon(16)}
                 <span>{deck.deckTitle}</span>
               </span>
               <span
@@ -1614,7 +1659,7 @@ export function ActionCard({
           <div className="preview-frame" aria-label={`Word document preview: ${doc.docTitle}`}>
             <div className="preview-frame-header">
               <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
-                <FileText size={14} aria-hidden="true" />
+                {typeMeta.renderIcon(16)}
                 <span>{typeMeta.previewHeader}</span>
               </span>
               <span className="badge badge-neutral">{doc.docKind}</span>
@@ -1763,7 +1808,7 @@ export function ActionCard({
           >
             <div className="preview-frame-header">
               <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
-                <Globe size={14} aria-hidden="true" />
+                {typeMeta.renderIcon(16)}
                 <span>{typeMeta.previewHeader}</span>
               </span>
               <span className="badge badge-teal">{sp.category}</span>
@@ -2331,9 +2376,15 @@ export function ActionCard({
       <div className="action-card-header">
         <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", flex: "1 1 280px" }}>
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.45rem" }}>
-            <span className="action-type-badge">
-              {typeMeta.renderIcon(13)}
-              <span>{typeMeta.label}</span>
+            <span
+              className="action-type-badge action-type-icon-badge"
+              role="img"
+              aria-label={typeMeta.label}
+              title={typeMeta.label}
+              data-action-type={action.action_type}
+              data-microsoft-service={typeMeta.service}
+            >
+              {typeMeta.renderIcon(22)}
             </span>
 
             <span className={statusMeta.badgeClass}>

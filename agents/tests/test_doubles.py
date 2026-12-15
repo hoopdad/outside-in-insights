@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -951,12 +952,21 @@ async def seed_test_corpus(storage: LocalFileStorageRepository) -> None:
         },
     )
 
-    # Seed two prior published articles for Foundry IQ cross-article linking & API feed tests.
+    # Seed two prior published articles inside the active 7-day weekly window for
+    # Foundry IQ cross-article linking, API feed, and Weekly Podcast stock tests.
+    now_utc = datetime.now(UTC).replace(microsecond=0)
+    article_1_ts = (now_utc - timedelta(days=1)).isoformat().replace("+00:00", "Z")
+    article_1_pub = (now_utc - timedelta(days=1, hours=2)).isoformat().replace("+00:00", "Z")
+    article_1_crawl = (now_utc - timedelta(days=1, hours=1, minutes=30)).isoformat().replace("+00:00", "Z")
+    article_2_ts = (now_utc - timedelta(days=2)).isoformat().replace("+00:00", "Z")
+    article_2_pub = (now_utc - timedelta(days=2, hours=4)).isoformat().replace("+00:00", "Z")
+    article_2_crawl = (now_utc - timedelta(days=2, hours=3)).isoformat().replace("+00:00", "Z")
+
     await storage.save_article(
         ResearchArticle(
             id="art-naic-ai-governance-2026",
             title="NAIC AI Governance Model Bulletin Reshapes Underwriting Model Audits",
-            published_at="2026-12-09T14:00:00Z",
+            published_at=article_1_ts,
             two_sentences=(
                 "State insurance departments have expanded adoption of the NAIC AI governance model bulletin. "
                 "Carriers must document third-party underwriting models and fairness testing for market conduct exams."
@@ -991,8 +1001,8 @@ async def seed_test_corpus(storage: LocalFileStorageRepository) -> None:
                     title="NAIC AI Governance Model Bulletin Update",
                     url="https://content.naic.org/newsroom/ai-bulletin-2026",
                     site_name="NAIC Newsroom",
-                    published_at="2026-12-09T12:00:00Z",
-                    crawled_at="2026-12-09T12:30:00Z",
+                    published_at=article_1_pub,
+                    crawled_at=article_1_crawl,
                     excerpt="State insurance regulators update AI governance expectations for underwriting models.",
                 )
             ],
@@ -1004,7 +1014,7 @@ async def seed_test_corpus(storage: LocalFileStorageRepository) -> None:
         ResearchArticle(
             id="art-catastrophe-reinsurance-2026",
             title="Secondary-Peril Catastrophe Losses Drive Higher Reinsurance Retentions",
-            published_at="2026-12-08T14:00:00Z",
+            published_at=article_2_ts,
             two_sentences=(
                 "Severe convective storms and wildfire losses pushed global insured catastrophe losses above $140B. "
                 "Reinsurers maintained firm attachment points on lower aggregate layers heading into renewals."
@@ -1034,8 +1044,8 @@ async def seed_test_corpus(storage: LocalFileStorageRepository) -> None:
                     title="Sigma Global Catastrophe Outlook",
                     url="https://www.swissre.com/institute/research/sigma-cat-2026.html",
                     site_name="Swiss Re Institute",
-                    published_at="2026-12-08T10:00:00Z",
-                    crawled_at="2026-12-08T11:00:00Z",
+                    published_at=article_2_pub,
+                    crawled_at=article_2_crawl,
                     excerpt="Global insured catastrophe losses remain elevated due to secondary perils.",
                 )
             ],

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from test_doubles import (
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.models import FacetCooldownRecord
 from outside_in_agents.helpers.observability import (
+    configure_airgapped_azure_monitor_env,
     configure_foundry_tracing,
     get_tracing_status,
     reset_tracing_state_for_tests,
@@ -515,3 +517,161 @@ async def test_idle_news_scout_and_research_author_ticks_emit_zero_workflow_span
 
     await decision.close()
     await storage.close()
+
+
+# ---------------------------------------------------------------------------
+# Air-gapped AMPLS Azure Monitor exporter hygiene (Statsbeat & OneSettings)
+# ---------------------------------------------------------------------------
+
+
+def test_configure_airgapped_azure_monitor_env_disables_statsbeat_and_controlplane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from azure.monitor.opentelemetry.exporter._configuration import _state as config_state
+    from azure.monitor.opentelemetry.exporter.statsbeat import _state as statsbeat_state
+
+    # Prime monkeypatch so teardown removes env vars created by os.environ.setdefault.
+    for var in ("APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL", "APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED"):
+        monkeypatch.setenv(var, "")
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(config_state, "_configuration_manager", None)
+
+    # 1. When allow_direct_internet=True, env vars are left untouched.
+    configure_airgapped_azure_monitor_env(Settings(allow_direct_internet=True))
+    assert "APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL" not in os.environ
+    assert "APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED" not in os.environ
+    assert statsbeat_state.is_statsbeat_enabled() is True
+
+    # 2. When allow_direct_internet=False, both internal endpoints are disabled.
+    configure_airgapped_azure_monitor_env(Settings(allow_direct_internet=False))
+    assert os.environ["APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL"] == "true"
+    assert os.environ["APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED"] == "true"
+    assert statsbeat_state.is_statsbeat_enabled() is False
+    assert config_state.get_configuration_manager() is None
+
+    # 3. Explicit operator overrides are respected via setdefault.
+    monkeypatch.setenv("APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL", "false")
+    monkeypatch.setenv("APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED", "false")
+    configure_airgapped_azure_monitor_env(Settings(allow_direct_internet=False))
+    assert os.environ["APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL"] == "false"
+    assert os.environ["APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED"] == "false"
+    assert statsbeat_state.is_statsbeat_enabled() is True
+
+
+def test_configure_foundry_tracing_applies_airgapped_env_before_exporters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import azure.monitor.opentelemetry.exporter as azmon_exporter
+    from azure.monitor.opentelemetry.exporter._configuration import _state as config_state
+    from azure.monitor.opentelemetry.exporter.statsbeat import _state as statsbeat_state
+
+    # Prime monkeypatch so teardown removes env vars created by os.environ.setdefault.
+    for var in ("APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL", "APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED"):
+        monkeypatch.setenv(var, "")
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(config_state, "_configuration_manager", None)
+
+    # Disabled tracing does not mutate exporter env vars.
+    disabled = configure_foundry_tracing(
+        Settings(enable_tracing=False, allow_direct_internet=False),
+        force=True,
+    )
+    assert disabled.status == "disabled"
+    assert "APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL" not in os.environ
+    assert "APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED" not in os.environ
+
+    observed: list[dict[str, Any]] = []
+
+    def _make_fake_exporter(kind: str) -> Any:
+        def _factory(**kwargs: Any) -> object:
+            observed.append(
+                {
+                    "kind": kind,
+                    "disable_offline_storage": kwargs.get("disable_offline_storage"),
+                    "statsbeat_env": os.environ.get("APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL"),
+                    "controlplane_env": os.environ.get("APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED"),
+                    "statsbeat_enabled": statsbeat_state.is_statsbeat_enabled(),
+                    "config_manager": config_state.get_configuration_manager(),
+                }
+            )
+            return object()
+
+        return _factory
+
+    monkeypatch.setattr(azmon_exporter, "AzureMonitorTraceExporter", _make_fake_exporter("trace"))
+    monkeypatch.setattr(azmon_exporter, "AzureMonitorLogExporter", _make_fake_exporter("log"))
+    monkeypatch.setattr(azmon_exporter, "AzureMonitorMetricExporter", _make_fake_exporter("metric"))
+    monkeypatch.setattr(
+        "agent_framework.observability.configure_otel_providers",
+        lambda **_kwargs: None,
+    )
+
+    status = configure_foundry_tracing(
+        Settings(
+            enable_tracing=True,
+            allow_direct_internet=False,
+            applicationinsights_connection_string=_SYNTHETIC_CONN_STR,
+            otel_service_name="outside-in-airgapped-test",
+        ),
+        force=True,
+    )
+    assert status.status == "active"
+    assert status.configured is True
+    assert status.source == "env"
+    assert [entry["kind"] for entry in observed] == ["trace", "log", "metric"]
+    for entry in observed:
+        assert entry["disable_offline_storage"] is True
+        assert entry["statsbeat_env"] == "true"
+        assert entry["controlplane_env"] == "true"
+        assert entry["statsbeat_enabled"] is False
+        assert entry["config_manager"] is None
+
+
+def test_hosted_azure_yaml_template_disables_statsbeat_and_controlplane_on_all_six_agents() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    template_path = repo_root / "hosted" / "azure.yaml.template"
+    lines = template_path.read_text(encoding="utf-8").splitlines()
+
+    service_envs: dict[str, dict[str, str]] = {}
+    in_services = False
+    current_service: str | None = None
+    in_env = False
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            in_services = stripped == "services:"
+            current_service = None
+            in_env = False
+            continue
+        if not in_services:
+            continue
+        if indent == 2 and stripped.endswith(":"):
+            current_service = stripped[:-1]
+            service_envs[current_service] = {}
+            in_env = False
+        elif indent == 4 and current_service is not None:
+            in_env = stripped == "env:"
+        elif indent == 6 and current_service is not None and in_env and ":" in stripped:
+            key, val = stripped.split(":", 1)
+            service_envs[current_service][key.strip()] = val.strip()
+
+    expected_agents = (
+        "outside-in-news-scout",
+        "outside-in-trusted-site-scout",
+        "outside-in-research-author",
+        "outside-in-feedback-provider",
+        "outside-in-podcast-producer",
+        "outside-in-action-agent",
+    )
+    for agent_name in expected_agents:
+        assert agent_name in service_envs, f"Missing Hosted Agent {agent_name} in azure.yaml.template"
+        env_block = service_envs[agent_name]
+        assert env_block.get("APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL") == (
+            "${APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL:-true}"
+        ), f"{agent_name} missing APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL default"
+        assert env_block.get("APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED") == (
+            "${APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED:-true}"
+        ), f"{agent_name} missing APPLICATIONINSIGHTS_CONTROLPLANE_DISABLED default"

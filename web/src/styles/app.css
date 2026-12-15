@@ -3928,6 +3928,13 @@ html[data-motion="reduced"] .hero-orbit-mote {
   text-wrap: balance;
 }
 
+.microsoft-service-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  object-fit: contain;
+  vertical-align: middle;
+}
+
 .action-type-badge {
   display: inline-flex;
   align-items: center;
@@ -3942,6 +3949,40 @@ html[data-motion="reduced"] .hero-orbit-mote {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   white-space: nowrap;
+}
+
+.action-type-badge.action-type-icon-badge {
+  width: 2rem;
+  height: 2rem;
+  padding: 0.25rem;
+  justify-content: center;
+  gap: 0;
+  border-radius: var(--radius-md);
+  border: var(--border-width) solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  transition:
+    border-color var(--transition-fast),
+    background-color var(--transition-fast);
+}
+
+.action-type-badge.action-type-icon-badge:hover {
+  border-color: var(--border-strong);
+}
+
+[data-theme="dark"] .action-type-badge.action-type-icon-badge {
+  background: #ffffff;
+  border-color: var(--border-strong);
+}
+
+[data-theme="high-contrast"] .action-type-badge.action-type-icon-badge {
+  background: #ffffff;
+  border-color: var(--border-subtle);
+  box-shadow: none;
+}
+
+[data-theme="high-contrast"] .action-type-badge.action-type-icon-badge:hover {
+  border-color: var(--border-strong);
 }
 
 .action-status-badge {

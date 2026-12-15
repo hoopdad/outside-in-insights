@@ -2,6 +2,13 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import calendarIconUrl from "../assets/microsoft-icons/calendar.svg";
+import outlookIconUrl from "../assets/microsoft-icons/outlook.svg";
+import powerpointIconUrl from "../assets/microsoft-icons/powerpoint.svg";
+import sharepointIconUrl from "../assets/microsoft-icons/sharepoint.svg";
+import teamsIconUrl from "../assets/microsoft-icons/teams.svg";
+import wordIconUrl from "../assets/microsoft-icons/word.svg";
+import type { MicrosoftServiceId } from "../components/MicrosoftServiceIcon";
 import type {
   ActionApproveResponse,
   ActionItem,
@@ -2269,5 +2276,133 @@ describe("Actions Already Taken — Persona Action Agent & Simulated M365 Worksp
         "4",
       );
     });
+  });
+
+  it("renders official Microsoft 365 service SVG icons instead of text labels on all 6 Action Queue & Artifacts cards and on M365 workspace tabs", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const expectedIconSrc: Record<MicrosoftServiceId, string> = {
+      teams: teamsIconUrl,
+      outlook: outlookIconUrl,
+      calendar: calendarIconUrl,
+      sharepoint: sharepointIconUrl,
+      powerpoint: powerpointIconUrl,
+      word: wordIconUrl,
+    };
+    expect(new Set(Object.values(expectedIconSrc)).size).toBe(6);
+
+    const nav = screen.getByRole("navigation", { name: "Primary navigation" });
+    await user.click(within(nav).getByRole("button", { name: /Actions Already Taken/i }));
+
+    await screen.findByText("Harborline Logistics — CrestGuard Parametric Flood Renewal Deck");
+
+    const assertSvgSrc = (src: string | null, service: MicrosoftServiceId) => {
+      expect(src).toBe(expectedIconSrc[service]);
+      expect(src).toMatch(
+        new RegExp(`(${service}\\.svg$|^data:image\\/svg\\+xml,)`),
+      );
+    };
+
+    const assertOfficialIconBadge = (
+      cardId: string,
+      actionType: string,
+      service: MicrosoftServiceId,
+      expectedLabel: string,
+    ) => {
+      const card = document.getElementById(cardId) as HTMLElement | null;
+      expect(card).not.toBeNull();
+
+      const badge = card!.querySelector<HTMLElement>(".action-type-badge.action-type-icon-badge");
+      expect(badge).not.toBeNull();
+      expect(badge).toHaveAttribute("role", "img");
+      expect(badge).toHaveAttribute("aria-label", expectedLabel);
+      expect(badge).toHaveAttribute("title", expectedLabel);
+      expect(badge).toHaveAttribute("data-action-type", actionType);
+      expect(badge).toHaveAttribute("data-microsoft-service", service);
+      // Visible service label text (e.g. "Teams Message") must NOT be rendered inside the badge
+      expect(badge!.textContent?.trim()).toBe("");
+
+      const badgeImg = badge!.querySelector<HTMLImageElement>("img.microsoft-service-icon");
+      expect(badgeImg).not.toBeNull();
+      expect(badgeImg).toHaveAttribute("alt", "");
+      expect(badgeImg).toHaveAttribute("aria-hidden", "true");
+      assertSvgSrc(badgeImg!.getAttribute("src"), service);
+
+      const previewImg = card!.querySelector<HTMLImageElement>(
+        ".preview-frame-header img.microsoft-service-icon",
+      );
+      expect(previewImg).not.toBeNull();
+      assertSvgSrc(previewImg!.getAttribute("src"), service);
+    };
+
+    // Elena Vance: Teams, Outlook, Calendar, PowerPoint
+    assertOfficialIconBadge("action-act-ae-teams", "teams_message", "teams", "Teams Message");
+    assertOfficialIconBadge("action-act-ae-email", "email_draft", "outlook", "Outlook Email Draft");
+    assertOfficialIconBadge("action-act-ae-cal", "calendar_invite", "calendar", "Calendar Invite");
+    assertOfficialIconBadge(
+      "action-act-ae-deck",
+      "pitch_deck",
+      "powerpoint",
+      "PowerPoint Pitch Deck",
+    );
+
+    // Marcus Thorne: Word
+    await user.click(screen.getByRole("tab", { name: /Marcus Thorne, FCAS/i }));
+    await waitFor(() => {
+      expect(document.getElementById("action-act-risk-doc")).toBeTruthy();
+    });
+    assertOfficialIconBadge(
+      "action-act-risk-doc",
+      "proposal_doc",
+      "word",
+      "Word Proposal / Memo",
+    );
+
+    // Priya Nair: SharePoint
+    await user.click(screen.getByRole("tab", { name: /Priya Nair, JD/i }));
+    await waitFor(() => {
+      expect(document.getElementById("action-act-reg-brief")).toBeTruthy();
+    });
+    assertOfficialIconBadge(
+      "action-act-reg-brief",
+      "sharepoint_brief",
+      "sharepoint",
+      "SharePoint Brief",
+    );
+
+    // M365WorkspaceViewer app tabs render official Microsoft icons alongside labels & remain interactive
+    await user.click(screen.getByRole("tab", { name: /Simulated M365 Apps/i }));
+    const m365Tablist = await screen.findByRole("tablist", {
+      name: /Microsoft 365 apps/i,
+    });
+
+    const expectedTabs: Array<{ name: RegExp; service: MicrosoftServiceId }> = [
+      { name: /Outlook Mail/i, service: "outlook" },
+      { name: /Teams Chat/i, service: "teams" },
+      { name: /Outlook Calendar/i, service: "calendar" },
+      { name: /SharePoint/i, service: "sharepoint" },
+    ];
+
+    for (const { name, service } of expectedTabs) {
+      const tab = within(m365Tablist).getByRole("tab", { name });
+      const iconImg = tab.querySelector<HTMLImageElement>("img.microsoft-service-icon");
+      expect(iconImg).not.toBeNull();
+      expect(iconImg).toHaveAttribute("alt", "");
+      expect(iconImg).toHaveAttribute("aria-hidden", "true");
+      assertSvgSrc(iconImg!.getAttribute("src"), service);
+    }
+
+    const teamsTab = within(m365Tablist).getByRole("tab", { name: /Teams Chat/i });
+    await user.click(teamsTab);
+    expect(teamsTab).toHaveAttribute("aria-selected", "true");
+
+    const calendarTab = within(m365Tablist).getByRole("tab", { name: /Outlook Calendar/i });
+    await user.click(calendarTab);
+    expect(calendarTab).toHaveAttribute("aria-selected", "true");
+
+    const sharepointTab = within(m365Tablist).getByRole("tab", { name: /SharePoint/i });
+    await user.click(sharepointTab);
+    expect(sharepointTab).toHaveAttribute("aria-selected", "true");
   });
 });

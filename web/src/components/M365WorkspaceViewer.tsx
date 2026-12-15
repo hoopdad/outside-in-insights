@@ -34,6 +34,7 @@ import {
   isSafeMediaUrl,
   parseRichBlocks,
 } from "../utils/format";
+import { MicrosoftServiceIcon } from "./MicrosoftServiceIcon";
 
 export type M365AppTab = "outlook" | "teams" | "calendar" | "sharepoint";
 
@@ -845,25 +846,25 @@ export function M365WorkspaceViewer({
       id: "outlook",
       label: "Outlook Mail",
       count: normalizedEmails.length,
-      icon: <Mail size={15} aria-hidden="true" />,
+      icon: <MicrosoftServiceIcon service="outlook" size={16} decorative />,
     },
     {
       id: "teams",
       label: "Teams Chat",
       count: totalTeamsMessages,
-      icon: <MessageSquare size={15} aria-hidden="true" />,
+      icon: <MicrosoftServiceIcon service="teams" size={16} decorative />,
     },
     {
       id: "calendar",
       label: "Outlook Calendar",
       count: normalizedCalendarEvents.length,
-      icon: <Calendar size={15} aria-hidden="true" />,
+      icon: <MicrosoftServiceIcon service="calendar" size={16} decorative />,
     },
     {
       id: "sharepoint",
       label: "SharePoint",
       count: normalizedSharePointItems.length,
-      icon: <FolderOpen size={15} aria-hidden="true" />,
+      icon: <MicrosoftServiceIcon service="sharepoint" size={16} decorative />,
     },
   ];
 
