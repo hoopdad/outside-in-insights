@@ -62,4 +62,7 @@ web/coverage/
 *.log
 .DS_Store
 Thumbs.db
+~$*.pptx
+~$*.docx
+~$*.xlsx
 
