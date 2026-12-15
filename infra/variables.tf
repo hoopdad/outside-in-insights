@@ -230,6 +230,45 @@ variable "hosted_podcast_producer_name" {
   default     = "outside-in-podcast-producer"
 }
 
+variable "hosted_action_agent_name" {
+  description = "Foundry Hosted Agent name for the role-aware Persona Action Agent workflow."
+  type        = string
+  default     = "outside-in-action-agent"
+}
+
+variable "action_min_importance_score" {
+  description = "Minimum ResearchArticle importance score (0..100) for automatic Action Agent review."
+  type        = number
+  default     = 65
+
+  validation {
+    condition     = var.action_min_importance_score >= 0 && var.action_min_importance_score <= 100
+    error_message = "action_min_importance_score must be between 0 and 100."
+  }
+}
+
+variable "action_min_novelty_score" {
+  description = "Minimum ResearchArticle novelty score (0..100) for automatic Action Agent review."
+  type        = number
+  default     = 70
+
+  validation {
+    condition     = var.action_min_novelty_score >= 0 && var.action_min_novelty_score <= 100 && floor(var.action_min_novelty_score) == var.action_min_novelty_score
+    error_message = "action_min_novelty_score must be an integer between 0 and 100."
+  }
+}
+
+variable "action_min_breadth_score" {
+  description = "Minimum ResearchArticle breadth-of-impact score (0..100) for automatic Action Agent review."
+  type        = number
+  default     = 70
+
+  validation {
+    condition     = var.action_min_breadth_score >= 0 && var.action_min_breadth_score <= 100 && floor(var.action_min_breadth_score) == var.action_min_breadth_score
+    error_message = "action_min_breadth_score must be an integer between 0 and 100."
+  }
+}
+
 variable "podcast_tts_output_format" {
   description = "Azure AI / Foundry Speech TTS audio output format for weekly podcast synthesis."
   type        = string

@@ -155,6 +155,8 @@ def test_package_layout_and_zero_stub_runtime_code() -> None:
     top_py = sorted(p.name for p in pkg_root.glob("*.py"))
     assert top_py == [
         "__init__.py",
+        "action_agent.py",
+        "action_agent_workflow.py",
         "eval.py",
         "feedback_provider.py",
         "feedback_provider_agent.py",

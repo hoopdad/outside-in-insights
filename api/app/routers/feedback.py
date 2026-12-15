@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Literal
 
 from fastapi import APIRouter, Query
-from outside_in_agents.helpers.models import FeedbackRecord, FeedbackRequest
+from outside_in_agents.helpers.models import (
+    FeedbackRecord,
+    FeedbackRequest,
+    FeedbackTargetType,
+)
 from pydantic import BaseModel, Field, field_validator
 
 from ..deps import ContainerDep, utc_now_iso
@@ -19,7 +22,7 @@ router = APIRouter(prefix="/api/feedback", tags=["feedback"])
 
 class FeedbackSubmitPayload(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
-    target_type: Literal["article", "site", "adhoc"] = "adhoc"
+    target_type: FeedbackTargetType = "adhoc"
     target_id: str | None = Field(default=None, max_length=200)
     target_label: str | None = Field(default=None, max_length=300)
 

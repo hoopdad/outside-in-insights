@@ -118,6 +118,17 @@ DEFAULT_ROUTINES: tuple[RoutineSpec, ...] = (
         action_type="invoke_agent_responses_api",
         input_value="{}",
     ),
+    RoutineSpec(
+        workflow_key="action_agent",
+        name="outside-in-action-agent-routine",
+        description="Scheduled Outside-in Insights Persona Action Agent review and offline artifact generation (max 1 persona/source pair per run).",
+        agent_name="outside-in-action-agent",
+        trigger_name="schedule",
+        cron_expression="*/5 * * * *",
+        time_zone="UTC",
+        action_type="invoke_agent_responses_api",
+        input_value='{"max_items": 1}',
+    ),
 )
 
 

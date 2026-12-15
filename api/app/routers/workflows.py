@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, HTTPException, Query
-from outside_in_agents.helpers.models import FeedbackRequest, WorkflowRun
+from outside_in_agents.helpers.models import FeedbackRequest, PersonaId, WorkflowRun
 from pydantic import BaseModel, Field
 
 from ..deps import CANONICAL_WORKFLOWS, ContainerDep
@@ -18,8 +18,11 @@ class WorkflowRunPayload(BaseModel):
     facets: list[str] | None = None
     force: bool = False
     max_items: int | None = Field(default=None, ge=1, le=50)
+    persona_id: PersonaId | Literal["all"] | None = None
+    source_type: Literal["article", "weekly_trend"] | None = None
+    source_id: str | None = Field(default=None, max_length=200)
     message: str | None = Field(default=None, max_length=2000)
-    target_type: Literal["article", "site", "adhoc"] = "adhoc"
+    target_type: Literal["article", "site", "adhoc", "action"] = "adhoc"
     target_id: str | None = Field(default=None, max_length=200)
     target_label: str | None = Field(default=None, max_length=300)
 
@@ -53,6 +56,19 @@ async def run_workflow(
     )
     force: bool = bool(payload.force) if payload else False
     max_items: int | None = payload.max_items if payload else None
+    persona_id: PersonaId | None = (
+        None
+        if not payload or payload.persona_id is None or payload.persona_id == "all"
+        else payload.persona_id
+    )
+    source_type: Literal["article", "weekly_trend"] | None = (
+        payload.source_type if payload else None
+    )
+    source_id: str | None = (
+        payload.source_id.strip()
+        if payload and payload.source_id and payload.source_id.strip()
+        else None
+    )
 
     if workflow_name == "feedback_provider":
         raw_message = (payload.message or "").strip() if payload else ""
@@ -75,6 +91,9 @@ async def run_workflow(
         force=force,
         feedback_request=feedback_req,
         max_items=max_items,
+        persona_id=persona_id,
+        source_type=source_type,
+        source_id=source_id,
     )
 
 

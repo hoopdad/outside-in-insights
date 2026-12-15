@@ -7,6 +7,7 @@ or Azure Blob Storage via Entra ID RBAC). There is no stub or mock runtime mode.
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Literal
@@ -28,12 +29,39 @@ def _parse_bool(value: str | None, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _parse_int(value: str | None, default: int, *, minimum: int = 1) -> int:
+def _parse_int(
+    value: str | None,
+    default: int,
+    *,
+    minimum: int = 1,
+    maximum: int | None = None,
+) -> int:
     if value is None or value.strip() == "":
         return default
     parsed = int(value.strip())
     if parsed < minimum:
         raise ValueError(f"Expected integer >= {minimum}, got {parsed}")
+    if maximum is not None and parsed > maximum:
+        raise ValueError(f"Expected integer <= {maximum}, got {parsed}")
+    return parsed
+
+
+def _parse_float(
+    value: str | None,
+    default: float,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float:
+    if value is None or value.strip() == "":
+        return default
+    parsed = float(value.strip())
+    if not math.isfinite(parsed):
+        raise ValueError(f"Expected finite float, got {parsed}")
+    if minimum is not None and parsed < minimum:
+        raise ValueError(f"Expected float >= {minimum}, got {parsed}")
+    if maximum is not None and parsed > maximum:
+        raise ValueError(f"Expected float <= {maximum}, got {parsed}")
     return parsed
 
 
@@ -84,6 +112,7 @@ class Settings:
     hosted_research_author: str = "outside-in-research-author"
     hosted_feedback_provider: str = "outside-in-feedback-provider"
     hosted_podcast_producer_name: str = "outside-in-podcast-producer"
+    hosted_action_agent: str = "outside-in-action-agent"
 
     # Azure Storage (Entra ID RBAC)
     storage_account_url: str = ""
@@ -138,6 +167,14 @@ class Settings:
     max_crawled_items_retained: int = 500
     max_notifications_retained: int = 100
 
+    # Persona Action Agent eligibility, retry/quarantine, and retention controls
+    action_min_importance_score: float = 65.0
+    action_min_novelty_score: int = 70
+    action_min_breadth_score: int = 70
+    action_max_review_failures: int = 3
+    action_retry_backoff_minutes: int = 15
+    max_actions_retained: int = 200
+
     def __post_init__(self) -> None:
         if self.storage_mode not in VALID_STORAGE_MODES:
             raise ValueError(
@@ -190,10 +227,24 @@ class Settings:
             ("max_workflow_runs_retained", 1),
             ("max_crawled_items_retained", 1),
             ("max_notifications_retained", 1),
+            ("action_max_review_failures", 1),
+            ("action_retry_backoff_minutes", 0),
+            ("max_actions_retained", 1),
         ):
             val = getattr(self, attr)
             if val < min_val:
                 raise ValueError(f"{attr} must be >= {min_val}, got {val}")
+
+        if not math.isfinite(self.action_min_importance_score) or not (
+            0.0 <= self.action_min_importance_score <= 100.0
+        ):
+            raise ValueError(
+                f"action_min_importance_score must be between 0 and 100, got {self.action_min_importance_score}"
+            )
+        for score_attr in ("action_min_novelty_score", "action_min_breadth_score"):
+            score_val = getattr(self, score_attr)
+            if not (0 <= score_val <= 100):
+                raise ValueError(f"{score_attr} must be between 0 and 100, got {score_val}")
 
         self.foundry_openai_endpoint = self.foundry_openai_endpoint.rstrip("/")
         self.foundry_services_endpoint = self.foundry_services_endpoint.rstrip("/")
@@ -300,6 +351,8 @@ class Settings:
                 "OUTSIDE_IN_HOSTED_PODCAST_PRODUCER", "outside-in-podcast-producer"
             ).strip()
             or "outside-in-podcast-producer",
+            hosted_action_agent=env.get("OUTSIDE_IN_HOSTED_ACTION_AGENT", "outside-in-action-agent").strip()
+            or "outside-in-action-agent",
             storage_account_url=env.get("OUTSIDE_IN_STORAGE_ACCOUNT_URL", "").strip(),
             storage_container=env.get("OUTSIDE_IN_STORAGE_CONTAINER", "outside-in-insights").strip()
             or "outside-in-insights",
@@ -383,6 +436,22 @@ class Settings:
             max_notifications_retained=_parse_int(
                 env.get("OUTSIDE_IN_MAX_NOTIFICATIONS_RETAINED"), 100, minimum=1
             ),
+            action_min_importance_score=_parse_float(
+                env.get("OUTSIDE_IN_ACTION_MIN_IMPORTANCE"), 65.0, minimum=0.0, maximum=100.0
+            ),
+            action_min_novelty_score=_parse_int(
+                env.get("OUTSIDE_IN_ACTION_MIN_NOVELTY"), 70, minimum=0, maximum=100
+            ),
+            action_min_breadth_score=_parse_int(
+                env.get("OUTSIDE_IN_ACTION_MIN_BREADTH"), 70, minimum=0, maximum=100
+            ),
+            action_max_review_failures=_parse_int(
+                env.get("OUTSIDE_IN_ACTION_MAX_REVIEW_FAILURES"), 3, minimum=1
+            ),
+            action_retry_backoff_minutes=_parse_int(
+                env.get("OUTSIDE_IN_ACTION_RETRY_BACKOFF_MINUTES"), 15, minimum=0
+            ),
+            max_actions_retained=_parse_int(env.get("OUTSIDE_IN_MAX_ACTIONS_RETAINED"), 200, minimum=1),
         )
 
     def validate_live_llm_config(self) -> None:
@@ -412,6 +481,7 @@ class Settings:
             "research_author": self.hosted_research_author,
             "feedback_provider": self.hosted_feedback_provider,
             "podcast_producer": self.hosted_podcast_producer_name,
+            "action_agent": self.hosted_action_agent,
         }
         if workflow not in mapping:
             raise ValueError(f"Unknown workflow {workflow!r}; expected one of {sorted(mapping)}")

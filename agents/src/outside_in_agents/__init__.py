@@ -1,15 +1,21 @@
 """Outside-in Insights multi-agent package.
 
-Top-level modules expose the six explicit Microsoft Agent Framework agents and
-their five bounded `agent -> eval` workflows (up to 4 passes via Decision 1.1):
+Top-level modules expose the seven explicit Microsoft Agent Framework agents and
+their six bounded `agent -> eval` workflows (up to 4 passes via Decision 1.1):
 - `eval.py` (`EvalAgent`)
 - `news_scout_agent.py` + `news_scout_workflow.py`
 - `trusted_site_scout_agent.py` + `trusted_site_scout_workflow.py`
 - `feedback_provider_agent.py` + `feedback_provider.py`
 - `research_author_agent.py` + `research_author.py`
 - `podcast_producer_agent.py` + `podcast_producer.py`
+- `action_agent.py` + `action_agent_workflow.py`
 """
 
+from outside_in_agents.action_agent import ActionAgent
+from outside_in_agents.action_agent_workflow import (
+    build_action_agent_workflow,
+    run_action_agent,
+)
 from outside_in_agents.eval import (
     DEFAULT_MAX_ATTEMPTS,
     DraftArtifactRef,
@@ -37,7 +43,10 @@ from outside_in_agents.helpers.foundry_iq import FoundryIQClient
 from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
 from outside_in_agents.helpers.foundry_tts import FoundryTTSClient, FoundryTTSError
 from outside_in_agents.helpers.models import (
+    ActionItem,
+    ActionReviewRecord,
     AddendumRule,
+    ArtifactRef,
     AutoApprovalRule,
     CrawlItem,
     EvaluationCheck,
@@ -46,6 +55,8 @@ from outside_in_agents.helpers.models import (
     FeedbackRequest,
     GoalConfig,
     LastUserProfile,
+    PersonaProfile,
+    PersonaWorkspace,
     PodcastEpisode,
     PodcastStorySegment,
     RelatedArticleRef,
@@ -98,7 +109,11 @@ __all__ = [
     "DEFAULT_MAX_ATTEMPTS",
     "SEARCH_SCOPE",
     "STORAGE_SCOPE",
+    "ActionAgent",
+    "ActionItem",
+    "ActionReviewRecord",
     "AddendumRule",
+    "ArtifactRef",
     "AutoApprovalRule",
     "AzureBlobStorageRepository",
     "CrawlItem",
@@ -120,6 +135,8 @@ __all__ = [
     "LastUserProfile",
     "LocalFileStorageRepository",
     "NewsScoutAgent",
+    "PersonaProfile",
+    "PersonaWorkspace",
     "PodcastEpisode",
     "PodcastProducerAgent",
     "PodcastStorySegment",
@@ -140,6 +157,7 @@ __all__ = [
     "VoiceRotationState",
     "WorkflowRun",
     "WorkflowStart",
+    "build_action_agent_workflow",
     "build_feedback_provider_workflow",
     "build_news_scout_workflow",
     "build_podcast_producer_workflow",
@@ -149,6 +167,7 @@ __all__ = [
     "create_storage_repository",
     "get_bearer_token",
     "get_entra_credential",
+    "run_action_agent",
     "run_feedback_provider",
     "run_news_scout",
     "run_podcast_producer",

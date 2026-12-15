@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
+from outside_in_agents.action_agent_workflow import run_action_agent
 from outside_in_agents.feedback_provider import run_feedback_provider
 from outside_in_agents.helpers.citation_validator import normalize_domain_name
 from outside_in_agents.helpers.config import Settings
@@ -43,6 +44,7 @@ CANONICAL_WORKFLOWS: tuple[str, ...] = (
     "research_author",
     "feedback_provider",
     "podcast_producer",
+    "action_agent",
 )
 
 
@@ -163,6 +165,7 @@ class WorkflowDispatcher:
             "research_author": self._settings.hosted_research_author,
             "feedback_provider": self._settings.hosted_feedback_provider,
             "podcast_producer": self._settings.hosted_podcast_producer_name,
+            "action_agent": self._settings.hosted_action_agent,
         }
         return mapping[workflow_name]
 
@@ -253,6 +256,9 @@ class WorkflowDispatcher:
         force: bool = False,
         feedback_request: FeedbackRequest | None = None,
         max_items: int | None = None,
+        persona_id: str | None = None,
+        source_type: str | None = None,
+        source_id: str | None = None,
     ) -> WorkflowRun:
         if workflow_name not in CANONICAL_WORKFLOWS:
             raise ValueError(f"Unknown workflow: {workflow_name}")
@@ -272,6 +278,9 @@ class WorkflowDispatcher:
                 facets=facets,
                 force=force,
                 max_items=max_items,
+                persona_id=persona_id,
+                source_type=source_type,
+                source_id=source_id,
             )
 
         if workflow_name == "news_scout":
@@ -312,6 +321,19 @@ class WorkflowDispatcher:
             self._apply_max_items_kwarg(run_podcast_producer, kwargs, max_items)
             self._apply_optional_kwarg(run_podcast_producer, kwargs, "force", force)
             return await run_podcast_producer(self._settings, self._storage, **kwargs)
+        if workflow_name == "action_agent":
+            # Action Agent is strictly offline: never pass web_search_client.
+            return await run_action_agent(
+                self._settings,
+                self._storage,
+                persona_id=persona_id,
+                source_type=source_type,
+                source_id=source_id,
+                force=force,
+                max_items=max_items,
+                llm=self._llm,
+                decision_client=self._decision_client,
+            )
         # Research Author is strictly offline: never pass web_search_client.
         kwargs = {
             "foundry_iq": self._foundry_iq,
@@ -329,6 +351,9 @@ class WorkflowDispatcher:
         facets: list[str] | None = None,
         force: bool = False,
         max_items: int | None = None,
+        persona_id: str | None = None,
+        source_type: str | None = None,
+        source_id: str | None = None,
     ) -> WorkflowRun:
         started_at = utc_now_iso()
         agent_name = self._resolve_hosted_agent_name(workflow_name)
@@ -341,6 +366,12 @@ class WorkflowDispatcher:
             payload["force"] = True
         if max_items is not None:
             payload["max_items"] = max_items
+        if persona_id:
+            payload["persona_id"] = persona_id
+        if source_type:
+            payload["source_type"] = source_type
+        if source_id:
+            payload["source_id"] = source_id
         try:
             response = await self._hosted_client.invoke(agent_name, payload)
             run = self._normalize_workflow_run(workflow_name, response, started_at)
@@ -597,6 +628,9 @@ class AppContainer:
         force: bool = False,
         feedback_request: FeedbackRequest | None = None,
         max_items: int | None = None,
+        persona_id: str | None = None,
+        source_type: str | None = None,
+        source_id: str | None = None,
     ) -> WorkflowRun:
         """Dispatch a workflow run through the configured local or hosted backend."""
         return await self.dispatcher.run_workflow(
@@ -606,6 +640,9 @@ class AppContainer:
             force=force,
             feedback_request=feedback_request,
             max_items=max_items,
+            persona_id=persona_id,
+            source_type=source_type,
+            source_id=source_id,
         )
 
     async def sync_web_iq_for_sites(

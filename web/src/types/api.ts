@@ -274,7 +274,7 @@ export interface UnreachableAlert {
   last_attempted_at: string | null;
 }
 
-export type FeedbackTargetType = "article" | "site" | "adhoc";
+export type FeedbackTargetType = "article" | "site" | "adhoc" | "action";
 export type FeedbackStatus =
   | "included"
   | "rejected_conflict"
@@ -346,6 +346,7 @@ export type NotificationKind =
   | "quarantine_alert"
   | "crawl_quarantined"
   | "development_quarantined"
+  | "action_review_quarantined"
   | "system_health";
 
 export type NotificationSeverity = "info" | "warning" | "action_required";
@@ -360,6 +361,7 @@ export interface UserNotification {
   details: Record<string, unknown>;
   addendum_id?: string | null;
   development_id?: string | null;
+  action_review_id?: string | null;
   created_at: string;
   acknowledged: boolean;
   acknowledged_at?: string | null;
@@ -417,7 +419,12 @@ export interface SystemHealthMetrics {
   unclustered_sweeps?: number;
   last_sweep_web_search_requests?: number;
   total_web_search_requests_7d?: number;
+  actions_draft_ready?: number;
+  actions_approved?: number;
+  action_reviews_quarantined?: number;
 }
+
+export type SystemHealthSummary = SystemHealthMetrics;
 
 export interface WorkflowScheduleInfo {
   cron: string;
@@ -430,7 +437,8 @@ export type AgentKey =
   | "trusted_site_scout"
   | "research_author"
   | "podcast_producer"
-  | "feedback_provider";
+  | "feedback_provider"
+  | "action_agent";
 
 export interface AddendumsResponse {
   agents: Partial<Record<AgentKey, AddendumRule[]>>;
@@ -570,6 +578,9 @@ export interface SystemStatusResponse {
     workflow_runs: number;
     podcasts?: number;
     top_story_stock?: number;
+    actions_draft_ready?: number;
+    actions_approved?: number;
+    action_reviews_quarantined?: number;
   };
 }
 
@@ -578,6 +589,360 @@ export type StatusResponse = SystemStatusResponse;
 export interface WorkflowRunsResponse {
   items: WorkflowRun[];
   total: number;
+}
+
+/* Persona-Driven Action Agent & Simulated M365 Workspace */
+
+export type PersonaId =
+  | "commercial_ae"
+  | "chief_risk_actuary"
+  | "regulatory_counsel";
+
+export type ActionType =
+  | "pitch_deck"
+  | "proposal_doc"
+  | "calendar_invite"
+  | "email_draft"
+  | "teams_message"
+  | "sharepoint_brief";
+
+export type ActionStatus = "draft_ready" | "approved" | "dismissed";
+
+export type ActionSourceType = "article" | "weekly_trend";
+
+export type ActionReviewStatus =
+  | "completed"
+  | "no_action_needed"
+  | "failed"
+  | "quarantined";
+
+export interface PersonaProfile {
+  id: PersonaId;
+  name: string;
+  role_title: string;
+  department: string;
+  company_name: string;
+  email: string;
+  avatar_initials: string;
+  job_description: string;
+  priorities: string[];
+  products_or_policies: string[];
+  sharepoint_site_name: string;
+}
+
+export interface PersonaWorkspaceCounts {
+  emails: number;
+  teams_messages: number;
+  calendar_events: number;
+  sharepoint_items: number;
+}
+
+export interface PersonaSummary {
+  profile: PersonaProfile;
+  draft_ready_count: number;
+  approved_count: number;
+  dismissed_count: number;
+  workspace_counts: PersonaWorkspaceCounts;
+}
+
+export interface PersonasResponse {
+  items: PersonaSummary[];
+  total: number;
+}
+
+export interface SimulatedEmail {
+  id: string;
+  folder: "inbox" | "sent" | "drafts" | string;
+  from_name: string;
+  from_email: string;
+  to: string[];
+  cc?: string[];
+  subject: string;
+  body: string;
+  received_at?: string;
+  sent_at?: string;
+  unread?: boolean;
+  is_read?: boolean;
+  attachments?: Array<string | Record<string, string>>;
+  thread_id?: string | null;
+  committed_from_action_id?: string | null;
+  source_action_id?: string | null;
+  artifact_download_url?: string | null;
+}
+
+export interface SimulatedTeamsMessage {
+  id: string;
+  channel_id?: string;
+  channel_name?: string;
+  author_name: string;
+  author_email?: string;
+  author_role?: string;
+  posted_at: string;
+  headline?: string;
+  body_markdown?: string;
+  body?: string;
+  bullets?: string[];
+  mentions?: string[];
+  committed_from_action_id?: string | null;
+  source_action_id?: string | null;
+}
+
+export interface SimulatedTeamsChannel {
+  id: string;
+  name: string;
+  description?: string;
+  members?: Array<string | Record<string, string>>;
+  messages: SimulatedTeamsMessage[];
+}
+
+export interface SimulatedCalendarEvent {
+  id: string;
+  subject?: string;
+  title?: string;
+  organizer_name?: string;
+  organizer_email?: string;
+  attendees: Array<string | { name?: string; email: string }>;
+  start_iso?: string;
+  end_iso?: string;
+  start_at?: string;
+  end_at?: string;
+  timezone?: string;
+  location?: string;
+  agenda?: string | string[];
+  status?: "busy" | "confirmed" | "tentative" | "cancelled" | string;
+  committed_from_action_id?: string | null;
+  source_action_id?: string | null;
+  artifact_download_url?: string | null;
+}
+
+export interface SimulatedSharePointItem {
+  id: string;
+  library_id: string;
+  library_name: string;
+  title: string;
+  item_type: "document" | "page" | "deck" | "brief" | "template" | string;
+  filename?: string | null;
+  category?: string;
+  content_type?: string | null;
+  summary: string;
+  body_markdown?: string;
+  author?: string;
+  author_name?: string;
+  updated_at: string;
+  tags?: string[];
+  download_url?: string | null;
+  committed_from_action_id?: string | null;
+  source_action_id?: string | null;
+}
+
+export interface PersonaWorkspace {
+  persona_id: PersonaId;
+  company_name: string;
+  sharepoint_site_name: string;
+  sharepoint_libraries: Array<{ id: string; name: string }>;
+  contacts: Array<{ name: string; email: string; role?: string; org?: string }>;
+  outlook_emails?: SimulatedEmail[];
+  emails?: SimulatedEmail[];
+  teams_channels: SimulatedTeamsChannel[];
+  calendar_events: SimulatedCalendarEvent[];
+  sharepoint_items: SimulatedSharePointItem[];
+  updated_at: string;
+  last_reset_at?: string | null;
+  profile?: PersonaProfile;
+}
+
+export interface PersonaWorkspaceResetResponse {
+  persona_id?: PersonaId;
+  workspace: PersonaWorkspace;
+  message: string;
+}
+
+export interface ArtifactRef {
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  storage_key: string;
+  sha256: string;
+  download_url: string;
+  attached_artifact_ids?: string[];
+}
+
+export interface EmailDraftPayload {
+  to: string[];
+  cc?: string[];
+  subject: string;
+  body_text?: string;
+  body?: string;
+  body_html?: string;
+  attachments?: string[];
+  attached_action_ids?: string[];
+  companion_action_type?: string;
+  reply_to_email_id?: string | null;
+}
+
+export interface TeamsMessagePayload {
+  channel_id: string;
+  channel_name?: string;
+  headline: string;
+  body_markdown?: string;
+  body?: string;
+  bullets?: string[];
+  mentions?: string[];
+}
+
+export interface CalendarInvitePayload {
+  subject?: string;
+  title?: string;
+  attendees: Array<string | { name?: string; email: string }>;
+  start_iso?: string;
+  end_iso?: string;
+  start_at?: string;
+  end_at?: string;
+  timezone?: string;
+  location?: string;
+  agenda?: string | string[];
+  agenda_items?: string[];
+  description?: string;
+  conflict_free?: boolean;
+}
+
+export interface PitchDeckSlide {
+  slide_number?: number;
+  title: string;
+  subtitle?: string;
+  bullets: string[];
+  speaker_notes?: string;
+  citation_ids?: string[];
+  callout?: string;
+}
+
+export interface PitchDeckPayload {
+  deck_title: string;
+  subtitle?: string;
+  audience?: string;
+  sharepoint_library_id?: string;
+  target_library_id?: string;
+  target_library_name?: string;
+  slides: PitchDeckSlide[];
+}
+
+export interface DocSection {
+  heading: string;
+  body: string;
+  bullets?: string[];
+}
+
+export interface ProposalDocPayload {
+  document_title?: string;
+  doc_title?: string;
+  subtitle?: string;
+  document_kind?: "proposal" | "risk_memo" | "compliance_memo" | string;
+  recipient_or_audience?: string;
+  audience?: string;
+  executive_summary: string;
+  callout?: string;
+  sections: DocSection[];
+  recommended_next_steps?: string[];
+  sharepoint_library_id?: string;
+  target_library_id?: string;
+  target_library_name?: string;
+}
+
+export interface SharePointBriefPayload {
+  sharepoint_library_id?: string;
+  library_id?: string;
+  library_name?: string;
+  site_name?: string;
+  category?: string;
+  page_title: string;
+  summary: string;
+  callout?: string;
+  sections: DocSection[];
+  related_workspace_docs?: string[];
+  tags?: string[];
+  recommended_next_steps?: string[];
+}
+
+export interface ActionItem {
+  id: string;
+  review_id: string;
+  persona_id: PersonaId;
+  persona_name: string;
+  persona_role: string;
+  source_type: ActionSourceType;
+  source_id: string;
+  source_title: string;
+  source_published_at: string;
+  source_importance_score: number;
+  source_novelty_score: number;
+  source_breadth_score: number;
+  action_type: ActionType;
+  title: string;
+  rationale: string;
+  workspace_context_used: string[];
+  status: ActionStatus;
+  created_at: string;
+  updated_at: string;
+  approved_at?: string | null;
+  dismissed_at?: string | null;
+  dismiss_reason?: string | null;
+  payload: Record<string, unknown>;
+  evidence_ids: string[];
+  evidence_refs: EvidenceSummaryRef[];
+  artifact?: ArtifactRef | null;
+  committed_workspace_ref?: string | null;
+  evaluation: EvaluationResult;
+}
+
+export interface ActionReviewRecord {
+  id: string;
+  persona_id: PersonaId;
+  source_type: ActionSourceType;
+  source_id: string;
+  source_title: string;
+  status: ActionReviewStatus;
+  no_action_rationale?: string;
+  action_ids: string[];
+  attempt_count: number;
+  last_error?: string | null;
+  next_retry_after?: string | null;
+  quarantined_at?: string | null;
+  quarantine_reason?: string | null;
+  evaluation?: EvaluationResult | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ActionsListResponse {
+  items: ActionItem[];
+  total: number;
+  reviews: ActionReviewRecord[];
+  counts_by_source: Record<string, number>;
+  counts_by_persona: Record<string, Record<string, number>>;
+}
+
+export interface ActionMutationResponse {
+  action: ActionItem;
+  message: string;
+}
+
+export interface ActionApproveResponse {
+  action: ActionItem;
+  workspace: PersonaWorkspace;
+  message: string;
+}
+
+export interface ActionReviewTriggerRequest {
+  persona_id?: PersonaId | "all";
+  source_type?: ActionSourceType;
+  source_id?: string;
+  force?: boolean;
+  max_items?: number;
+}
+
+export interface ActionReviewRequeueResponse {
+  review: ActionReviewRecord;
+  message: string;
 }
 
 export type ReadingDepth = "sentences" | "paragraphs" | "pages" | "references";

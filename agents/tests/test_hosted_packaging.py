@@ -58,6 +58,7 @@ def test_hosted_packager_builds_verifies_and_detects_tampering(work_dir: Path) -
         "research_author",
         "feedback_provider",
         "podcast_producer",
+        "action_agent",
     }
     for wf, manifest in manifests.items():
         assert (dist_dir / wf / "main.py").is_file()
@@ -124,6 +125,44 @@ async def test_hosted_dispatch_invocation_runs_workflows(test_settings: Settings
     assert res_pod["run"]["status"] == "succeeded"
     assert res_pod["run"]["artifacts_created"] == 1
     assert res_pod["run"]["details"]["episode_id"] is not None
+
+    def _hosted_action_draft(_sys: str, bundle: dict[str, Any], _attempt: int) -> dict[str, Any]:
+        ctx = bundle["context"]
+        ev_id = ctx["valid_evidence_ids"][0]
+        return {
+            "relevant": True,
+            "no_action_rationale": "",
+            "used_internet": False,
+            "actions": [
+                {
+                    "action_type": "teams_message",
+                    "title": "Teams Update on AI Underwriting Governance Audit Readiness",
+                    "rationale": "Prepared draft Teams post awaiting Elena's approval.",
+                    "evidence_ids": [ev_id],
+                    "payload": {
+                        "channel_id": "ch-commercial-sales-desk",
+                        "headline": "NAIC AI Governance Update — Renewal Documentation Check",
+                        "body_markdown": (
+                            "Sharing verified NAIC AI governance bulletin guidance so underwriting "
+                            "and commercial account teams stay aligned ahead of Q3 renewals."
+                        ),
+                        "mentions": ["Owen Grant"],
+                    },
+                }
+            ],
+        }
+
+    action_llm, _ = make_test_llm(test_settings, custom_draft_builder=_hosted_action_draft)
+    res_action = await dispatch_invocation(
+        "action_agent",
+        {"persona_id": "commercial_ae", "max_items": 1},
+        settings=test_settings,
+        llm=action_llm,
+        decision_client=decision,
+    )
+    assert res_action["workflow"] == "action_agent"
+    assert res_action["run"]["status"] == "succeeded"
+    assert res_action["run"]["artifacts_created"] == 1
 
 
 def test_create_hosted_app_wires_invocations_server(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -429,15 +468,26 @@ async def test_foundry_routines_client_apply_verify_dispatch_and_cron_validation
         transport=httpx.MockTransport(_handler),
         token_provider=_fake_token,
     ) as client:
-        # 1. Apply all 4 default routines
+        # 1. Apply all 5 default routines
         applied = await client.apply_routines(routines_mod.DEFAULT_ROUTINES, enabled=True)
         assert applied["ok"] is True
-        assert len(applied["names"]) == 4
+        assert len(applied["names"]) == 5
         assert set(stored.keys()) == {
             "outside-in-news-scout-routine",
             "outside-in-research-author-routine",
             "outside-in-trusted-site-scout-routine",
             "outside-in-podcast-producer-routine",
+            "outside-in-action-agent-routine",
+        }
+        assert stored["outside-in-action-agent-routine"]["action"] == {
+            "type": "invoke_agent_responses_api",
+            "agent_name": "outside-in-action-agent",
+            "input": '{"max_items": 1}',
+        }
+        assert stored["outside-in-action-agent-routine"]["triggers"]["schedule"] == {
+            "type": "schedule",
+            "cron_expression": "*/5 * * * *",
+            "time_zone": "UTC",
         }
         assert stored["outside-in-news-scout-routine"]["action"] == {
             "type": "invoke_agent_responses_api",

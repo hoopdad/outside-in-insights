@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import {
   Award,
   BookOpen,
+  Briefcase,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -16,6 +17,7 @@ import {
   Sparkles,
   XCircle,
 } from "lucide-react";
+import type { ActionsFilterTarget } from "../pages/ActionsAlreadyTakenPage";
 import type {
   ClaimSection,
   EvidenceSummaryRef,
@@ -38,6 +40,8 @@ interface ArticleCardProps {
   article: ResearchArticle;
   variant?: "top-story" | "feed";
   highlighted?: boolean;
+  actionCount?: number;
+  onOpenActions?: (target: ActionsFilterTarget) => void;
   onSelectRelatedArticle?: (articleId: string) => void;
   onSelectStoryParent?: (articleId?: string | null, developmentId?: string | null) => void;
   onFeedbackRecorded?: (record: FeedbackRecord) => void;
@@ -84,6 +88,8 @@ export function ArticleCard({
   article,
   variant = "feed",
   highlighted = false,
+  actionCount = 0,
+  onOpenActions,
   onSelectRelatedArticle,
   onSelectStoryParent,
   onFeedbackRecorded,
@@ -882,20 +888,61 @@ export function ArticleCard({
         )}
       </div>
 
-      {depth === "pages" && (
-        <div className="pages-references-footer">
-          <button
-            type="button"
-            className="references-jump-link"
-            onClick={() => setDepth("references")}
-          >
-            <FileText size={14} aria-hidden="true" />
-            <span>
-              {referencesCount > 0
-                ? `View all ${referencesCount} ${referencesCount === 1 ? "source" : "sources"} & Foundry IQ connections →`
-                : "View provenance & evaluation audit →"}
-            </span>
-          </button>
+      {(depth === "pages" || actionCount > 0 || Boolean(onOpenActions)) && (
+        <div
+          className="pages-references-footer"
+          style={{
+            justifyContent:
+              depth === "pages" && (actionCount > 0 || Boolean(onOpenActions))
+                ? "space-between"
+                : "flex-start",
+            flexWrap: "wrap",
+            gap: "0.6rem",
+          }}
+        >
+          {depth === "pages" && (
+            <button
+              type="button"
+              className="references-jump-link"
+              onClick={() => setDepth("references")}
+            >
+              <FileText size={14} aria-hidden="true" />
+              <span>
+                {referencesCount > 0
+                  ? `View all ${referencesCount} ${referencesCount === 1 ? "source" : "sources"} & Foundry IQ connections →`
+                  : "View provenance & evaluation audit →"}
+              </span>
+            </button>
+          )}
+
+          {(actionCount > 0 || Boolean(onOpenActions)) && (
+            <button
+              type="button"
+              className="story-actions-btn"
+              onClick={() =>
+                onOpenActions?.({
+                  sourceType: "article",
+                  sourceId: article.id,
+                  sourceTitle: article.title,
+                })
+              }
+              title={
+                actionCount > 0
+                  ? `View ${actionCount} drafted or approved persona ${actionCount === 1 ? "action" : "actions"} for "${article.title}"`
+                  : `Review "${article.title}" for persona actions`
+              }
+            >
+              <Briefcase size={13} aria-hidden="true" />
+              {actionCount > 0 ? (
+                <>
+                  <span>Actions Already Taken</span>
+                  <span className="story-actions-pill">{actionCount}</span>
+                </>
+              ) : (
+                <span>Review for Actions</span>
+              )}
+            </button>
+          )}
         </div>
       )}
 

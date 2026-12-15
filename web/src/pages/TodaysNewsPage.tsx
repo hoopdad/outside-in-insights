@@ -12,6 +12,7 @@ import type {
   ResearchArticle,
   UserNotification,
 } from "../types/api";
+import type { ActionsFilterTarget } from "./ActionsAlreadyTakenPage";
 
 interface TodaysNewsPageProps {
   refreshToken: number;
@@ -19,6 +20,9 @@ interface TodaysNewsPageProps {
   onSystemNotificationsCountChange?: (count: number) => void;
   onDataMutated?: () => void;
   onOpenGoalsAndLoops?: () => void;
+  onOpenActions?: (target: ActionsFilterTarget) => void;
+  focusArticleId?: string | null;
+  onFocusArticleHandled?: () => void;
 }
 
 interface NotificationsState {
@@ -54,11 +58,15 @@ export function TodaysNewsPage({
   onSystemNotificationsCountChange,
   onDataMutated,
   onOpenGoalsAndLoops,
+  onOpenActions,
+  focusArticleId = null,
+  onFocusArticleHandled,
 }: TodaysNewsPageProps) {
   const [page, setPage] = useState(1);
   const [searchInput, setSearchInput] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [data, setData] = useState<ArticlesResponse | null>(null);
+  const [actionCountsBySource, setActionCountsBySource] = useState<Record<string, number>>({});
   const [notificationsState, setNotificationsState] = useState<NotificationsState>({
     items: [],
     unacknowledgedCount: null,
@@ -114,6 +122,23 @@ export function TodaysNewsPage({
   useEffect(() => {
     void loadSystemNotifications();
   }, [loadSystemNotifications, refreshToken]);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiClient
+      .getActions()
+      .then((res) => {
+        if (!cancelled && res?.counts_by_source && typeof res.counts_by_source === "object") {
+          setActionCountsBySource(res.counts_by_source);
+        }
+      })
+      .catch(() => {
+        // Non-blocking: briefings still render if /api/actions is unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshToken]);
 
   useEffect(() => {
     if (notificationsState.unacknowledgedCount !== null) {
@@ -218,6 +243,37 @@ export function TodaysNewsPage({
     }
   };
 
+  const handleRequeueActionReview = async (
+    reviewId: string,
+    notificationId: string,
+  ): Promise<void> => {
+    setErrorState(null);
+    try {
+      const res = await apiClient.requeueActionReview(reviewId);
+      await apiClient.acknowledgeNotification(notificationId).catch(() => undefined);
+      setNotificationsState((prev) =>
+        removeNotifications(
+          prev,
+          (item) =>
+            item.id !== notificationId &&
+            item.action_review_id !== reviewId &&
+            item.details?.action_review_id !== reviewId &&
+            item.details?.review_id !== reviewId,
+        ),
+      );
+      setBannerMessage(res.message || `Action review '${reviewId}' requeued for processing.`);
+      onDataMutated?.();
+    } catch (err) {
+      setErrorState({
+        message:
+          err instanceof ApiError
+            ? err.detail
+            : "Could not requeue quarantined action review.",
+        retry: () => handleRequeueActionReview(reviewId, notificationId),
+      });
+    }
+  };
+
   const handleSearchSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setPage(1);
@@ -254,7 +310,7 @@ export function TodaysNewsPage({
     }
   };
 
-  const handleSelectRelatedArticle = async (articleId: string): Promise<void> => {
+  const handleSelectRelatedArticle = useCallback(async (articleId: string): Promise<void> => {
     setErrorState(null);
     const existingEl = document.getElementById(`article-${articleId}`);
     if (existingEl) {
@@ -276,7 +332,13 @@ export function TodaysNewsPage({
         retry: () => handleSelectRelatedArticle(articleId),
       });
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!focusArticleId || loading || !data) return;
+    void handleSelectRelatedArticle(focusArticleId);
+    onFocusArticleHandled?.();
+  }, [focusArticleId, loading, data, handleSelectRelatedArticle, onFocusArticleHandled]);
 
   const handleSelectStoryParent = async (
     parentArticleId?: string | null,
@@ -350,6 +412,7 @@ export function TodaysNewsPage({
           onRevert={handleRevertNotification}
           onRequeueDevelopment={handleRequeueDevelopment}
           onRequeueCrawl={handleRequeueCrawlItem}
+          onRequeueActionReview={handleRequeueActionReview}
         />
       )}
 
@@ -394,6 +457,8 @@ export function TodaysNewsPage({
                 article={topStory}
                 variant="top-story"
                 highlighted={highlightedId === topStory.id}
+                actionCount={actionCountsBySource[topStory.id] ?? 0}
+                onOpenActions={onOpenActions}
                 onSelectRelatedArticle={handleSelectRelatedArticle}
                 onSelectStoryParent={handleSelectStoryParent}
               />
@@ -419,6 +484,8 @@ export function TodaysNewsPage({
                 article={linkedArticle}
                 variant="feed"
                 highlighted
+                actionCount={actionCountsBySource[linkedArticle.id] ?? 0}
+                onOpenActions={onOpenActions}
                 onSelectRelatedArticle={handleSelectRelatedArticle}
                 onSelectStoryParent={handleSelectStoryParent}
               />
@@ -515,6 +582,8 @@ export function TodaysNewsPage({
                     article={article}
                     variant="feed"
                     highlighted={highlightedId === article.id}
+                    actionCount={actionCountsBySource[article.id] ?? 0}
+                    onOpenActions={onOpenActions}
                     onSelectRelatedArticle={handleSelectRelatedArticle}
                     onSelectStoryParent={handleSelectStoryParent}
                   />

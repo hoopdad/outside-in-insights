@@ -17,6 +17,7 @@ import json
 import os
 from typing import Any
 
+from outside_in_agents.action_agent_workflow import run_action_agent
 from outside_in_agents.feedback_provider import run_feedback_provider
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.foundry_llm import FoundryLLMClient
@@ -40,6 +41,7 @@ VALID_WORKFLOWS: tuple[str, ...] = (
     "research_author",
     "feedback_provider",
     "podcast_producer",
+    "action_agent",
 )
 
 
@@ -158,6 +160,38 @@ async def dispatch_invocation(
             if force and _supports_kwarg(run_podcast_producer, "force"):
                 pod_kwargs["force"] = True
             run = await run_podcast_producer(cfg, storage, **pod_kwargs)
+            return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
+
+        if workflow_name == "action_agent":
+            raw_persona_id = body.get("persona_id")
+            persona_id = (
+                str(raw_persona_id).strip()
+                if isinstance(raw_persona_id, str) and raw_persona_id.strip()
+                else None
+            )
+            raw_source_type = body.get("source_type")
+            source_type = (
+                str(raw_source_type).strip()
+                if isinstance(raw_source_type, str) and raw_source_type.strip()
+                else None
+            )
+            raw_source_id = body.get("source_id")
+            source_id = (
+                str(raw_source_id).strip()
+                if isinstance(raw_source_id, str) and raw_source_id.strip()
+                else None
+            )
+            run = await run_action_agent(
+                cfg,
+                storage,
+                persona_id=persona_id,
+                source_type=source_type,
+                source_id=source_id,
+                force=force,
+                max_items=max_items,
+                llm=llm,
+                decision_client=decision_client,
+            )
             return {"workflow": workflow_name, "run": run.model_dump(mode="json")}
 
         fb_payload = body.get("feedback") if isinstance(body.get("feedback"), dict) else body

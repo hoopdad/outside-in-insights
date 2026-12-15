@@ -202,3 +202,42 @@ services:
       ENABLE_SENSITIVE_DATA: ${ENABLE_SENSITIVE_DATA:-true}
       OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: ${OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT:-true}
       OTEL_SERVICE_NAME: outside-in-podcast-producer
+
+  outside-in-action-agent:
+    host: azure.ai.agent
+    project: ./dist/action_agent
+    kind: hosted
+    name: outside-in-action-agent
+    uses: [existing-foundry]
+    codeConfiguration:
+      runtime: python_3_14
+      entryPoint: main.py
+      dependencyResolution: remote_build
+    protocols:
+      - protocol: responses
+        version: 2.0.0
+      - protocol: invocations
+        version: 2.0.0
+    container:
+      resources: { cpu: "0.5", memory: "1Gi" }
+    env:
+      OUTSIDE_IN_WORKFLOW: action_agent
+      OUTSIDE_IN_STORAGE_MODE: azure_blob
+      OUTSIDE_IN_AUTH_MODE: managed-identity
+      OUTSIDE_IN_ALLOW_DIRECT_INTERNET: "false"
+      OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_OPENAI_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT: ${OUTSIDE_IN_FOUNDRY_SERVICES_ENDPOINT}
+      OUTSIDE_IN_FOUNDRY_PROJECT_ENDPOINT: ${FOUNDRY_PROJECT_ENDPOINT}
+      OUTSIDE_IN_GPT_DEPLOYMENT: ${OUTSIDE_IN_GPT_DEPLOYMENT:-gpt-6.2-sol}
+      OUTSIDE_IN_DECISION_DEPLOYMENT: ${OUTSIDE_IN_DECISION_DEPLOYMENT:-Decision-1.1}
+      OUTSIDE_IN_STORAGE_ACCOUNT_URL: ${OUTSIDE_IN_STORAGE_ACCOUNT_URL}
+      OUTSIDE_IN_STORAGE_CONTAINER: ${OUTSIDE_IN_STORAGE_CONTAINER:-outside-in-insights}
+      OUTSIDE_IN_ACTION_MIN_IMPORTANCE: ${OUTSIDE_IN_ACTION_MIN_IMPORTANCE:-65}
+      OUTSIDE_IN_ACTION_MIN_NOVELTY: ${OUTSIDE_IN_ACTION_MIN_NOVELTY:-70}
+      OUTSIDE_IN_ACTION_MIN_BREADTH: ${OUTSIDE_IN_ACTION_MIN_BREADTH:-70}
+      OUTSIDE_IN_ENABLE_TRACING: ${OUTSIDE_IN_ENABLE_TRACING:-true}
+      OUTSIDE_IN_ENABLE_TRACING_CONTENT: ${OUTSIDE_IN_ENABLE_TRACING_CONTENT:-true}
+      ENABLE_INSTRUMENTATION: ${ENABLE_INSTRUMENTATION:-true}
+      ENABLE_SENSITIVE_DATA: ${ENABLE_SENSITIVE_DATA:-true}
+      OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: ${OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT:-true}
+      OTEL_SERVICE_NAME: outside-in-action-agent

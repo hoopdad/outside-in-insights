@@ -145,7 +145,9 @@ export function FeedbackCard({
 
   const defaultPlaceholder = alwaysExpanded
     ? "Share steering feedback for any agent (e.g., focus more on parametric reinsurance claims) and press Enter…"
-    : `Send single-turn feedback for ${targetLabel ?? "this item"} and press Enter…`;
+    : targetType === "action"
+      ? "Steer how the Action Agent drafts proposals, emails, decks, or meetings…"
+      : `Send single-turn feedback for ${targetLabel ?? "this item"} and press Enter…`;
 
   const statusMeta = result ? getStatusBadge(result.status) : null;
 
@@ -155,7 +157,9 @@ export function FeedbackCard({
         <label htmlFor={inputId} className="sr-only">
           {alwaysExpanded
             ? "Feedback for Outside-in"
-            : `Single-turn feedback for ${targetLabel ?? "item"}`}
+            : targetType === "action"
+              ? `Single-turn feedback for action ${targetLabel ?? "draft"}`
+              : `Single-turn feedback for ${targetLabel ?? "item"}`}
         </label>
         <div className="feedback-input-row">
           <input

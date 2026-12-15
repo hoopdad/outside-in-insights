@@ -47,6 +47,12 @@ web_search_max_allowed_domains = 100      # Optional: filters.allowed_domains ch
 hosted_podcast_producer_name = "outside-in-podcast-producer"
 podcast_tts_output_format    = "audio-24khz-160kbitrate-mono-mp3"
 
+# Persona Action Agent Hosted Agent & automatic review thresholds (strictly offline)
+hosted_action_agent_name    = "outside-in-action-agent"
+action_min_importance_score = 65
+action_min_novelty_score    = 70
+action_min_breadth_score    = 70
+
 # Container images (leave null on first bootstrap apply to use placeholder_image,
 # then update to immutable ACR digests after pushing images)
 api_image = null # e.g. "<your-acr-name>.azurecr.io/outside-in-api@sha256:<digest>"

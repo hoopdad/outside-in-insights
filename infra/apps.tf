@@ -197,6 +197,22 @@ resource "azurerm_container_app" "api" {
         value = var.hosted_podcast_producer_name
       }
       env {
+        name  = "OUTSIDE_IN_HOSTED_ACTION_AGENT"
+        value = var.hosted_action_agent_name
+      }
+      env {
+        name  = "OUTSIDE_IN_ACTION_MIN_IMPORTANCE"
+        value = tostring(var.action_min_importance_score)
+      }
+      env {
+        name  = "OUTSIDE_IN_ACTION_MIN_NOVELTY"
+        value = tostring(var.action_min_novelty_score)
+      }
+      env {
+        name  = "OUTSIDE_IN_ACTION_MIN_BREADTH"
+        value = tostring(var.action_min_breadth_score)
+      }
+      env {
         name  = "OUTSIDE_IN_PODCAST_TTS_FORMAT"
         value = var.podcast_tts_output_format
       }

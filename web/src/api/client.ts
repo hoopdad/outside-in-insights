@@ -1,4 +1,13 @@
 import type {
+  ActionApproveResponse,
+  ActionItem,
+  ActionMutationResponse,
+  ActionReviewRequeueResponse,
+  ActionReviewTriggerRequest,
+  ActionsListResponse,
+  ActionSourceType,
+  ActionStatus,
+  ActionType,
   AddendumsResponse,
   AgentKey,
   ArticlesResponse,
@@ -13,6 +22,10 @@ import type {
   NotificationAction,
   NotificationActionResponse,
   NotificationsResponse,
+  PersonaId,
+  PersonasResponse,
+  PersonaWorkspace,
+  PersonaWorkspaceResetResponse,
   PodcastsResponse,
   ResearchArticle,
   RevertNotificationResponse,
@@ -256,6 +269,108 @@ export const apiClient = {
       ...(payload ? { body: JSON.stringify(payload) } : {}),
     });
   },
+
+  getPersonas(): Promise<PersonasResponse> {
+    return requestJson<PersonasResponse>("/api/personas");
+  },
+
+  getPersonaWorkspace(personaId: PersonaId): Promise<PersonaWorkspace> {
+    return requestJson<PersonaWorkspace>(
+      `/api/personas/${encodeURIComponent(personaId)}/workspace`,
+    );
+  },
+
+  resetPersonaWorkspace(personaId: PersonaId): Promise<PersonaWorkspaceResetResponse> {
+    return requestJson<PersonaWorkspaceResetResponse>(
+      `/api/personas/${encodeURIComponent(personaId)}/workspace/reset`,
+      {
+        method: "POST",
+      },
+    );
+  },
+
+  getActions(params?: {
+    personaId?: PersonaId;
+    sourceType?: ActionSourceType;
+    sourceId?: string;
+    status?: ActionStatus;
+    actionType?: ActionType;
+  }): Promise<ActionsListResponse> {
+    const query = new URLSearchParams();
+    if (params?.personaId) {
+      query.set("persona_id", params.personaId);
+    }
+    if (params?.sourceType) {
+      query.set("source_type", params.sourceType);
+    }
+    if (params?.sourceId && params.sourceId.trim()) {
+      query.set("source_id", params.sourceId.trim());
+    }
+    if (params?.status) {
+      query.set("status", params.status);
+    }
+    if (params?.actionType) {
+      query.set("action_type", params.actionType);
+    }
+    const qs = query.toString();
+    return requestJson<ActionsListResponse>(qs ? `/api/actions?${qs}` : "/api/actions");
+  },
+
+  getAction(actionId: string): Promise<ActionItem> {
+    return requestJson<ActionItem>(`/api/actions/${encodeURIComponent(actionId)}`);
+  },
+
+  updateAction(
+    actionId: string,
+    body: { title?: string; payload: Record<string, unknown> },
+  ): Promise<ActionMutationResponse> {
+    return requestJson<ActionMutationResponse>(
+      `/api/actions/${encodeURIComponent(actionId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+    );
+  },
+
+  approveAction(actionId: string): Promise<ActionApproveResponse> {
+    return requestJson<ActionApproveResponse>(
+      `/api/actions/${encodeURIComponent(actionId)}/approve`,
+      {
+        method: "POST",
+      },
+    );
+  },
+
+  dismissAction(actionId: string, reason?: string): Promise<ActionMutationResponse> {
+    return requestJson<ActionMutationResponse>(
+      `/api/actions/${encodeURIComponent(actionId)}/dismiss`,
+      {
+        method: "POST",
+        body: JSON.stringify(reason ? { reason } : {}),
+      },
+    );
+  },
+
+  triggerActionReview(payload?: ActionReviewTriggerRequest): Promise<WorkflowRun> {
+    return requestJson<WorkflowRun>("/api/actions/review", {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    });
+  },
+
+  requeueActionReview(reviewId: string): Promise<ActionReviewRequeueResponse> {
+    return requestJson<ActionReviewRequeueResponse>(
+      `/api/actions/reviews/${encodeURIComponent(reviewId)}/requeue`,
+      {
+        method: "POST",
+      },
+    );
+  },
+
+  getActionArtifactUrl(actionId: string): string {
+    return `/api/actions/${encodeURIComponent(actionId)}/artifact`;
+  },
 };
 
 export function fetchNotifications(includeAcknowledged = false): Promise<NotificationsResponse> {
@@ -285,4 +400,10 @@ export function requeueDevelopment(
 
 export function requeueCrawlItem(itemId: string): Promise<Record<string, unknown>> {
   return apiClient.requeueCrawlItem(itemId);
+}
+
+export function requeueActionReview(
+  reviewId: string,
+): Promise<ActionReviewRequeueResponse> {
+  return apiClient.requeueActionReview(reviewId);
 }

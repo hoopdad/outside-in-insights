@@ -398,3 +398,56 @@ def build_eval_trend_storage_tools(storage: StorageRepository) -> StorageToolSet
         write_storage_artifact=write_artifact,
         extras=(read_eval_trend_state, read_notifications),
     )
+
+
+def build_action_agent_storage_tools(storage: StorageRepository) -> StorageToolSet:
+    """Build strictly offline storage tools for `ActionAgent` (zero internet/HTTP/crawler bindings)."""
+    read_goals, read_addendums, read_artifact, write_artifact = _make_base_tools(storage)
+
+    @tool(
+        name="read_persona_workspace",
+        description=(
+            "Read a persona's simulated Microsoft 365 workspace (Outlook Mail, Teams channels, "
+            "Outlook Calendar events, contacts, and SharePoint libraries/items) from durable storage."
+        ),
+    )
+    async def read_persona_workspace(persona_id: str) -> str:
+        workspace = await storage.get_persona_workspace(persona_id)
+        return _to_json(workspace.model_dump(mode="json"))
+
+    @tool(
+        name="list_recent_actions_for_persona",
+        description=(
+            "List recent drafted, approved, or dismissed ActionItems for a persona from durable "
+            "storage to avoid duplicate or redundant next steps."
+        ),
+    )
+    async def list_recent_actions_for_persona(persona_id: str, limit: int = 15) -> str:
+        items = await storage.list_action_items(
+            persona_id=persona_id.strip() or None,
+            limit=max(1, min(limit, 50)),
+        )
+        return _to_json(
+            [
+                {
+                    "id": item.id,
+                    "source_type": item.source_type,
+                    "source_id": item.source_id,
+                    "source_title": item.source_title,
+                    "action_type": item.action_type,
+                    "title": item.title,
+                    "rationale": item.rationale,
+                    "status": item.status,
+                    "created_at": item.created_at,
+                }
+                for item in items
+            ]
+        )
+
+    return StorageToolSet(
+        read_goals=read_goals,
+        read_agent_addendums=read_addendums,
+        read_storage_artifact=read_artifact,
+        write_storage_artifact=write_artifact,
+        extras=(read_persona_workspace, list_recent_actions_for_persona),
+    )

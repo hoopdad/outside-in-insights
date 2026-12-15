@@ -26,6 +26,7 @@ WORKFLOWS: tuple[str, ...] = (
     "research_author",
     "feedback_provider",
     "podcast_producer",
+    "action_agent",
 )
 
 HOSTED_REQUIREMENTS: tuple[str, ...] = (
@@ -39,6 +40,8 @@ HOSTED_REQUIREMENTS: tuple[str, ...] = (
     "pydantic>=2.10",
     "beautifulsoup4>=4.12",
     "certifi>=2025.1",
+    "python-pptx>=1.0.2",
+    "python-docx>=1.1.2",
     "azure-ai-agentserver-core==2.3.0",
     "azure-ai-agentserver-invocations==1.3.0",
     "azure-ai-agentserver-responses==2.4.0",
@@ -172,6 +175,7 @@ def check_packages(
             "outside-in-research-author",
             "outside-in-feedback-provider",
             "outside-in-podcast-producer",
+            "outside-in-action-agent",
         ):
             if required_token not in template_text:
                 errors.append(

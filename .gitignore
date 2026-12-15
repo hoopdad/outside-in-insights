@@ -42,6 +42,7 @@ known_hosts
 
 # Local data store & Python/Node build artifacts
 .local-data/
+.test-data/
 __pycache__/
 *.py[cod]
 *$py.class

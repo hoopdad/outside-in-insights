@@ -28,6 +28,13 @@ in memory across workflow edges:
 - podcasts/episodes/{episode_id}.json
 - podcasts/audio/{episode_id}.mp3
 - podcasts/segments/{episode_id}/*.mp3
+- personas/profiles.json
+- personas/{persona_id}/workspace.json
+- actions/reviews/{review_id}.json
+- actions/reviews/_index.json
+- actions/items/{action_id}.json
+- actions/items/_index.json
+- actions/artifacts/{action_id}/{filename}
 - state/last_user.json
 - contexts/{workflow}/{run_id}/*.json
 - drafts/{workflow}/{run_id}/*.json
@@ -61,6 +68,8 @@ from outside_in_agents.helpers.citation_validator import (
 )
 from outside_in_agents.helpers.config import Settings
 from outside_in_agents.helpers.models import (
+    ActionItem,
+    ActionReviewRecord,
     AddendumRule,
     CandidateInspectionRecord,
     CompanionCandidateRecord,
@@ -75,6 +84,9 @@ from outside_in_agents.helpers.models import (
     FeedbackRecord,
     GoalConfig,
     LastUserProfile,
+    PersonaId,
+    PersonaProfile,
+    PersonaWorkspace,
     PodcastEpisode,
     ResearchArticle,
     SiteRecord,
@@ -86,7 +98,9 @@ from outside_in_agents.helpers.models import (
     VoiceRotationState,
     WorkflowLease,
     WorkflowRun,
+    utc_now_iso,
 )
+from outside_in_agents.helpers.persona_seed_data import build_seed_personas, build_seed_workspace
 from outside_in_agents.helpers.seed_data import build_initial_trusted_sites, build_seed_goals
 
 TModel = TypeVar("TModel", bound=BaseModel)
@@ -97,6 +111,7 @@ KNOWN_AGENTS: tuple[str, ...] = (
     "research_author",
     "feedback_provider",
     "podcast_producer",
+    "action_agent",
 )
 
 _SITES_ADAPTER = TypeAdapter(list[SiteRecord])
@@ -105,6 +120,8 @@ _NOTIFICATIONS_ADAPTER = TypeAdapter(list[UserNotification])
 _INSPECTIONS_ADAPTER = TypeAdapter(dict[str, CandidateInspectionRecord])
 _FACET_COOLDOWNS_ADAPTER = TypeAdapter(dict[str, FacetCooldownRecord])
 _COMPANION_CANDIDATES_ADAPTER = TypeAdapter(dict[str, CompanionCandidateRecord])
+_PERSONAS_ADAPTER = TypeAdapter(list[PersonaProfile])
+_VALID_PERSONA_IDS: frozenset[str] = frozenset(p.id for p in build_seed_personas())
 
 _PATH_LOCKS_GUARD = threading.Lock()
 _PATH_LOCKS: dict[str, threading.RLock] = {}
@@ -116,6 +133,9 @@ _SWEEP_INDEX_KEY = "news_scout/sweeps/_index.json"
 _FACET_COOLDOWNS_KEY = "news_scout/facet_cooldowns.json"
 _COMPANION_CANDIDATES_KEY = "site_scout/companion_candidates.json"
 _DEVELOPMENT_INDEX_KEY = "developments/_index.json"
+_PERSONA_PROFILES_KEY = "personas/profiles.json"
+_ACTION_REVIEWS_INDEX_KEY = "actions/reviews/_index.json"
+_ACTION_ITEMS_INDEX_KEY = "actions/items/_index.json"
 
 
 def facet_key_for(facet: str) -> str:
@@ -278,21 +298,41 @@ class StorageRepository(ABC):
         return await self._list_keys(norm)
 
     async def ensure_seeded(self) -> bool:
-        """Seed ONLY Owner Goals and the 7 healthy initial Web IQ trusted sites.
+        """Seed ONLY Owner Goals, initial Web IQ trusted sites, and fixed Insurance personas/workspaces.
 
         Never seeds demo articles, fake suggested sites, fake unreachable alerts,
-        fake crawl items, or fake workflow history.
+        fake crawl items, fake actions, or fake workflow history, and never
+        overwrites existing user or workspace state.
         """
-        existing_goals = await self._read_json("config/goals.json")
-        existing_sites = await self._read_json("sites/registry.json")
-        if existing_goals is not None and existing_sites is not None:
-            return False
+        seeded_any = False
 
+        existing_goals = await self._read_json("config/goals.json")
         if existing_goals is None:
             await self.save_goals(build_seed_goals())
+            seeded_any = True
+
+        existing_sites = await self._read_json("sites/registry.json")
         if existing_sites is None:
             await self.save_sites(build_initial_trusted_sites())
-        return True
+            seeded_any = True
+
+        seed_personas = build_seed_personas()
+        existing_personas = await self._read_json(_PERSONA_PROFILES_KEY)
+        if existing_personas is None:
+            await self._write_json(
+                _PERSONA_PROFILES_KEY,
+                [p.model_dump(mode="json") for p in seed_personas],
+            )
+            seeded_any = True
+
+        for persona in seed_personas:
+            ws_key = f"personas/{_safe_segment(persona.id)}/workspace.json"
+            if await self._read_json(ws_key) is None:
+                workspace = build_seed_workspace(persona.id)
+                await self._write_json(ws_key, workspace.model_dump(mode="json"))
+                seeded_any = True
+
+        return seeded_any
 
     async def get_goals(self) -> GoalConfig:
         raw = await self._read_json("config/goals.json")
@@ -2067,6 +2107,25 @@ class StorageRepository(ABC):
                 if (_as_utc(s.completed_at) or datetime.min.replace(tzinfo=UTC)) >= seven_days_ago
             )
 
+        # Action items & quarantined action reviews (fast path via index)
+        raw_action_items_index = await self._read_json(_ACTION_ITEMS_INDEX_KEY)
+        if isinstance(raw_action_items_index, dict):
+            action_metas = [m for m in raw_action_items_index.values() if isinstance(m, dict)]
+            actions_draft_ready = sum(1 for m in action_metas if m.get("status") == "draft_ready")
+            actions_approved = sum(1 for m in action_metas if m.get("status") == "approved")
+        else:
+            all_actions = await self.list_action_items(limit=10000)
+            actions_draft_ready = sum(1 for a in all_actions if a.status == "draft_ready")
+            actions_approved = sum(1 for a in all_actions if a.status == "approved")
+
+        raw_action_reviews_index = await self._read_json(_ACTION_REVIEWS_INDEX_KEY)
+        if isinstance(raw_action_reviews_index, dict):
+            review_metas = [m for m in raw_action_reviews_index.values() if isinstance(m, dict)]
+            action_reviews_quarantined = sum(1 for m in review_metas if m.get("status") == "quarantined")
+        else:
+            all_reviews = await self.list_action_reviews(limit=10000)
+            action_reviews_quarantined = sum(1 for r in all_reviews if r.status == "quarantined")
+
         return SystemHealthMetrics(
             active_trusted_sites=active_trusted_sites,
             paused_sites=paused_sites,
@@ -2087,6 +2146,9 @@ class StorageRepository(ABC):
             unclustered_sweeps=unclustered_sweeps,
             last_sweep_web_search_requests=last_sweep_web_search_requests,
             total_web_search_requests_7d=total_web_search_requests_7d,
+            actions_draft_ready=actions_draft_ready,
+            actions_approved=actions_approved,
+            action_reviews_quarantined=action_reviews_quarantined,
         )
 
     async def get_system_health(self, settings: Settings) -> SystemHealthMetrics:
@@ -2220,6 +2282,550 @@ class StorageRepository(ABC):
             if episode_dir not in safe_valid and await self.delete_blob(key):
                 deleted += 1
         return deleted
+
+    # ------------------------------------------------------------------
+    # Persona Profiles, Workspaces, Action Reviews, Action Items & Artifacts
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _validate_persona_id(persona_id: str) -> PersonaId:
+        cleaned = (persona_id or "").strip()
+        if cleaned not in _VALID_PERSONA_IDS:
+            raise ValueError(
+                f"Unknown persona_id {persona_id!r}; expected one of {sorted(_VALID_PERSONA_IDS)}"
+            )
+        return cleaned  # type: ignore[return-value]
+
+    async def list_personas(self) -> list[PersonaProfile]:
+        raw = await self._read_json(_PERSONA_PROFILES_KEY)
+        if raw is None:
+            personas = build_seed_personas()
+            await self._write_json(
+                _PERSONA_PROFILES_KEY,
+                [p.model_dump(mode="json") for p in personas],
+            )
+            return personas
+        return _PERSONAS_ADAPTER.validate_python(raw)
+
+    async def get_persona(self, persona_id: str) -> PersonaProfile | None:
+        cleaned = (persona_id or "").strip()
+        for persona in await self.list_personas():
+            if persona.id == cleaned:
+                return persona
+        return None
+
+    async def get_persona_workspace(self, persona_id: str) -> PersonaWorkspace:
+        valid_id = self._validate_persona_id(persona_id)
+        ws_key = f"personas/{_safe_segment(valid_id)}/workspace.json"
+        raw = await self._read_json(ws_key)
+        if raw is None:
+            workspace = build_seed_workspace(valid_id)
+            await self._write_json(ws_key, workspace.model_dump(mode="json"))
+            return workspace
+        return PersonaWorkspace.model_validate(raw)
+
+    async def save_persona_workspace(self, workspace: PersonaWorkspace) -> PersonaWorkspace:
+        valid_id = self._validate_persona_id(workspace.persona_id)
+        ws_key = f"personas/{_safe_segment(valid_id)}/workspace.json"
+        payload = workspace.model_dump(mode="json")
+        await self.update_json(ws_key, lambda _current: payload)
+        return workspace
+
+    async def update_persona_workspace(
+        self,
+        persona_id: str,
+        mutator: Callable[[PersonaWorkspace], PersonaWorkspace],
+    ) -> PersonaWorkspace:
+        """Atomically read-modify-write a persona's M365 workspace under concurrency control."""
+        valid_id = self._validate_persona_id(persona_id)
+        ws_key = f"personas/{_safe_segment(valid_id)}/workspace.json"
+
+        def _mutate(raw: Any | None) -> dict[str, Any]:
+            current = (
+                PersonaWorkspace.model_validate(raw) if raw is not None else build_seed_workspace(valid_id)
+            )
+            updated = mutator(current)
+            if updated.updated_at == current.updated_at:
+                updated = updated.model_copy(update={"updated_at": utc_now_iso()})
+            return updated.model_dump(mode="json")
+
+        saved_raw = await self.update_json(ws_key, _mutate)
+        return PersonaWorkspace.model_validate(saved_raw)
+
+    async def reset_persona_workspace(self, persona_id: str) -> PersonaWorkspace:
+        """Reset a persona's workspace back to fresh seeded state with rolling 5-business-day calendar."""
+        valid_id = self._validate_persona_id(persona_id)
+        fresh = build_seed_workspace(valid_id)
+        return await self.save_persona_workspace(fresh)
+
+    @staticmethod
+    def _action_review_index_entry(review: ActionReviewRecord) -> dict[str, Any]:
+        return {
+            "id": review.id,
+            "persona_id": review.persona_id,
+            "source_type": review.source_type,
+            "source_id": review.source_id,
+            "source_title": review.source_title,
+            "status": review.status,
+            "attempt_count": int(review.attempt_count),
+            "created_at": review.created_at,
+            "updated_at": review.updated_at,
+        }
+
+    async def save_action_review(self, review: ActionReviewRecord) -> ActionReviewRecord:
+        key = f"actions/reviews/{_safe_segment(review.id)}.json"
+        await self._write_json(key, review.model_dump(mode="json"))
+
+        entry = self._action_review_index_entry(review)
+
+        def _mutate_index(raw: Any | None) -> dict[str, dict[str, Any]]:
+            entries: dict[str, dict[str, Any]] = dict(raw) if isinstance(raw, dict) else {}
+            entries[review.id] = entry
+            return entries
+
+        await self.update_json(_ACTION_REVIEWS_INDEX_KEY, _mutate_index)
+        return review
+
+    async def get_action_review(self, review_id: str) -> ActionReviewRecord | None:
+        raw = await self._read_json(f"actions/reviews/{_safe_segment(review_id)}.json")
+        if raw is None:
+            return None
+        return ActionReviewRecord.model_validate(raw)
+
+    async def find_action_review(
+        self,
+        persona_id: str,
+        source_type: str,
+        source_id: str,
+    ) -> ActionReviewRecord | None:
+        pid = (persona_id or "").strip()
+        stype = (source_type or "").strip()
+        sid = (source_id or "").strip()
+        if not pid or not stype or not sid:
+            return None
+
+        raw_index = await self._read_json(_ACTION_REVIEWS_INDEX_KEY)
+        if isinstance(raw_index, dict):
+            candidates: list[tuple[datetime, datetime, str]] = []
+            for rev_id, meta in raw_index.items():
+                if not isinstance(meta, dict):
+                    continue
+                if (
+                    meta.get("persona_id") == pid
+                    and meta.get("source_type") == stype
+                    and meta.get("source_id") == sid
+                ):
+                    upd_dt = _as_utc(meta.get("updated_at")) or datetime.min.replace(tzinfo=UTC)
+                    cre_dt = _as_utc(meta.get("created_at")) or upd_dt
+                    candidates.append((upd_dt, cre_dt, rev_id))
+            candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+            for _upd, _cre, rev_id in candidates:
+                review = await self.get_action_review(rev_id)
+                if (
+                    review is not None
+                    and review.persona_id == pid
+                    and review.source_type == stype
+                    and review.source_id == sid
+                ):
+                    return review
+            return None
+
+        matches: list[ActionReviewRecord] = []
+        keys = [
+            k
+            for k in await self._list_keys("actions/reviews/")
+            if k.endswith(".json") and k != _ACTION_REVIEWS_INDEX_KEY and not k.endswith("/_index.json")
+        ]
+        for key in keys:
+            raw = await self._read_json(key)
+            if raw is None:
+                continue
+            review = ActionReviewRecord.model_validate(raw)
+            if review.persona_id == pid and review.source_type == stype and review.source_id == sid:
+                matches.append(review)
+        if not matches:
+            return None
+        matches.sort(
+            key=lambda r: (
+                _as_utc(r.updated_at) or datetime.min.replace(tzinfo=UTC),
+                _as_utc(r.created_at) or datetime.min.replace(tzinfo=UTC),
+                r.id,
+            ),
+            reverse=True,
+        )
+        return matches[0]
+
+    async def list_action_reviews(
+        self,
+        *,
+        persona_id: str | None = None,
+        status: str | None = None,
+        limit: int = 200,
+    ) -> list[ActionReviewRecord]:
+        if limit <= 0:
+            return []
+        pid = persona_id.strip() if isinstance(persona_id, str) and persona_id.strip() else None
+        st = status.strip() if isinstance(status, str) and status.strip() else None
+
+        raw_index = await self._read_json(_ACTION_REVIEWS_INDEX_KEY)
+        reviews: list[ActionReviewRecord] = []
+        if isinstance(raw_index, dict):
+            candidates: list[tuple[datetime, str]] = []
+            for rev_id, meta in raw_index.items():
+                if not isinstance(meta, dict):
+                    continue
+                if pid is not None and meta.get("persona_id") != pid:
+                    continue
+                if st is not None and meta.get("status") != st:
+                    continue
+                sort_dt = (
+                    _as_utc(meta.get("updated_at"))
+                    or _as_utc(meta.get("created_at"))
+                    or datetime.min.replace(tzinfo=UTC)
+                )
+                candidates.append((sort_dt, rev_id))
+            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            for _dt, rev_id in candidates:
+                if len(reviews) >= limit:
+                    break
+                review = await self.get_action_review(rev_id)
+                if review is None:
+                    continue
+                if pid is not None and review.persona_id != pid:
+                    continue
+                if st is not None and review.status != st:
+                    continue
+                reviews.append(review)
+        else:
+            keys = [
+                k
+                for k in await self._list_keys("actions/reviews/")
+                if k.endswith(".json") and k != _ACTION_REVIEWS_INDEX_KEY and not k.endswith("/_index.json")
+            ]
+            for key in keys:
+                raw = await self._read_json(key)
+                if raw is None:
+                    continue
+                review = ActionReviewRecord.model_validate(raw)
+                if pid is not None and review.persona_id != pid:
+                    continue
+                if st is not None and review.status != st:
+                    continue
+                reviews.append(review)
+
+        reviews.sort(
+            key=lambda r: (
+                _as_utc(r.updated_at) or _as_utc(r.created_at) or datetime.min.replace(tzinfo=UTC),
+                r.id,
+            ),
+            reverse=True,
+        )
+        return reviews[:limit]
+
+    async def requeue_action_review(self, review_id: str) -> ActionReviewRecord | None:
+        """Reset a quarantined or failed action review so ActionAgent retries it on the next tick.
+
+        Preserves the review record ID and source provenance while resetting ``status`` to
+        ``"failed"`` with ``attempt_count=0``, ``last_error=None``, ``next_retry_after=None``,
+        ``quarantined_at=None``, and ``quarantine_reason=None`` so retry eligibility treats the
+        tuple as immediately due with a fresh failure budget.
+        """
+        key = f"actions/reviews/{_safe_segment(review_id)}.json"
+        updated_box: list[ActionReviewRecord | None] = [None]
+        now_iso = utc_now_iso()
+
+        def _mutate_review(raw: Any | None) -> Any:
+            updated_box[0] = None
+            if raw is None:
+                return _SKIP_WRITE
+            existing = ActionReviewRecord.model_validate(raw)
+            updated = existing.model_copy(
+                update={
+                    "status": "failed",
+                    "attempt_count": 0,
+                    "last_error": None,
+                    "next_retry_after": None,
+                    "quarantined_at": None,
+                    "quarantine_reason": None,
+                    "updated_at": now_iso,
+                }
+            )
+            updated_box[0] = updated
+            return updated.model_dump(mode="json")
+
+        await self.update_json(key, _mutate_review)
+        saved = updated_box[0]
+        if saved is None:
+            return None
+
+        entry = self._action_review_index_entry(saved)
+
+        def _mutate_index(raw: Any | None) -> dict[str, dict[str, Any]]:
+            entries: dict[str, dict[str, Any]] = dict(raw) if isinstance(raw, dict) else {}
+            entries[saved.id] = entry
+            return entries
+
+        await self.update_json(_ACTION_REVIEWS_INDEX_KEY, _mutate_index)
+        return saved
+
+    @staticmethod
+    def _action_item_index_entry(item: ActionItem) -> dict[str, Any]:
+        return {
+            "id": item.id,
+            "review_id": item.review_id,
+            "persona_id": item.persona_id,
+            "source_type": item.source_type,
+            "source_id": item.source_id,
+            "action_type": item.action_type,
+            "status": item.status,
+            "created_at": item.created_at,
+            "updated_at": item.updated_at,
+            "artifact_storage_key": item.artifact.storage_key if item.artifact is not None else None,
+        }
+
+    async def save_action_item(
+        self,
+        item: ActionItem,
+        *,
+        max_retained: int | None = None,
+    ) -> ActionItem:
+        key = f"actions/items/{_safe_segment(item.id)}.json"
+        await self._write_json(key, item.model_dump(mode="json"))
+
+        cap = max(
+            1,
+            int(
+                max_retained if max_retained is not None else self._retention_settings().max_actions_retained
+            ),
+        )
+        entry = self._action_item_index_entry(item)
+        stale_box: list[tuple[str, str | None]] = []
+
+        status_priority = {"dismissed": 0, "approved": 1, "draft_ready": 2}
+
+        def _mutate_index(raw: Any | None) -> dict[str, dict[str, Any]]:
+            stale_box.clear()
+            entries: dict[str, dict[str, Any]] = dict(raw) if isinstance(raw, dict) else {}
+            entries[item.id] = entry
+            if len(entries) > cap:
+                excess = len(entries) - cap
+                prunable = [
+                    (aid, meta) for aid, meta in entries.items() if aid != item.id and isinstance(meta, dict)
+                ]
+                prunable.sort(
+                    key=lambda pair: (
+                        status_priority.get(str(pair[1].get("status") or ""), 2),
+                        _as_utc(pair[1].get("created_at")) or datetime.min.replace(tzinfo=UTC),
+                        pair[0],
+                    )
+                )
+                for aid, meta in prunable[:excess]:
+                    entries.pop(aid, None)
+                    art_key = meta.get("artifact_storage_key")
+                    stale_box.append((aid, art_key if isinstance(art_key, str) else None))
+            return entries
+
+        await self.update_json(_ACTION_ITEMS_INDEX_KEY, _mutate_index)
+
+        for stale_id, stale_art_key in stale_box:
+            await self.delete_blob(f"actions/items/{_safe_segment(stale_id)}.json")
+            if stale_art_key and stale_art_key.startswith("actions/artifacts/"):
+                await self.delete_blob(stale_art_key)
+            art_prefix = f"actions/artifacts/{_safe_segment(stale_id)}/"
+            for art_blob in await self._list_all_keys(art_prefix):
+                await self.delete_blob(art_blob)
+
+        return item
+
+    async def get_action_item(self, action_id: str) -> ActionItem | None:
+        raw = await self._read_json(f"actions/items/{_safe_segment(action_id)}.json")
+        if raw is None:
+            return None
+        return ActionItem.model_validate(raw)
+
+    async def list_action_items(
+        self,
+        *,
+        persona_id: str | None = None,
+        source_type: str | None = None,
+        source_id: str | None = None,
+        status: str | None = None,
+        action_type: str | None = None,
+        limit: int = 200,
+    ) -> list[ActionItem]:
+        if limit <= 0:
+            return []
+        pid = persona_id.strip() if isinstance(persona_id, str) and persona_id.strip() else None
+        stype = source_type.strip() if isinstance(source_type, str) and source_type.strip() else None
+        sid = source_id.strip() if isinstance(source_id, str) and source_id.strip() else None
+        st = status.strip() if isinstance(status, str) and status.strip() else None
+        atype = action_type.strip() if isinstance(action_type, str) and action_type.strip() else None
+
+        raw_index = await self._read_json(_ACTION_ITEMS_INDEX_KEY)
+        items: list[ActionItem] = []
+        if isinstance(raw_index, dict):
+            candidates: list[tuple[datetime, str]] = []
+            for aid, meta in raw_index.items():
+                if not isinstance(meta, dict):
+                    continue
+                if pid is not None and meta.get("persona_id") != pid:
+                    continue
+                if stype is not None and meta.get("source_type") != stype:
+                    continue
+                if sid is not None and meta.get("source_id") != sid:
+                    continue
+                if st is not None and meta.get("status") != st:
+                    continue
+                if atype is not None and meta.get("action_type") != atype:
+                    continue
+                cre_dt = _as_utc(meta.get("created_at")) or datetime.min.replace(tzinfo=UTC)
+                candidates.append((cre_dt, aid))
+            candidates.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
+            for _dt, aid in candidates:
+                if len(items) >= limit:
+                    break
+                item = await self.get_action_item(aid)
+                if item is None:
+                    continue
+                if pid is not None and item.persona_id != pid:
+                    continue
+                if stype is not None and item.source_type != stype:
+                    continue
+                if sid is not None and item.source_id != sid:
+                    continue
+                if st is not None and item.status != st:
+                    continue
+                if atype is not None and item.action_type != atype:
+                    continue
+                items.append(item)
+        else:
+            keys = [
+                k
+                for k in await self._list_keys("actions/items/")
+                if k.endswith(".json") and k != _ACTION_ITEMS_INDEX_KEY and not k.endswith("/_index.json")
+            ]
+            for key in keys:
+                raw = await self._read_json(key)
+                if raw is None:
+                    continue
+                item = ActionItem.model_validate(raw)
+                if pid is not None and item.persona_id != pid:
+                    continue
+                if stype is not None and item.source_type != stype:
+                    continue
+                if sid is not None and item.source_id != sid:
+                    continue
+                if st is not None and item.status != st:
+                    continue
+                if atype is not None and item.action_type != atype:
+                    continue
+                items.append(item)
+
+        items.sort(
+            key=lambda a: (_as_utc(a.created_at) or datetime.min.replace(tzinfo=UTC), a.id),
+            reverse=True,
+        )
+        return items[:limit]
+
+    async def update_action_item(
+        self,
+        action_id: str,
+        mutator: Callable[[ActionItem], ActionItem],
+    ) -> ActionItem | None:
+        """Atomically update an ActionItem blob and synchronize the action item index."""
+        key = f"actions/items/{_safe_segment(action_id)}.json"
+        updated_box: list[ActionItem | None] = [None]
+
+        def _mutate_item(raw: Any | None) -> Any:
+            updated_box[0] = None
+            if raw is None:
+                return _SKIP_WRITE
+            current = ActionItem.model_validate(raw)
+            updated = mutator(current)
+            if updated.updated_at == current.updated_at:
+                updated = updated.model_copy(update={"updated_at": utc_now_iso()})
+            updated_box[0] = updated
+            return updated.model_dump(mode="json")
+
+        await self.update_json(key, _mutate_item)
+        saved = updated_box[0]
+        if saved is None:
+            return None
+
+        entry = self._action_item_index_entry(saved)
+
+        def _mutate_index(raw: Any | None) -> dict[str, dict[str, Any]]:
+            entries: dict[str, dict[str, Any]] = dict(raw) if isinstance(raw, dict) else {}
+            entries[saved.id] = entry
+            return entries
+
+        await self.update_json(_ACTION_ITEMS_INDEX_KEY, _mutate_index)
+        return saved
+
+    async def save_action_artifact_bytes(
+        self,
+        action_id: str,
+        filename: str,
+        data: bytes,
+        content_type: str,
+    ) -> str:
+        """Persist an offline-generated action artifact and return its logical storage key."""
+        raw_name = (filename or "").strip()
+        if not raw_name or "/" in raw_name or "\\" in raw_name or raw_name in {".", ".."} or ".." in raw_name:
+            raise ValueError(f"Unsafe action artifact filename: {filename!r}")
+        safe_filename = _safe_segment(raw_name)
+        storage_key = f"actions/artifacts/{_safe_segment(action_id)}/{safe_filename}"
+        return await self.write_binary(storage_key, data, content_type=content_type)
+
+    async def read_action_artifact_bytes(self, storage_key: str) -> bytes | None:
+        """Read an offline-generated action artifact strictly under ``actions/artifacts/``."""
+        norm_key = normalize_storage_key(storage_key)
+        if not norm_key.startswith("actions/artifacts/"):
+            raise ValueError(f"Invalid action artifact storage key: {storage_key!r}")
+        return await self.read_binary(norm_key)
+
+    async def get_action_counts_by_source(self) -> dict[str, int]:
+        """Return counts of non-dismissed ActionItems grouped by ``source_id``."""
+        raw_index = await self._read_json(_ACTION_ITEMS_INDEX_KEY)
+        counts: dict[str, int] = {}
+        if isinstance(raw_index, dict):
+            for meta in raw_index.values():
+                if not isinstance(meta, dict):
+                    continue
+                if meta.get("status") == "dismissed":
+                    continue
+                sid = str(meta.get("source_id") or "").strip()
+                if sid:
+                    counts[sid] = counts.get(sid, 0) + 1
+            return counts
+        for item in await self.list_action_items(limit=10000):
+            if item.status == "dismissed":
+                continue
+            counts[item.source_id] = counts.get(item.source_id, 0) + 1
+        return counts
+
+    async def get_action_counts_by_persona(self) -> dict[str, dict[str, int]]:
+        """Return per-persona ActionItem counts broken down by ``draft_ready``, ``approved``, and ``dismissed``."""
+        counts: dict[str, dict[str, int]] = {
+            persona.id: {"draft_ready": 0, "approved": 0, "dismissed": 0} for persona in build_seed_personas()
+        }
+        raw_index = await self._read_json(_ACTION_ITEMS_INDEX_KEY)
+        if isinstance(raw_index, dict):
+            for meta in raw_index.values():
+                if not isinstance(meta, dict):
+                    continue
+                pid = str(meta.get("persona_id") or "").strip()
+                status = str(meta.get("status") or "").strip()
+                if not pid or status not in {"draft_ready", "approved", "dismissed"}:
+                    continue
+                bucket = counts.setdefault(pid, {"draft_ready": 0, "approved": 0, "dismissed": 0})
+                bucket[status] += 1
+            return counts
+        for item in await self.list_action_items(limit=10000):
+            bucket = counts.setdefault(item.persona_id, {"draft_ready": 0, "approved": 0, "dismissed": 0})
+            if item.status in bucket:
+                bucket[item.status] += 1
+        return counts
 
 
 class LocalFileStorageRepository(StorageRepository):
@@ -2364,10 +2970,18 @@ class LocalFileStorageRepository(StorageRepository):
     @staticmethod
     def _guess_content_type(path: Path) -> str:
         suffix = path.suffix.lower()
-        if suffix == ".mp3":
-            return "audio/mpeg"
-        if suffix == ".json":
-            return "application/json; charset=utf-8"
+        explicit = {
+            ".mp3": "audio/mpeg",
+            ".json": "application/json; charset=utf-8",
+            ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ".ics": "text/calendar; charset=utf-8",
+            ".eml": "message/rfc822",
+            ".md": "text/markdown; charset=utf-8",
+            ".html": "text/html; charset=utf-8",
+        }
+        if suffix in explicit:
+            return explicit[suffix]
         guessed, _ = mimetypes.guess_type(path.name)
         return guessed or "application/octet-stream"
 

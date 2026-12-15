@@ -5,6 +5,10 @@ import {
   type DrawerTab,
 } from "./components/GoalsAndWorkflowsDrawer";
 import { Header, type PrimaryView } from "./components/Header";
+import {
+  ActionsAlreadyTakenPage,
+  type ActionsFilterTarget,
+} from "./pages/ActionsAlreadyTakenPage";
 import { TodaysNewsPage } from "./pages/TodaysNewsPage";
 import { TrustedSitesPage } from "./pages/TrustedSitesPage";
 import { WeeklyPodcastPage } from "./pages/WeeklyPodcastPage";
@@ -67,6 +71,9 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerInitialTab, setDrawerInitialTab] = useState<DrawerTab>("goals");
   const [preferences, setPreferences] = useState<A11yPreferences>(readInitialPreferences);
+  const [pendingActionsCount, setPendingActionsCount] = useState(0);
+  const [actionsTarget, setActionsTarget] = useState<ActionsFilterTarget | null>(null);
+  const [focusedArticleId, setFocusedArticleId] = useState<string | null>(null);
   const [podcastsCount, setPodcastsCount] = useState(0);
   const [suggestedSitesCount, setSuggestedSitesCount] = useState(0);
   const [unreachableCount, setUnreachableCount] = useState(0);
@@ -90,6 +97,11 @@ export function App() {
   const loadSummaryCounts = useCallback(async () => {
     try {
       const status = await apiClient.getStatus();
+      setPendingActionsCount(
+        status.counts.actions_draft_ready ??
+          status.system_health?.actions_draft_ready ??
+          0,
+      );
       setPodcastsCount(status.counts.podcasts ?? 0);
       setSuggestedSitesCount(status.counts.suggested_sites);
       setUnreachableCount(status.counts.unreachable_alerts);
@@ -114,6 +126,36 @@ export function App() {
     setRefreshToken((n) => n + 1);
   }, []);
 
+  const handleSelectView = useCallback((view: PrimaryView) => {
+    setActionsTarget(null);
+    if (view !== "news") {
+      setFocusedArticleId(null);
+    }
+    setActiveView(view);
+  }, []);
+
+  const handleOpenActions = useCallback((target: ActionsFilterTarget) => {
+    setActionsTarget(target);
+    setActiveView("actions");
+  }, []);
+
+  const handleClearActionsTarget = useCallback(() => {
+    setActionsTarget(null);
+  }, []);
+
+  const handleOpenArticleFromActions = useCallback((articleId: string) => {
+    setFocusedArticleId(articleId);
+    setActiveView("news");
+  }, []);
+
+  const handleOpenPodcastFromActions = useCallback(() => {
+    setActiveView("podcast");
+  }, []);
+
+  const handleFocusArticleHandled = useCallback(() => {
+    setFocusedArticleId(null);
+  }, []);
+
   const handleSiteCountsChange = useCallback(
     (counts: { suggested: number; unreachable: number }) => {
       setSuggestedSitesCount(counts.suggested);
@@ -131,7 +173,8 @@ export function App() {
 
       <Header
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={handleSelectView}
+        pendingActionsCount={pendingActionsCount}
         podcastsCount={podcastsCount}
         suggestedSitesCount={suggestedSitesCount}
         unreachableCount={unreachableCount}
@@ -153,10 +196,24 @@ export function App() {
               onUnreachableCountChange={setUnreachableCount}
               onSystemNotificationsCountChange={setUnacknowledgedNotificationsCount}
               onDataMutated={triggerRefresh}
+              onOpenActions={handleOpenActions}
+              focusArticleId={focusedArticleId}
+              onFocusArticleHandled={handleFocusArticleHandled}
               onOpenGoalsAndLoops={() => {
                 setDrawerInitialTab("loops");
                 setDrawerOpen(true);
               }}
+            />
+          )}
+          {activeView === "actions" && (
+            <ActionsAlreadyTakenPage
+              refreshToken={refreshToken}
+              initialTarget={actionsTarget}
+              onClearInitialTarget={handleClearActionsTarget}
+              onPendingCountChange={setPendingActionsCount}
+              onDataMutated={triggerRefresh}
+              onOpenArticle={handleOpenArticleFromActions}
+              onOpenPodcast={handleOpenPodcastFromActions}
             />
           )}
           {activeView === "podcast" && (
@@ -164,6 +221,7 @@ export function App() {
               refreshToken={refreshToken}
               onEpisodesCountChange={setPodcastsCount}
               onDataMutated={triggerRefresh}
+              onOpenActions={handleOpenActions}
             />
           )}
           {activeView === "sites" && (

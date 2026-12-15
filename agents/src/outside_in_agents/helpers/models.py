@@ -13,6 +13,7 @@ AgentName = Literal[
     "research_author",
     "feedback_provider",
     "podcast_producer",
+    "action_agent",
 ]
 AddendumSource = Literal["owner_feedback", "eval_trend"]
 NotificationKind = Literal[
@@ -20,6 +21,7 @@ NotificationKind = Literal[
     "site_unreachable",
     "quarantine_alert",
     "development_quarantined",
+    "action_review_quarantined",
     "system_health",
 ]
 NotificationSeverity = Literal["info", "warning", "action_required"]
@@ -35,7 +37,7 @@ AutoApprovalRule = Literal[
 ]
 VoiceRegion = Literal["US", "UK", "AUS"]
 RiskLevel = Literal["low", "medium", "high"]
-FeedbackTargetType = Literal["article", "site", "adhoc"]
+FeedbackTargetType = Literal["article", "site", "adhoc", "action"]
 FeedbackStatus = Literal[
     "included",
     "rejected_conflict",
@@ -44,6 +46,18 @@ FeedbackStatus = Literal[
     "error",
 ]
 WorkflowStatus = Literal["succeeded", "failed", "needs_review"]
+PersonaId = Literal["commercial_ae", "chief_risk_actuary", "regulatory_counsel"]
+ActionType = Literal[
+    "pitch_deck",
+    "proposal_doc",
+    "calendar_invite",
+    "email_draft",
+    "teams_message",
+    "sharepoint_brief",
+]
+ActionStatus = Literal["draft_ready", "approved", "dismissed"]
+ActionSourceType = Literal["article", "weekly_trend"]
+ActionReviewStatus = Literal["completed", "no_action_needed", "failed", "quarantined"]
 
 
 def utc_now_iso() -> str:
@@ -565,6 +579,7 @@ class UserNotification(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
     addendum_id: str | None = None
     development_id: str | None = None
+    action_review_id: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     acknowledged: bool = False
     acknowledged_at: datetime | None = None
@@ -607,7 +622,180 @@ class SystemHealthMetrics(BaseModel):
     unclustered_sweeps: int = 0
     last_sweep_web_search_requests: int = 0
     total_web_search_requests_7d: int = 0
+    actions_draft_ready: int = 0
+    actions_approved: int = 0
+    action_reviews_quarantined: int = 0
 
 
 # Backwards- and cross-module alias matching domain terminology.
 SystemHealthSummary = SystemHealthMetrics
+
+
+class PersonaProfile(BaseModel):
+    """Fixed Insurance Industry persona profile for ActionAgent role-aware workflows."""
+
+    id: PersonaId
+    name: str
+    role_title: str
+    department: str
+    company_name: str
+    email: str
+    avatar_initials: str
+    job_description: str
+    priorities: list[str] = Field(default_factory=list)
+    products_or_policies: list[str] = Field(default_factory=list)
+    sharepoint_site_name: str
+
+
+class SimulatedEmail(BaseModel):
+    """Outlook Mail message stored in a persona's workspace."""
+
+    id: str
+    folder: Literal["inbox", "sent"] = "inbox"
+    from_name: str
+    from_email: str
+    to: list[str]
+    cc: list[str] = Field(default_factory=list)
+    subject: str
+    body: str
+    received_at: str
+    unread: bool = False
+    attachments: list[dict[str, str]] = Field(default_factory=list)
+    source_action_id: str | None = None
+
+
+class SimulatedTeamsMessage(BaseModel):
+    """Single message posted inside a persona's Microsoft Teams channel."""
+
+    id: str
+    author_name: str
+    author_role: str
+    posted_at: str
+    headline: str = ""
+    body_markdown: str
+    mentions: list[str] = Field(default_factory=list)
+    source_action_id: str | None = None
+
+
+class SimulatedTeamsChannel(BaseModel):
+    """Microsoft Teams channel inside a persona's workspace."""
+
+    id: str
+    name: str
+    description: str
+    members: list[dict[str, str]] = Field(default_factory=list)
+    messages: list[SimulatedTeamsMessage] = Field(default_factory=list)
+
+
+class SimulatedCalendarEvent(BaseModel):
+    """Outlook Calendar event inside a persona's workspace."""
+
+    id: str
+    subject: str
+    start_iso: str
+    end_iso: str
+    organizer_name: str
+    organizer_email: str
+    attendees: list[dict[str, str]] = Field(default_factory=list)
+    location: str = "Microsoft Teams"
+    agenda: list[str] = Field(default_factory=list)
+    status: Literal["busy", "tentative", "confirmed"] = "busy"
+    source_action_id: str | None = None
+
+
+class SimulatedSharePointItem(BaseModel):
+    """Document or advisory page stored inside a persona's SharePoint site."""
+
+    id: str
+    library_id: str
+    library_name: str
+    item_type: Literal["document", "page"] = "document"
+    title: str
+    filename: str
+    category: str = ""
+    summary: str = ""
+    updated_at: str
+    author: str
+    download_url: str | None = None
+    source_action_id: str | None = None
+
+
+class PersonaWorkspace(BaseModel):
+    """Complete M365 workspace state (Outlook, Teams, Calendar, SharePoint) for one persona."""
+
+    persona_id: PersonaId
+    company_name: str
+    sharepoint_site_name: str
+    sharepoint_libraries: list[dict[str, str]] = Field(default_factory=list)
+    contacts: list[dict[str, str]] = Field(default_factory=list)
+    outlook_emails: list[SimulatedEmail] = Field(default_factory=list)
+    teams_channels: list[SimulatedTeamsChannel] = Field(default_factory=list)
+    calendar_events: list[SimulatedCalendarEvent] = Field(default_factory=list)
+    sharepoint_items: list[SimulatedSharePointItem] = Field(default_factory=list)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class ArtifactRef(BaseModel):
+    """Reference to an offline-generated binary/text artifact persisted in durable storage."""
+
+    filename: str
+    content_type: str
+    size_bytes: int = Field(default=0, ge=0)
+    storage_key: str
+    sha256: str = ""
+    download_url: str = ""
+    attached_artifact_ids: list[str] = Field(default_factory=list)
+
+
+class ActionItem(BaseModel):
+    """Role-specific next-step draft and downloadable artifact produced by ActionAgent."""
+
+    id: str
+    review_id: str
+    persona_id: PersonaId
+    persona_name: str
+    persona_role: str
+    source_type: ActionSourceType
+    source_id: str
+    source_title: str
+    source_published_at: str = ""
+    source_importance_score: float = 0.0
+    source_novelty_score: int = 0
+    source_breadth_score: int = 0
+    action_type: ActionType
+    title: str
+    rationale: str
+    workspace_context_used: list[str] = Field(default_factory=list)
+    status: ActionStatus = "draft_ready"
+    created_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)
+    approved_at: str | None = None
+    dismissed_at: str | None = None
+    dismiss_reason: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+    evidence_ids: list[str] = Field(default_factory=list)
+    evidence_refs: list[EvidenceSummaryRef] = Field(default_factory=list)
+    artifact: ArtifactRef | None = None
+    committed_workspace_ref: str | None = None
+    evaluation: EvaluationResult
+
+
+class ActionReviewRecord(BaseModel):
+    """Durable review, retry-backoff, and quarantine state per (persona, source) tuple."""
+
+    id: str
+    persona_id: PersonaId
+    source_type: ActionSourceType
+    source_id: str
+    source_title: str = ""
+    status: ActionReviewStatus = "completed"
+    no_action_rationale: str = ""
+    action_ids: list[str] = Field(default_factory=list)
+    attempt_count: int = 0
+    last_error: str | None = None
+    next_retry_after: datetime | None = None
+    quarantined_at: datetime | None = None
+    quarantine_reason: str | None = None
+    evaluation: EvaluationResult | None = None
+    created_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)

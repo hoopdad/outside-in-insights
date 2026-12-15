@@ -37,6 +37,21 @@ from outside_in_agents.helpers.storage import KNOWN_AGENTS, StorageRepository
 
 logger = logging.getLogger(__name__)
 
+AGENT_DISPLAY_LABELS: dict[str, str] = {
+    "news_scout": "News Scout",
+    "trusted_site_scout": "Trusted Site Scout",
+    "research_author": "Research Author",
+    "feedback_provider": "Feedback Provider",
+    "podcast_producer": "Podcast Producer",
+    "action_agent": "Action Agent",
+}
+
+
+def format_agent_display_label(agent_name: str) -> str:
+    """Return a human-friendly display label for a tracked agent."""
+    return AGENT_DISPLAY_LABELS.get(agent_name, agent_name.replace("_", " ").title())
+
+
 EVAL_TREND_REFINER_INSTRUCTIONS = (
     "You are the Eval Trend Instruction Refiner for Outside-in Insights. "
     "Given a recurring evaluation failure theme observed across multiple recent agent runs, "
@@ -338,7 +353,7 @@ async def refine_instructions_from_trend(
         max_active=settings.max_active_addendums_per_agent,
     )
 
-    pretty_agent = agent_name.replace("_", " ").title()
+    pretty_agent = format_agent_display_label(agent_name)
     pretty_theme = theme.replace("_", " ")
     notification = UserNotification(
         id=f"notif-{uuid.uuid4().hex[:10]}",

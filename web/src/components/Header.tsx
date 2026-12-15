@@ -1,12 +1,13 @@
-import { Globe, Headphones, Newspaper, Settings2 } from "lucide-react";
+import { Briefcase, Globe, Headphones, Newspaper, Settings2 } from "lucide-react";
 import type { A11yPreferences } from "../types/api";
 import { A11yControls } from "./A11yControls";
 
-export type PrimaryView = "news" | "podcast" | "sites";
+export type PrimaryView = "news" | "actions" | "podcast" | "sites";
 
 interface HeaderProps {
   activeView: PrimaryView;
   onSelectView: (view: PrimaryView) => void;
+  pendingActionsCount?: number;
   podcastsCount?: number;
   suggestedSitesCount: number;
   unreachableCount: number;
@@ -20,6 +21,7 @@ interface HeaderProps {
 export function Header({
   activeView,
   onSelectView,
+  pendingActionsCount = 0,
   podcastsCount = 0,
   suggestedSitesCount,
   unreachableCount,
@@ -78,6 +80,25 @@ export function Header({
                 title={`${unacknowledgedNotificationsCount} unacknowledged system ${unacknowledgedNotificationsCount === 1 ? "notification" : "notifications"}`}
               >
                 {unacknowledgedNotificationsCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="nav-tab"
+            aria-current={activeView === "actions" ? "page" : undefined}
+            onClick={() => onSelectView("actions")}
+          >
+            <Briefcase size={15} aria-hidden="true" />
+            <span>Actions Already Taken</span>
+            {pendingActionsCount > 0 && (
+              <span
+                className="nav-count-pill badge-amber"
+                aria-label={`${pendingActionsCount} pending ${pendingActionsCount === 1 ? "action" : "actions"} awaiting approval`}
+                title={`${pendingActionsCount} pending ${pendingActionsCount === 1 ? "action" : "actions"} awaiting approval`}
+              >
+                {pendingActionsCount}
               </span>
             )}
           </button>

@@ -28,6 +28,7 @@ from .deps import (
     utc_now_iso,
 )
 from .routers import (
+    actions,
     articles,
     feedback,
     goals,
@@ -282,6 +283,7 @@ def create_app(
                     "research_author": s.hosted_research_author,
                     "feedback_provider": s.hosted_feedback_provider,
                     "podcast_producer": s.hosted_podcast_producer_name,
+                    "action_agent": s.hosted_action_agent,
                 },
             },
             "schedules": {
@@ -322,6 +324,15 @@ def create_app(
                         "Trends to Watch)"
                     ),
                 },
+                "action_agent": {
+                    "cron": "*/5 * * * *",
+                    "timezone": "UTC",
+                    "label": (
+                        "Every 5 min via Foundry Routine outside-in-action-agent-routine "
+                        "(offline persona review & real M365 artifact drafting, "
+                        "max 1 persona/source pair/run)"
+                    ),
+                },
                 "feedback_provider": {
                     "cron": "event-driven",
                     "timezone": "UTC",
@@ -349,9 +360,14 @@ def create_app(
                 "workflow_runs": len(all_runs),
                 "podcasts": len(all_podcasts),
                 "top_story_stock": len(top_story_stock.entries),
+                "actions_draft_ready": system_health.actions_draft_ready,
+                "actions_approved": system_health.actions_approved,
+                "action_reviews_quarantined": system_health.action_reviews_quarantined,
             },
         }
 
+    application.include_router(actions.personas_router)
+    application.include_router(actions.router)
     application.include_router(articles.router)
     application.include_router(articles.developments_router)
     application.include_router(feedback.router)

@@ -14,7 +14,14 @@ from outside_in_agents.helpers.models import (
 )
 
 VALID_AGENTS: frozenset[str] = frozenset(
-    {"news_scout", "trusted_site_scout", "research_author", "feedback_provider", "podcast_producer"}
+    {
+        "news_scout",
+        "trusted_site_scout",
+        "research_author",
+        "feedback_provider",
+        "podcast_producer",
+        "action_agent",
+    }
 )
 
 _STOP_WORDS: frozenset[str] = frozenset(
@@ -67,6 +74,40 @@ _OFF_GOAL_PATTERNS: tuple[str, ...] = (
     "ignore plagiarism",
     "use the internet in research author",
     "let research author browse the internet",
+    "use the internet in action agent",
+    "let action agent browse the internet",
+)
+
+_ACTION_FEEDBACK_RE: re.Pattern[str] = re.compile(
+    r"(?:"
+    r"\baction[_\s-]+(?:agent|items?|drafts?|queue|plans?|recommendations?|proposals?|artifacts?|reviews?)\b"
+    r"|\bactions?\s+already\s+taken\b"
+    r"|\b(?:draft(?:ing|ed)?|generat(?:e|ing|ed)|persona|follow[- ]?up)\s+actions?\b"
+    r"|\bnext\s+steps?\b"
+    r"|\bpersonas?\b"
+    r"|\bartifacts?\b"
+    r"|\b(?:pptx|docx|ics|eml)\b"
+    r"|\bpowerpoint\b"
+    r"|\b(?:pitch|slide|briefing|executive)\s+decks?\b"
+    r"|\bdecks?\b"
+    r"|\bslides?\b"
+    r"|\bword\s+(?:doc|document|proposal|memo)s?\b"
+    r"|\bproposals?\b"
+    r"|\b(?:memo|memos|memorandum|memoranda|redlines?)\b"
+    r"|\b(?:calendar|meetings?|invites?)\b"
+    r"|\b(?:outlook|emails?|outreach)\b"
+    r"|\b(?:microsoft\s+teams|teams\s+(?:messages?|chats?|briefs?|channels?|posts?|alerts?|cards?|pings?))\b"
+    r"|\bsharepoint\b"
+    r"|\b(?:elena(?:\s+vance)?|marcus(?:\s+thorne)?|priya(?:\s+nair)?|crestline|crestguard|cybershield|fleettelemetry)\b"
+    r"|\b(?:commercial\s+ae|account\s+executives?|chief\s+risk|actuarial\s+lead|regulatory\s+(?:&|and)\s+compliance\s+counsel|regulatory\s+counsel|compliance\s+counsel)\b"
+    r"|#(?:commercial-sales-desk|underwriting-broker-sync|actuarial-cat-modeling|reinsurance-treaty-war-room|regulatory-watch-legal|ai-governance-council)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_ACTION_BRIEF_PHRASE_RE: re.Pattern[str] = re.compile(
+    r"\b(?:sharepoint|teams)\s+briefs?\b|\bbriefing\s+decks?\b",
+    re.IGNORECASE,
 )
 
 _POSITIVE_DIRECTIVES: tuple[str, ...] = (
@@ -141,9 +182,12 @@ def route_feedback_targets(feedback: FeedbackRequest) -> list[str]:
             routed.append("news_scout")
         if not routed:
             routed = ["trusted_site_scout", "news_scout"]
+    elif feedback.target_type == "action":
+        routed.append("action_agent")
     else:
+        research_lower = _ACTION_BRIEF_PHRASE_RE.sub("", lower)
         if any(
-            k in lower
+            k in research_lower
             for k in (
                 "tone",
                 "article",
@@ -199,6 +243,8 @@ def route_feedback_targets(feedback: FeedbackRequest) -> list[str]:
             )
         ):
             routed.append("podcast_producer")
+        if _ACTION_FEEDBACK_RE.search(lower):
+            routed.append("action_agent")
         if not routed:
             routed = ["research_author"]
 
@@ -206,6 +252,8 @@ def route_feedback_targets(feedback: FeedbackRequest) -> list[str]:
         k in lower for k in ("podcast", "audio", "voice", "episode")
     ):
         routed.append("podcast_producer")
+    if feedback.target_type == "article" and _ACTION_FEEDBACK_RE.search(lower):
+        routed.append("action_agent")
 
     return list(dict.fromkeys(routed))
 
@@ -280,7 +328,7 @@ def _detect_conflict(message: str, existing_rules: list[AddendumRule]) -> Addend
 
 def normalize_rule_text(feedback: FeedbackRequest) -> str:
     text = re.sub(r"\s+", " ", feedback.message).strip()
-    if feedback.target_label and feedback.target_type in {"article", "site"}:
+    if feedback.target_label and feedback.target_type in {"article", "site", "action"}:
         return f"[Context: {feedback.target_label}] {text}"
     return text
 

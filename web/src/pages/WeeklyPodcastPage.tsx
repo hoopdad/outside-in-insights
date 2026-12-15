@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import {
+  Briefcase,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -26,6 +27,7 @@ import type {
   PodcastsResponse,
   PodcastTrendsSegment,
 } from "../types/api";
+import type { ActionsFilterTarget } from "./ActionsAlreadyTakenPage";
 import {
   extractHostname,
   formatAudioFormat,
@@ -60,6 +62,7 @@ interface WeeklyPodcastPageProps {
   refreshToken: number;
   onEpisodesCountChange?: (count: number) => void;
   onDataMutated?: () => void;
+  onOpenActions?: (target: ActionsFilterTarget) => void;
 }
 
 const ROTATION_REGIONS = ["US", "UK", "AUS"] as const;
@@ -67,9 +70,16 @@ const ROTATION_REGIONS = ["US", "UK", "AUS"] as const;
 interface PodcastEpisodeCardProps {
   episode: PodcastEpisode;
   isLead: boolean;
+  trendActionCount?: number;
+  onOpenActions?: (target: ActionsFilterTarget) => void;
 }
 
-function PodcastEpisodeCard({ episode, isLead }: PodcastEpisodeCardProps) {
+function PodcastEpisodeCard({
+  episode,
+  isLead,
+  trendActionCount = 0,
+  onOpenActions,
+}: PodcastEpisodeCardProps) {
   const uid = useId();
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [showEvaluation, setShowEvaluation] = useState(false);
@@ -449,11 +459,48 @@ function PodcastEpisodeCard({ episode, isLead }: PodcastEpisodeCardProps) {
                 <TrendingUp size={15} aria-hidden="true" />
                 <span>{trendsTitle}</span>
               </h4>
-              {citationCount > 0 && (
-                <span className="badge badge-teal mono">
-                  {citationCount} {citationCount === 1 ? "citation" : "citations"}
-                </span>
-              )}
+              <div
+                style={{
+                  display: "inline-flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: "0.5rem",
+                }}
+              >
+                {citationCount > 0 && (
+                  <span className="badge badge-teal mono">
+                    {citationCount} {citationCount === 1 ? "citation" : "citations"}
+                  </span>
+                )}
+                {(trendActionCount > 0 || Boolean(onOpenActions)) && (
+                  <button
+                    type="button"
+                    className="story-actions-btn"
+                    onClick={() =>
+                      onOpenActions?.({
+                        sourceType: "weekly_trend",
+                        sourceId: episode.id,
+                        sourceTitle: trends.title?.trim() || episode.title,
+                      })
+                    }
+                    title={
+                      trendActionCount > 0
+                        ? `View ${trendActionCount} persona ${trendActionCount === 1 ? "action" : "actions"} for "${trendsTitle}"`
+                        : `Generate persona actions for "${trendsTitle}"`
+                    }
+                  >
+                    <Briefcase size={13} aria-hidden="true" />
+                    {trendActionCount > 0 ? (
+                      <>
+                        <span>Trend Actions</span>
+                        <span className="story-actions-pill">{trendActionCount}</span>
+                      </>
+                    ) : (
+                      <span>Generate Trend Actions</span>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
 
             {trends.transition_in?.trim() && (
@@ -691,8 +738,10 @@ export function WeeklyPodcastPage({
   refreshToken,
   onEpisodesCountChange,
   onDataMutated,
+  onOpenActions,
 }: WeeklyPodcastPageProps) {
   const [data, setData] = useState<PodcastsResponse | null>(null);
+  const [actionCountsBySource, setActionCountsBySource] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [producing, setProducing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -720,6 +769,21 @@ export function WeeklyPodcastPage({
   useEffect(() => {
     void loadPodcasts();
   }, [loadPodcasts, refreshToken]);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiClient
+      .getActions()
+      .then((res) => {
+        if (!cancelled && res?.counts_by_source && typeof res.counts_by_source === "object") {
+          setActionCountsBySource(res.counts_by_source);
+        }
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshToken]);
 
   const handleProduceNow = async () => {
     if (producing) return;
@@ -1011,6 +1075,8 @@ export function WeeklyPodcastPage({
                     key={episode.id}
                     episode={episode}
                     isLead={index === 0}
+                    trendActionCount={actionCountsBySource[episode.id] ?? 0}
+                    onOpenActions={onOpenActions}
                   />
                 ))}
               </div>

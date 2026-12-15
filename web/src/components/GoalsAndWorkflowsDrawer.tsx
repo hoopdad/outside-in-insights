@@ -35,12 +35,27 @@ interface GoalsAndWorkflowsDrawerProps {
   onDataMutated?: () => void;
 }
 
+const DRAWER_AGENT_LABELS: Record<AgentKey, string> = {
+  news_scout: "News Scout",
+  trusted_site_scout: "Trusted Site Scout",
+  research_author: "Research Author",
+  podcast_producer: "Podcast Producer",
+  action_agent: "Action Agent",
+  feedback_provider: "Feedback Provider",
+};
+
+function getDrawerAgentLabel(agentKey: string): string {
+  const normalized = agentKey.trim().toLowerCase().replace(/[\s-]+/g, "_") as AgentKey;
+  return DRAWER_AGENT_LABELS[normalized] ?? formatAgentName(agentKey);
+}
+
 const WORKFLOW_LIST: {
   key: AgentKey;
   label: string;
   desc: string;
   schedule: string;
   scheduleKind: "cron" | "event";
+  runLabel?: string;
 }[] = [
   {
     key: "news_scout",
@@ -69,6 +84,14 @@ const WORKFLOW_LIST: {
     desc: "Re-ranks the week's developments by novelty × breadth into the top 7, authors a citation-validated Trends to Watch segment, and narrates with rotating US → UK → AUS hosts.",
     schedule: "Weekly Sun 08:00 UTC • Foundry Routine (0 8 * * 0)",
     scheduleKind: "cron",
+  },
+  {
+    key: "action_agent",
+    label: "Action Agent",
+    desc: "Runs strictly offline across the 3 Insurance personas to draft Decision-1.1 verified next steps and real Office artifacts (.pptx, .docx, .ics, .eml, Teams, SharePoint) from published stories and Trends to Watch.",
+    schedule: "Every 5 min • outside-in-action-agent-routine (*/5 * * * *)",
+    scheduleKind: "cron",
+    runLabel: "Run Action Agent",
   },
   {
     key: "feedback_provider",
@@ -116,6 +139,7 @@ const AGENT_KEYS: AgentKey[] = [
   "trusted_site_scout",
   "research_author",
   "podcast_producer",
+  "action_agent",
   "feedback_provider",
 ];
 
@@ -241,7 +265,7 @@ export function GoalsAndWorkflowsDrawer({
         workflow === "feedback_provider" ? { message: feedbackRunMessage.trim() } : undefined,
       );
       setNotice(
-        `${formatAgentName(workflow)} completed (${run.status})${run.summary ? ` — ${run.summary}` : ""}`,
+        `${getDrawerAgentLabel(workflow)} completed (${run.status})${run.summary ? ` — ${run.summary}` : ""}`,
       );
       await loadDrawerData();
       onDataMutated?.();
@@ -249,7 +273,7 @@ export function GoalsAndWorkflowsDrawer({
       setError(
         err instanceof ApiError
           ? err.detail
-          : `Unable to trigger ${formatAgentName(workflow)}.`,
+          : `Unable to trigger ${getDrawerAgentLabel(workflow)}.`,
       );
     } finally {
       setRunningWorkflow(null);
@@ -461,7 +485,7 @@ export function GoalsAndWorkflowsDrawer({
                 return (
                   <div key={agentKey} className="drawer-card">
                     <h3 className="drawer-card-title">
-                      <span>{formatAgentName(agentKey)}</span>
+                      <span>{getDrawerAgentLabel(agentKey)}</span>
                       <span className="badge badge-neutral">
                         {activeRules.length} active {activeRules.length === 1 ? "rule" : "rules"}
                       </span>
@@ -632,10 +656,50 @@ export function GoalsAndWorkflowsDrawer({
                       <span className="status-k">Active Workflow Leases</span>
                       <span className="status-v">
                         {status.system_health.active_leases.length > 0
-                          ? status.system_health.active_leases.map(formatAgentName).join(", ")
+                          ? status.system_health.active_leases.map(getDrawerAgentLabel).join(", ")
                           : "None active"}
                       </span>
                     </div>
+
+                    {(status.system_health.actions_draft_ready ??
+                      status.counts.actions_draft_ready) !== undefined && (
+                      <div className="status-kv">
+                        <span className="status-k">Draft Actions Ready</span>
+                        <span className="status-v mono">
+                          {status.system_health.actions_draft_ready ??
+                            status.counts.actions_draft_ready}
+                        </span>
+                      </div>
+                    )}
+
+                    {(status.system_health.actions_approved ?? status.counts.actions_approved) !==
+                      undefined && (
+                      <div className="status-kv">
+                        <span className="status-k">Approved Actions</span>
+                        <span className="status-v mono">
+                          {status.system_health.actions_approved ?? status.counts.actions_approved}
+                        </span>
+                      </div>
+                    )}
+
+                    {(status.system_health.action_reviews_quarantined ??
+                      status.counts.action_reviews_quarantined) !== undefined && (
+                      <div
+                        className={`status-kv${
+                          (status.system_health.action_reviews_quarantined ??
+                            status.counts.action_reviews_quarantined ??
+                            0) > 0
+                            ? " status-kv-warn"
+                            : ""
+                        }`}
+                      >
+                        <span className="status-k">Quarantined Reviews</span>
+                        <span className="status-v mono">
+                          {status.system_health.action_reviews_quarantined ??
+                            status.counts.action_reviews_quarantined}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   <div className="dev-stock-block">
@@ -672,7 +736,7 @@ export function GoalsAndWorkflowsDrawer({
                           return (
                             <li key={trend.agent_name} className="health-trend-row">
                               <div className="health-trend-head">
-                                <strong>{formatAgentName(trend.agent_name)}</strong>
+                                <strong>{getDrawerAgentLabel(trend.agent_name)}</strong>
                                 <span className="mono health-trend-pass">
                                   {trend.window_runs > 0
                                     ? `${passPct}% pass (${trend.window_runs}/${trend.window_size})`
@@ -731,7 +795,9 @@ export function GoalsAndWorkflowsDrawer({
                           onClick={() => void handleRunWorkflow(wf.key)}
                         >
                           <Play size={13} aria-hidden="true" />
-                          <span>{runningWorkflow === wf.key ? "Running…" : "Run"}</span>
+                          <span>
+                            {runningWorkflow === wf.key ? "Running…" : (wf.runLabel ?? "Run")}
+                          </span>
                         </button>
                       </div>
                     </div>
@@ -760,7 +826,7 @@ export function GoalsAndWorkflowsDrawer({
                       <div style={{ flex: "1 1 220px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
                           <strong style={{ fontSize: "0.86rem" }}>
-                            {formatAgentName(run.workflow)}
+                            {getDrawerAgentLabel(run.workflow)}
                           </strong>
                           <span
                             className={`badge ${

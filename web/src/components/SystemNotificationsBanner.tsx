@@ -1,8 +1,24 @@
 import { useState } from "react";
 import { AlertTriangle, Check, RefreshCw, RotateCcw, ShieldAlert, Sparkles } from "lucide-react";
-import { requeueCrawlItem, requeueDevelopment } from "../api/client";
+import { apiClient, requeueCrawlItem, requeueDevelopment } from "../api/client";
 import type { NotificationKind, UserNotification } from "../types/api";
 import { formatAgentName, formatDateTime } from "../utils/format";
+
+const AGENT_DISPLAY_LABELS: Record<string, string> = {
+  news_scout: "News Scout",
+  trusted_site_scout: "Trusted Site Scout",
+  trusted_source_scout: "Trusted Source Scout",
+  research_author: "Research Author",
+  podcast_producer: "Podcast Producer",
+  feedback_provider: "Feedback Provider",
+  action_agent: "Action Agent",
+  evaluator: "Decision-1.1 Evaluator",
+};
+
+function getAgentDisplayLabel(agentName: string): string {
+  const normalized = agentName.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return AGENT_DISPLAY_LABELS[normalized] ?? formatAgentName(agentName);
+}
 
 interface SystemNotificationsBannerProps {
   notifications: UserNotification[];
@@ -10,6 +26,7 @@ interface SystemNotificationsBannerProps {
   onRevert: (notificationId: string) => Promise<void>;
   onRequeueDevelopment?: (developmentId: string, notificationId: string) => Promise<void>;
   onRequeueCrawl?: (itemId: string, notificationId: string) => Promise<void>;
+  onRequeueActionReview?: (reviewId: string, notificationId: string) => Promise<void>;
 }
 
 function isInstructionNotification(kind: NotificationKind): boolean {
@@ -30,6 +47,11 @@ function getNotificationBadge(kind: NotificationKind): {
     case "development_quarantined":
       return {
         label: "Development Quarantined",
+        className: "badge badge-amber",
+      };
+    case "action_review_quarantined":
+      return {
+        label: "Action Review Quarantined",
         className: "badge badge-amber",
       };
     case "quarantine_alert":
@@ -73,6 +95,7 @@ export function SystemNotificationsBanner({
   onRevert,
   onRequeueDevelopment,
   onRequeueCrawl,
+  onRequeueActionReview,
 }: SystemNotificationsBannerProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -130,6 +153,21 @@ export function SystemNotificationsBanner({
     }
   };
 
+  const handleRequeueActionReview = async (reviewId: string, notificationId: string) => {
+    if (busyId) return;
+    setBusyId(notificationId);
+    try {
+      if (onRequeueActionReview) {
+        await onRequeueActionReview(reviewId, notificationId);
+      } else {
+        await apiClient.requeueActionReview(reviewId);
+        await onAcknowledge(notificationId);
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const hasInstructionRefinements = notifications.some((item) =>
     isInstructionNotification(item.kind),
   );
@@ -177,11 +215,22 @@ export function SystemNotificationsBanner({
             notif.development_id?.trim() || readStringDetail(details, "development_id");
           const crawlItemId =
             readStringDetail(details, "item_id") ?? readStringDetail(details, "crawl_item_id");
+          const actionReviewId =
+            notif.action_review_id?.trim() ||
+            readStringDetail(details, "action_review_id") ||
+            readStringDetail(details, "review_id");
+          const agentDisplayName = notif.agent_name
+            ? getAgentDisplayLabel(notif.agent_name)
+            : notif.kind === "action_review_quarantined"
+              ? "Action Agent"
+              : null;
 
           const isInstruction = isInstructionNotification(notif.kind);
           const canRevert = isInstruction && Boolean(notif.addendum_id) && !notif.reverted;
           const canRequeueDevelopment =
             notif.kind === "development_quarantined" && Boolean(developmentId);
+          const canRequeueActionReview =
+            notif.kind === "action_review_quarantined" && Boolean(actionReviewId);
           const canRequeueCrawl =
             (notif.kind === "quarantine_alert" || notif.kind === "crawl_quarantined") &&
             Boolean(crawlItemId);
@@ -202,9 +251,9 @@ export function SystemNotificationsBanner({
                     <span>{badge.label}</span>
                   </span>
 
-                  {notif.agent_name && (
+                  {agentDisplayName && (
                     <span className="badge badge-neutral">
-                      {formatAgentName(notif.agent_name)}
+                      {agentDisplayName}
                     </span>
                   )}
 
@@ -263,6 +312,18 @@ export function SystemNotificationsBanner({
                   </button>
                 )}
 
+                {canRequeueActionReview && actionReviewId && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={isBusy}
+                    onClick={() => void handleRequeueActionReview(actionReviewId, notif.id)}
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                    <span>Requeue Review</span>
+                  </button>
+                )}
+
                 {canRequeueCrawl && crawlItemId && (
                   <button
                     type="button"
@@ -278,7 +339,9 @@ export function SystemNotificationsBanner({
                 <button
                   type="button"
                   className={
-                    canRequeueDevelopment ? "btn btn-sm" : "btn btn-primary btn-sm"
+                    canRequeueDevelopment || canRequeueActionReview
+                      ? "btn btn-sm"
+                      : "btn btn-primary btn-sm"
                   }
                   disabled={isBusy}
                   onClick={() => void handleAcknowledge(notif.id)}
