@@ -33,7 +33,7 @@ Ok, so why not just let a stronger LLM judge catch all of those mistakes? I stil
 
 Under **Bounded Autonomy**, we use a **two-stage quality gate**. Boring Python code - not another LLM prompt - enforces hard invariants first. Then an independent decision model grades judgment calls above that floor.
 
-![Bounded Autonomy Technical Pattern illustrating Hard Runtime Envelope, Code Guardrails ahead of Independent Evaluator, Durable Stocks, Inner Repair Loop, Trend Adaptation Loop, and Human-on-the-Loop Steering](../assets/pattern-bounded-autonomy-ignite.png)
+![Bounded Autonomy Technical Pattern illustrating Hard Runtime Envelope, Code Guardrails ahead of Independent Evaluator, Durable Stocks, Inner Repair Loop, Trend Adaptation Loop, and Human-on-the-Loop Steering](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-bounded-autonomy-ignite.png?raw=true)
 
 *Follow Steps 2 and 3 inside the dashed Hard Runtime Envelope above. Notice how Code Guardrails bounce structural errors straight back into repair without spending an evaluator call, while the Independent Evaluator (`Microsoft-Decision-1.1`) grades rubric judgment.*
 

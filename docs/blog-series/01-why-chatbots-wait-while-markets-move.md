@@ -6,7 +6,7 @@ Here's the problem we are tackling in Part 1. Most company dashboards look insid
 
 This post walks through how Outside-in Insights moved from verified daily briefs and weekly audio into role-specific drafts waiting for human approval. Along the way, we'll look at why I stopped calling these agents "autopilots," which runtime limits keep proactive agents calm, and how Microsoft Foundry Hosted Agents and Foundry Routines run the whole stack privately.
 
-![Three-Layer Pattern Stack connecting Business Pattern Outside-in Insights, Technical Pattern Bounded Autonomy, and Implementation Pattern Private Foundry Stock-and-Loop](../assets/pattern-three-layer-elevator-pitch-ignite.png)
+![Three-Layer Pattern Stack connecting Business Pattern Outside-in Insights, Technical Pattern Bounded Autonomy, and Implementation Pattern Private Foundry Stock-and-Loop](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-three-layer-elevator-pitch-ignite.png?raw=true)
 
 *See the diagram above for the three stacked patterns. Keeping the business pattern, the control loops, and the Microsoft Foundry stack separate lets you reuse one layer even if you swap out another.*
 
@@ -20,7 +20,7 @@ That gap between "useful headline" and "ready-to-review draft" is where outside 
 
 The **Outside-in Insights** business pattern starts on the input side. You set plain-language **Owner Goals** (`goals[]`) and a curated list of trusted domains (`allowed_domains`). Scheduled sweeps collect claim-level evidence from those trusted domains, and strictly offline synthesis groups related reports into ranked **Developments**. You can read any story at the depth you have time for (`2 Sentences`, `2 Paragraphs`, `2 Pages`, or claim-level `References`), or listen to the weekly Top-7 audio recap.
 
-![Outside-in Insights Business Pattern showing Owner Goals, Curated Trust Boundary, Continuous Sweep, Offline Synthesis, Multi-Depth Delivery, and the Owner Steering Loop](../assets/pattern-outside-in-insights-ignite.png)
+![Outside-in Insights Business Pattern showing Owner Goals, Curated Trust Boundary, Continuous Sweep, Offline Synthesis, Multi-Depth Delivery, and the Owner Steering Loop](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-outside-in-insights-ignite.png?raw=true)
 
 *Notice how offline synthesis sits behind an air-gapped boundary from web discovery in the diagram above. That verified evidence stock is what lets downstream agents draft real work safely.*
 

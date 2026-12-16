@@ -12,7 +12,7 @@ Even teams that fix external monitoring usually stall at the **last mile**: some
 
 *From External Signal to Decision-Ready Action: Agents Prepare. People Decide.*
 
-![Outside-in Insights to Action Business Pattern showing Owner Goals and Curated Trust Boundary flowing through Continuous Sweep, Offline Synthesis, Multi-Depth Delivery, Stage 4 Prepared Actions awaiting HITL Approval, and the Owner Steering Loop](assets/pattern-outside-in-insights-ignite.png)
+![Outside-in Insights to Action Business Pattern showing Owner Goals and Curated Trust Boundary flowing through Continuous Sweep, Offline Synthesis, Multi-Depth Delivery, Stage 4 Prepared Actions awaiting HITL Approval, and the Owner Steering Loop](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-outside-in-insights-ignite.png?raw=true)
 
 *Notice how the pattern treats trust, offline isolation, and human approval as first-class business steps. External discovery stays anchored to your goals and vetted sources, both synthesis and action preparation run strictly offline, and every prepared action pauses in `Awaiting Approval` before touching a workspace.*
 

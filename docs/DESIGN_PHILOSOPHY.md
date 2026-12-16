@@ -1,8 +1,8 @@
 # Outside-in Insights - Systems Thinking Design Philosophy
 
-![Outside-in Insights: Autonomous Loops, Stocks & Flows on Microsoft Azure and Microsoft Foundry](assets/outside-in-insights-systems-thinking-ignite.png)
+![Outside-in Insights: Autonomous Loops, Stocks & Flows on Microsoft Azure and Microsoft Foundry](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/outside-in-insights-systems-thinking-ignite.png?raw=true)
 
-*Graphic regeneration prompt: [`docs/assets/outside-in-insights-systems-thinking-ignite.prompt.md`](assets/outside-in-insights-systems-thinking-ignite.prompt.md).*
+*Graphic regeneration prompt: [`docs/assets/outside-in-insights-systems-thinking-ignite.prompt.md`](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/outside-in-insights-systems-thinking-ignite.prompt.md).*
 
 ## Designing Agents That Can Keep Running
 

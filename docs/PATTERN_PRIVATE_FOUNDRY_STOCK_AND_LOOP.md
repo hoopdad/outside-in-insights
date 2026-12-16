@@ -18,9 +18,9 @@ The name captures the three architectural choices that shape the stack:
 
 ## Architecture Blueprint
 
-![Private Foundry Stock-and-Loop Architecture Blueprint showing Private App and Identity Boundary, Microsoft Foundry Project with 5 Routines, 6 Dual-Protocol Hosted Workflows, Models and Tracing, Private Data and Offline Knowledge with Personas and Action Artifacts, and the External Azure Compliance Boundary for Microsoft Web IQ](assets/pattern-private-foundry-stock-and-loop-blueprint.png)
+![Private Foundry Stock-and-Loop Architecture Blueprint showing Private App and Identity Boundary, Microsoft Foundry Project with 5 Routines, 6 Dual-Protocol Hosted Workflows, Models and Tracing, Private Data and Offline Knowledge with Personas and Action Artifacts, and the External Azure Compliance Boundary for Microsoft Web IQ](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-private-foundry-stock-and-loop-blueprint.png?raw=true)
 
-*You can also open and edit the native blueprint directly in draw.io or VS Code:* [`docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio`](assets/pattern-private-foundry-stock-and-loop-blueprint.drawio)
+*You can also open and edit the native blueprint directly in draw.io or VS Code:* [`docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio`](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio)
 
 Look across the blueprint from left to right. Three clean boundaries keep security, networking, and governance reviews straightforward:
 
