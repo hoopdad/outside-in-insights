@@ -10,12 +10,12 @@
 
 *Six dual-protocol Microsoft Foundry Hosted Agents, five Microsoft Foundry Routines (sole scheduler, zero ACA Jobs), three nested control loops, and a zero-public-IP private Azure topology that turn curated external signals into claim-verified briefs, weekly audio recaps, and real downloadable work products (`.pptx`, `.docx`, `.eml`, `.ics`, Teams, SharePoint) awaiting human approval.*
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-2ea043?style=flat-square)](LICENSE)
-[![Microsoft Foundry](https://img.shields.io/badge/Microsoft_Foundry-gpt--6.2--sol_%2B_Decision--1.1-0078D4?style=flat-square)](docs/ARCHITECTURE.md)
-[![Microsoft Agent Framework](https://img.shields.io/badge/Microsoft_Agent_Framework-6_Hosted_Agents_%C2%B7_5_Routines-5C2D91?style=flat-square)](agents/src/outside_in_agents/)
-[![Zero Public IPs · Entra ID RBAC](https://img.shields.io/badge/Zero_Public_IPs-Entra_ID_RBAC-0E7C66?style=flat-square)](SECURITY.md)
-[![Customer Deck](https://img.shields.io/badge/Presentation-Customer_Deck_%C2%B7_PPTX_%2F_PDF-B45309?style=flat-square)](/docs/Outside-in-Insights-Customer-Presentation.pdf)
-[![Blog & LinkedIn Series](https://img.shields.io/badge/Blog_Series-3_Posts_%2B_5_LinkedIn-1F2937?style=flat-square)](docs/blog-series/README.md)
+[MIT License](LICENSE) ·
+[Microsoft Foundry](docs/ARCHITECTURE.md) ·
+[Microsoft Agent Framework](agents/src/outside_in_agents/) ·
+[Zero Public IPs · Entra ID RBAC](SECURITY.md) ·
+[Customer Deck](docs/Outside-in-Insights-Customer-Presentation.pdf) ·
+[Blog](https://hoopdad.github.io/)
 
 <p>
   <a href="#why-persistent-proactive-agents">Why Proactive Agents</a> ·
@@ -25,7 +25,7 @@
   <a href="#architect-playbooks--systems-thinking">Architect Playbooks</a> ·
   <a href="#run-locally-or-deploy-privately">Quickstart</a> ·
   <a href="/docs/Outside-in-Insights-Customer-Presentation.pdf">Customer Deck</a> ·
-  <a href="docs/blog-series/README.md">Blog Series</a> ·
+  <a href="https://hoopdad.github.io/">Blog</a> ·
   <a href="ROADMAP.md">Roadmap</a>
 </p>
 
@@ -38,7 +38,7 @@
 | Audience | Recommended Starting Points | What You'll Walk Away With |
 | --- | --- | --- |
 | **Executives & Business Sponsors** | [**Customer Presentation (`.pptx`)**](/docs/Outside-in-Insights-Customer-Presentation.pptx) / [**(`.pdf`)**](/docs/Outside-in-Insights-Customer-Presentation.pdf) · [**Pattern Guide**](docs/PATTERNS.md) · [**Outside-in Insights to Action**](docs/PATTERN_OUTSIDE_IN_INSIGHTS.md) | Why persistent, proactive agents outperform inside-out dashboards and reactive chat—and how offline isolation plus explicit human approval protect executive trust while preparing real role-specific work before 9 a.m. |
-| **Product Managers** | [**Outside-in Insights to Action**](docs/PATTERN_OUTSIDE_IN_INSIGHTS.md) · [**Persona Action Agent Spec**](docs/DESIGN_PERSONA_ACTION_AGENT.md) · [**Cross-Pattern Blog & LinkedIn Series**](docs/blog-series/README.md) · [**Functional Playbook (`F-01`–`F-24`)**](docs/FUNCTIONAL_PLAYBOOK.md) | How multi-depth briefs, weekly audio, real downloadable artifacts with inline edit regeneration, and single-turn owner steering create a calm product business teams trust. |
+| **Product Managers** | [**Outside-in Insights to Action**](docs/PATTERN_OUTSIDE_IN_INSIGHTS.md) · [**Persona Action Agent Spec**](docs/DESIGN_PERSONA_ACTION_AGENT.md) · [**Blog**](https://hoopdad.github.io/) · [**Functional Playbook (`F-01`–`F-24`)**](docs/FUNCTIONAL_PLAYBOOK.md) | How multi-depth briefs, weekly audio, real downloadable artifacts with inline edit regeneration, and single-turn owner steering create a calm product business teams trust. |
 | **Solution Architects & Platform Engineers** | [**Bounded Autonomy**](docs/PATTERN_BOUNDED_AUTONOMY.md) · [**Private Foundry Stock-and-Loop**](docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md) (+ [editable `.drawio`](/docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio)) · [**Technical Playbook (`T-01`–`T-21`)**](docs/TECHNICAL_PLAYBOOK.md) · [**Architecture & ADRs**](docs/ARCHITECTURE.md) | Vendor-neutral runtime envelopes, two-stage deterministic + `Decision-1.1` gates, 6 dual-protocol Hosted Agents, 5 Foundry Routines (zero ACA Jobs), Private Link topology, and ADR-001 / ADR-002 trade-offs. |
 | **AI & Cloud Engineers** | [**Quickstart Guide**](QUICKSTART.md) · [**MAF Cyclic Workflows**](agents/src/outside_in_agents/) · [**Systems Thinking Philosophy**](docs/DESIGN_PHILOSOPHY.md) · [**Contributing & Local CI**](CONTRIBUTING.md) | Run live against Microsoft Foundry locally in minutes, inspect teaching-first `WorkflowBuilder` graphs, or deploy privately with Terraform, Hosted Agents, and Foundry Routines. |
 
@@ -296,18 +296,16 @@ See [**`QUICKSTART.md`**](QUICKSTART.md) for complete step-by-step commands and 
 
 ---
 
-## Documentation, Presentations & Blog Series
+## Documentation, Presentations & Blog
 
-Presentations, their generators, diagram assets and the Morning Alabaster redesign
-are maintained in
-[`hoopdad/writings`](https://github.com/hoopdad/writings/tree/main/linkedin/outside-in-insights/resources/presentation).
-The links below point to that repository; application documentation and UI
-screenshots remain here.
+Documentation, customer presentations, diagram assets, and UI screenshots are
+included in this [repository](https://github.com/hoopdad/outside-in-insights).
+Related posts are available on the [blog](https://hoopdad.github.io/).
 
 | Document | Purpose |
 | --- | --- |
 | [**`docs/Outside-in-Insights-Customer-Presentation.pptx`**](/docs/Outside-in-Insights-Customer-Presentation.pptx) · [**`.pdf`**](/docs/Outside-in-Insights-Customer-Presentation.pdf) | **Customer Presentation Deck:** Executive, PM, and Solution Architect slide deck covering the 3-layer pattern stack, live NFIP → Harborline flow, and private Foundry architecture |
-| [**`docs/blog-series/README.md`**](docs/blog-series/README.md) | **Cross-Pattern Blog & LinkedIn Series:** 3 practitioner blog posts + 5 companion LinkedIn posts weaving all three patterns end to end |
+| [**Blog**](https://hoopdad.github.io/) | Related posts about the patterns and implementation |
 | [**`docs/PATTERNS.md`**](docs/PATTERNS.md) | Executive, PM, and Architect Pattern Guide, elevator pitches & authoritative Dec 2026 Microsoft naming guide |
 | [**`docs/PATTERN_OUTSIDE_IN_INSIGHTS.md`**](docs/PATTERN_OUTSIDE_IN_INSIGHTS.md) | **Business Pattern:** *Outside-in Insights to Action* operating model, Stage 4 prepared actions & HITL approval |
 | [**`docs/PATTERN_BOUNDED_AUTONOMY.md`**](docs/PATTERN_BOUNDED_AUTONOMY.md) | **Technical Pattern:** Long-running *Bounded Autonomy*, dual offline isolation, two-stage gates & 3 nested feedback loops |
