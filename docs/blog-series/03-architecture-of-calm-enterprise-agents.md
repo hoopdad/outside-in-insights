@@ -22,7 +22,7 @@ A chain of six agents looks simple on a slide. Once you leave it running on a sc
 
 Donella Meadows's *Thinking in Systems* gives us a practical way to design **Bounded Autonomy** over months by separating **Stocks** from **Flows** and **Feedback Loops**.
 
-![Outside-in Insights Systems Thinking diagram mapping Autonomous Loops, Durable Stocks, and Bounded Flows across Microsoft Azure and Microsoft Foundry](../assets/outside-in-insights-systems-thinking-ignite.png)
+![Outside-in Insights Systems Thinking diagram mapping Autonomous Loops, Durable Stocks, and Bounded Flows across Microsoft Azure and Microsoft Foundry](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/outside-in-insights-systems-thinking-ignite.png?raw=true)
 
 *Trace the named stocks across the middle of the diagram above. Passing work through durable storage stocks gives you clear visibility and clean recovery if any run times out.*
 
@@ -37,9 +37,9 @@ Here are four operational rules that keep all six workflows calm:
 
 Now let's map those controls onto **Private Foundry Stock-and-Loop**. These four Azure and Foundry choices cut out the most operational friction for us.
 
-![Private Foundry Stock-and-Loop Architecture Blueprint covering Internal ACA with Entra ID Auth, Microsoft Foundry Project with Routines and Hosted Agents, Offline Foundry IQ, Azure Blob Stocks, Private Link, and the Web IQ Compliance Boundary](../assets/pattern-private-foundry-stock-and-loop-blueprint.png)
+![Private Foundry Stock-and-Loop Architecture Blueprint covering Internal ACA with Entra ID Auth, Microsoft Foundry Project with Routines and Hosted Agents, Offline Foundry IQ, Azure Blob Stocks, Private Link, and the Web IQ Compliance Boundary](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-private-foundry-stock-and-loop-blueprint.png?raw=true)
 
-*Inspect the three columns in the blueprint above (or open the editable source at [`pattern-private-foundry-stock-and-loop-blueprint.drawio`](../assets/pattern-private-foundry-stock-and-loop-blueprint.drawio)). Notice that `outside-in-web` never talks to Microsoft Foundry directly, and every Azure data plane sits behind Private Link.*
+*Inspect the three columns in the blueprint above (or open the editable source at [`pattern-private-foundry-stock-and-loop-blueprint.drawio`](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio)). Notice that `outside-in-web` never talks to Microsoft Foundry directly, and every Azure data plane sits behind Private Link.*
 
 ### 1. Retiring Azure Container Apps Jobs for 5 Native Foundry Routines
 
@@ -119,7 +119,7 @@ Three trade-offs are worth keeping in mind before you adopt this blueprint:
 
 You don't need a full private landing zone to see these workflows run. Follow [`QUICKSTART.md`](../../QUICKSTART.md) to run all six agents locally against live Microsoft Foundry models using `az login` and `.local-data/`. Trigger a News Scout sweep, let Research Author publish a cited brief, and watch `ActionAgent` stage real `.pptx`, `.docx`, `.ics`, and `.eml` drafts for Elena, Marcus, and Priya.
 
-Once you see the chassis running, open [`docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio`](../assets/pattern-private-foundry-stock-and-loop-blueprint.drawio) and try mapping in your own Owner Goals and trusted domains. If you've built another clean pattern for Foundry Routine timeouts or private-link CI gates, I'd enjoy comparing notes.
+Once you see the chassis running, open [`docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio`](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio) and try mapping in your own Owner Goals and trusted domains. If you've built another clean pattern for Foundry Routine timeouts or private-link CI gates, I'd enjoy comparing notes.
 
 ## References
 

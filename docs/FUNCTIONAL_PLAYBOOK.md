@@ -25,9 +25,9 @@ All 24 needs in this playbook are implemented in Outside-in Insights, but **10 e
 4. **Operational Simplicity & Zero-Trust Security:** Collapsing scheduling into native serverless routines and enforcing private-only, zero-secret enterprise boundaries by construction (`#08`, `#09`).
 5. **Accessible Executive Delivery:** Turning multi-source intelligence into calm, low-vision-accessible reading and personalized weekly audio briefings with zero external CDNs (`#10`).
 
-![Outside-in Insights — Top 10 Most Impactful Functional Needs](assets/outside-in-insights-top10-functional-needs.png)
+![Outside-in Insights — Top 10 Most Impactful Functional Needs](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/outside-in-insights-top10-functional-needs.png?raw=true)
 
-*Diagram regeneration prompt: [`assets/outside-in-insights-top10-functional-needs.prompt.md`](assets/outside-in-insights-top10-functional-needs.prompt.md).*
+*Diagram regeneration prompt: [`assets/outside-in-insights-top10-functional-needs.prompt.md`](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/outside-in-insights-top10-functional-needs.prompt.md).*
 
 **Accessible diagram summary:** The blueprint flows left to right across three pillars:
 1. **Trust & Discovery (`01`–`03`):** Claim-Level Provenance, AI-Slop & Quality Screening, and Strictly Offline Synthesis establish an auditable boundary between online search and offline authoring.

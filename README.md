@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/outside-in-insights-hero-banner.png" alt="Outside-in Insights — Persistent, Proactive Agents for Enterprise Business Processes on Microsoft Foundry" width="100%" />
+<img src="https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/outside-in-insights-hero-banner.png?raw=true" alt="Outside-in Insights — Persistent, Proactive Agents for Enterprise Business Processes on Microsoft Foundry" width="100%" />
 
 # Outside-in Insights
 
@@ -14,7 +14,7 @@
 [![Microsoft Foundry](https://img.shields.io/badge/Microsoft_Foundry-gpt--6.2--sol_%2B_Decision--1.1-0078D4?style=flat-square)](docs/ARCHITECTURE.md)
 [![Microsoft Agent Framework](https://img.shields.io/badge/Microsoft_Agent_Framework-6_Hosted_Agents_%C2%B7_5_Routines-5C2D91?style=flat-square)](agents/src/outside_in_agents/)
 [![Zero Public IPs · Entra ID RBAC](https://img.shields.io/badge/Zero_Public_IPs-Entra_ID_RBAC-0E7C66?style=flat-square)](SECURITY.md)
-[![Customer Deck](https://img.shields.io/badge/Presentation-Customer_Deck_%C2%B7_PPTX_%2F_PDF-B45309?style=flat-square)](docs/Outside-in-Insights-Customer-Presentation.pdf)
+[![Customer Deck](https://img.shields.io/badge/Presentation-Customer_Deck_%C2%B7_PPTX_%2F_PDF-B45309?style=flat-square)](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/Outside-in-Insights-Customer-Presentation.pdf)
 [![Blog & LinkedIn Series](https://img.shields.io/badge/Blog_Series-3_Posts_%2B_5_LinkedIn-1F2937?style=flat-square)](docs/blog-series/README.md)
 
 <p>
@@ -24,7 +24,7 @@
   <a href="#six-connected-hosted-agents-five-routines--three-control-loops">Meet the 6 Agents</a> ·
   <a href="#architect-playbooks--systems-thinking">Architect Playbooks</a> ·
   <a href="#run-locally-or-deploy-privately">Quickstart</a> ·
-  <a href="docs/Outside-in-Insights-Customer-Presentation.pdf">Customer Deck</a> ·
+  <a href="https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/Outside-in-Insights-Customer-Presentation.pdf">Customer Deck</a> ·
   <a href="docs/blog-series/README.md">Blog Series</a> ·
   <a href="ROADMAP.md">Roadmap</a>
 </p>
@@ -37,9 +37,9 @@
 
 | Audience | Recommended Starting Points | What You'll Walk Away With |
 | --- | --- | --- |
-| **Executives & Business Sponsors** | [**Customer Presentation (`.pptx`)**](docs/Outside-in-Insights-Customer-Presentation.pptx) / [**(`.pdf`)**](docs/Outside-in-Insights-Customer-Presentation.pdf) · [**Pattern Guide**](docs/PATTERNS.md) · [**Outside-in Insights to Action**](docs/PATTERN_OUTSIDE_IN_INSIGHTS.md) | Why persistent, proactive agents outperform inside-out dashboards and reactive chat—and how offline isolation plus explicit human approval protect executive trust while preparing real role-specific work before 9 a.m. |
+| **Executives & Business Sponsors** | [**Customer Presentation (`.pptx`)**](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/Outside-in-Insights-Customer-Presentation.pptx) / [**(`.pdf`)**](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/Outside-in-Insights-Customer-Presentation.pdf) · [**Pattern Guide**](docs/PATTERNS.md) · [**Outside-in Insights to Action**](docs/PATTERN_OUTSIDE_IN_INSIGHTS.md) | Why persistent, proactive agents outperform inside-out dashboards and reactive chat—and how offline isolation plus explicit human approval protect executive trust while preparing real role-specific work before 9 a.m. |
 | **Product Managers** | [**Outside-in Insights to Action**](docs/PATTERN_OUTSIDE_IN_INSIGHTS.md) · [**Persona Action Agent Spec**](docs/DESIGN_PERSONA_ACTION_AGENT.md) · [**Cross-Pattern Blog & LinkedIn Series**](docs/blog-series/README.md) · [**Functional Playbook (`F-01`–`F-24`)**](docs/FUNCTIONAL_PLAYBOOK.md) | How multi-depth briefs, weekly audio, real downloadable artifacts with inline edit regeneration, and single-turn owner steering create a calm product business teams trust. |
-| **Solution Architects & Platform Engineers** | [**Bounded Autonomy**](docs/PATTERN_BOUNDED_AUTONOMY.md) · [**Private Foundry Stock-and-Loop**](docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md) (+ [editable `.drawio`](docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio)) · [**Technical Playbook (`T-01`–`T-21`)**](docs/TECHNICAL_PLAYBOOK.md) · [**Architecture & ADRs**](docs/ARCHITECTURE.md) | Vendor-neutral runtime envelopes, two-stage deterministic + `Decision-1.1` gates, 6 dual-protocol Hosted Agents, 5 Foundry Routines (zero ACA Jobs), Private Link topology, and ADR-001 / ADR-002 trade-offs. |
+| **Solution Architects & Platform Engineers** | [**Bounded Autonomy**](docs/PATTERN_BOUNDED_AUTONOMY.md) · [**Private Foundry Stock-and-Loop**](docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md) (+ [editable `.drawio`](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio)) · [**Technical Playbook (`T-01`–`T-21`)**](docs/TECHNICAL_PLAYBOOK.md) · [**Architecture & ADRs**](docs/ARCHITECTURE.md) | Vendor-neutral runtime envelopes, two-stage deterministic + `Decision-1.1` gates, 6 dual-protocol Hosted Agents, 5 Foundry Routines (zero ACA Jobs), Private Link topology, and ADR-001 / ADR-002 trade-offs. |
 | **AI & Cloud Engineers** | [**Quickstart Guide**](QUICKSTART.md) · [**MAF Cyclic Workflows**](agents/src/outside_in_agents/) · [**Systems Thinking Philosophy**](docs/DESIGN_PHILOSOPHY.md) · [**Contributing & Local CI**](CONTRIBUTING.md) | Run live against Microsoft Foundry locally in minutes, inspect teaching-first `WorkflowBuilder` graphs, or deploy privately with Terraform, Hosted Agents, and Foundry Routines. |
 
 ---
@@ -70,7 +70,7 @@ Most enterprise analytics look **inside-out**—reporting yesterday's internal m
 Flattening business value, agent control loops, and private cloud infrastructure into one generic "AI agent architecture" hides the pieces you can actually reuse. Outside-in Insights separates **three cleanly stacked patterns** in the [**Pattern Documentation Suite (`docs/PATTERNS.md`)**](docs/PATTERNS.md) — **Business Pattern → Technical Pattern → Foundry Implementation Pattern** — summarized in one glance below:
 
 <p align="center">
-  <a href="docs/PATTERNS.md"><img src="docs/assets/pattern-three-layer-elevator-pitch-ignite.png" alt="Unified Three-Layer Pattern Stack infographic showing Layer 1 Business Pattern Outside-in Insights to Action for Executives and Product Leaders driving Layer 2 Technical Pattern Bounded Autonomy for PMs and Solution Architects realized on Microsoft Foundry via Layer 3 Private Foundry Stock-and-Loop for Cloud and Security Architects" width="100%" /></a>
+  <a href="docs/PATTERNS.md"><img src="https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-three-layer-elevator-pitch-ignite.png?raw=true" alt="Unified Three-Layer Pattern Stack infographic showing Layer 1 Business Pattern Outside-in Insights to Action for Executives and Product Leaders driving Layer 2 Technical Pattern Bounded Autonomy for PMs and Solution Architects realized on Microsoft Foundry via Layer 3 Private Foundry Stock-and-Loop for Cloud and Security Architects" width="100%" /></a>
   <br />
   <sub><strong>One-Glance Elevator Pitch (<a href="docs/PATTERNS.md"><code>docs/PATTERNS.md</code></a>):</strong> <strong>1. Outside-in Insights to Action</strong> (Curated Signal Sweep &rarr; Claim-Verified Briefs &rarr; Prepared Next Actions &rarr; Human Approval Gate) &rarr; <strong>2. Bounded Autonomy</strong> (Hard Runtime Envelopes &rarr; Offline Synthesis &amp; Drafts &rarr; Two-Stage Quality Gate &rarr; Three Nested Loops) &rarr; <strong>3. Private Foundry Stock-and-Loop</strong> (5 Foundry Routines &rarr; 6 MAF Hosted Agents &rarr; Web IQ &amp; Offline Blob KB &rarr; Private Zero-Trust Edge).</sub>
 </p>
@@ -78,12 +78,12 @@ Flattening business value, agent control loops, and private cloud infrastructure
 <table width="100%">
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/PATTERN_OUTSIDE_IN_INSIGHTS.md"><img src="docs/assets/pattern-outside-in-insights-ignite.png" alt="Business Pattern: Outside-in Insights to Action showing Goals and Trust flowing through Stage 1 Proactive Sweep, Stage 2 Offline Verified Synthesis, Stage 3 Multi-Depth Briefs and Weekly HD Audio, Stage 4 Prepared Actions with real .pptx .docx .eml .ics files behind a Human Approval gate, and a Human-Led Steering Loop" width="100%" /></a>
+      <a href="docs/PATTERN_OUTSIDE_IN_INSIGHTS.md"><img src="https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-outside-in-insights-ignite.png?raw=true" alt="Business Pattern: Outside-in Insights to Action showing Goals and Trust flowing through Stage 1 Proactive Sweep, Stage 2 Offline Verified Synthesis, Stage 3 Multi-Depth Briefs and Weekly HD Audio, Stage 4 Prepared Actions with real .pptx .docx .eml .ics files behind a Human Approval gate, and a Human-Led Steering Loop" width="100%" /></a>
       <br />
       <sub><strong>1. Business Pattern &mdash; <a href="docs/PATTERN_OUTSIDE_IN_INSIGHTS.md">Outside-in Insights to Action</a>:</strong> Four-stage operating model turning curated external signals into goal-anchored briefs, weekly audio, and role-ready <strong>Prepared Actions</strong> gated behind <strong>Human Approval</strong>.</sub>
     </td>
     <td width="50%" valign="top">
-      <a href="docs/PATTERN_BOUNDED_AUTONOMY.md"><img src="docs/assets/pattern-bounded-autonomy-ignite.png" alt="Technical Pattern: Bounded Autonomy showing the dashed Hard Runtime Envelope with Offline Drafting Isolation, 300s Single-Flight Lease, 1 Work Unit per Run, Zero-Token Idle No-Op, and 3-Strike Quarantine wrapping Scoped Workflow, Deterministic Code Validators, Independent Decision Evaluator, Durable Stocks, HITL Approval Gate, and 3 Nested Loops" width="100%" /></a>
+      <a href="docs/PATTERN_BOUNDED_AUTONOMY.md"><img src="https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-bounded-autonomy-ignite.png?raw=true" alt="Technical Pattern: Bounded Autonomy showing the dashed Hard Runtime Envelope with Offline Drafting Isolation, 300s Single-Flight Lease, 1 Work Unit per Run, Zero-Token Idle No-Op, and 3-Strike Quarantine wrapping Scoped Workflow, Deterministic Code Validators, Independent Decision Evaluator, Durable Stocks, HITL Approval Gate, and 3 Nested Loops" width="100%" /></a>
       <br />
       <sub><strong>2. Technical Pattern &mdash; <a href="docs/PATTERN_BOUNDED_AUTONOMY.md">Bounded Autonomy</a>:</strong> Server-side hard envelopes, dual offline isolation, deterministic <strong>Code Validators &rarr; Independent Decision Evaluator</strong> two-stage gates, atomic stocks with a <strong>HITL Approval Gate</strong>, and <strong>3 nested feedback loops</strong>.</sub>
     </td>
@@ -91,9 +91,9 @@ Flattening business value, agent control loops, and private cloud infrastructure
 </table>
 
 <p align="center">
-  <a href="docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md"><img src="docs/assets/pattern-private-foundry-stock-and-loop-blueprint.png" alt="Foundry Implementation Pattern Rev 2.0: Private Foundry Stock-and-Loop blueprint showing Private App and Identity with zero Public IPs, Microsoft Foundry Project with 5 Foundry Routines sole scheduler and 6 Dual-Protocol Hosted Workflows including offline Research Author and offline Action Workflow, Foundry Models and OpenTelemetry AMPLS Tracing, Atomic Azure Blob Storage Stocks with artifacts and Offline Foundry IQ, and the External Azure Compliance Boundary for Microsoft Web IQ" width="100%" /></a>
+  <a href="docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md"><img src="https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-private-foundry-stock-and-loop-blueprint.png?raw=true" alt="Foundry Implementation Pattern Rev 2.0: Private Foundry Stock-and-Loop blueprint showing Private App and Identity with zero Public IPs, Microsoft Foundry Project with 5 Foundry Routines sole scheduler and 6 Dual-Protocol Hosted Workflows including offline Research Author and offline Action Workflow, Foundry Models and OpenTelemetry AMPLS Tracing, Atomic Azure Blob Storage Stocks with artifacts and Offline Foundry IQ, and the External Azure Compliance Boundary for Microsoft Web IQ" width="100%" /></a>
   <br />
-  <sub><strong>3. Foundry Implementation Pattern &mdash; <a href="docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md">Private Foundry Stock-and-Loop (Rev 2.0)</a>:</strong> <strong>6 Dual-Protocol Hosted Agents</strong>, <strong>5 Foundry Routines</strong> (sole scheduler, zero ACA Jobs), strictly offline Research Author &amp; Action Workflow, atomic Blob Storage stocks &amp; real artifacts, Internal ACA + Entra ID + Private Link, and default-on AMPLS tracing &mdash; <a href="docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio">editable <code>.drawio</code> source included</a>.</sub>
+  <sub><strong>3. Foundry Implementation Pattern &mdash; <a href="docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md">Private Foundry Stock-and-Loop (Rev 2.0)</a>:</strong> <strong>6 Dual-Protocol Hosted Agents</strong>, <strong>5 Foundry Routines</strong> (sole scheduler, zero ACA Jobs), strictly offline Research Author &amp; Action Workflow, atomic Blob Storage stocks &amp; real artifacts, Internal ACA + Entra ID + Private Link, and default-on AMPLS tracing &mdash; <a href="https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio">editable <code>.drawio</code> source included</a>.</sub>
 </p>
 
 ---
@@ -219,12 +219,12 @@ Use our paired architect playbooks to map stakeholder requirements directly to v
 <table width="100%">
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/FUNCTIONAL_PLAYBOOK.md"><img src="docs/assets/outside-in-insights-top10-functional-needs.png" alt="Top 10 Most Impactful Functional Needs diagram across Trust and Discovery, Autonomous Quality and Control, and Enterprise Scale and Delivery" width="100%" /></a>
+      <a href="docs/FUNCTIONAL_PLAYBOOK.md"><img src="https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/outside-in-insights-top10-functional-needs.png?raw=true" alt="Top 10 Most Impactful Functional Needs diagram across Trust and Discovery, Autonomous Quality and Control, and Enterprise Scale and Delivery" width="100%" /></a>
       <br />
       <sub><strong><a href="docs/FUNCTIONAL_PLAYBOOK.md">Functional Architecture Playbook (<code>F-01</code>&ndash;<code>F-24</code>)</a>:</strong> <em>Needs &rarr; Solutions</em> catalog mapping 24 stakeholder requirements to proven guardrails, boundaries, and paired technical cards.</sub>
     </td>
     <td width="50%" valign="top">
-      <a href="docs/TECHNICAL_PLAYBOOK.md"><img src="docs/assets/outside-in-insights-top10-technical-components.png" alt="Top 10 Most Impactful Technical Components diagram across Foundational Microsoft Foundry and Grounding Primitives, Orchestration and Deterministic Safety, Durable State and Zero-Trust Boundaries, and Default-On Observability" width="100%" /></a>
+      <a href="docs/TECHNICAL_PLAYBOOK.md"><img src="https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/outside-in-insights-top10-technical-components.png?raw=true" alt="Top 10 Most Impactful Technical Components diagram across Foundational Microsoft Foundry and Grounding Primitives, Orchestration and Deterministic Safety, Durable State and Zero-Trust Boundaries, and Default-On Observability" width="100%" /></a>
       <br />
       <sub><strong><a href="docs/TECHNICAL_PLAYBOOK.md">Technical Architecture Playbook (<code>T-01</code>&ndash;<code>T-21</code>)</a>:</strong> <em>Components &rarr; When to Use Them</em> catalog detailing when to reach for each Microsoft Foundry, MAF, Storage, and zero-trust Azure primitive—and where each needs a partner control.</sub>
     </td>
@@ -298,14 +298,20 @@ See [**`QUICKSTART.md`**](QUICKSTART.md) for complete step-by-step commands and 
 
 ## Documentation, Presentations & Blog Series
 
+Presentations, their generators, diagram assets and the Morning Alabaster redesign
+are maintained in
+[`hoopdad/writings`](https://github.com/hoopdad/writings/tree/main/linkedin/outside-in-insights/resources/presentation).
+The links below point to that repository; application documentation and UI
+screenshots remain here.
+
 | Document | Purpose |
 | --- | --- |
-| [**`docs/Outside-in-Insights-Customer-Presentation.pptx`**](docs/Outside-in-Insights-Customer-Presentation.pptx) · [**`.pdf`**](docs/Outside-in-Insights-Customer-Presentation.pdf) | **Customer Presentation Deck:** Executive, PM, and Solution Architect slide deck covering the 3-layer pattern stack, live NFIP → Harborline flow, and private Foundry architecture |
+| [**`docs/Outside-in-Insights-Customer-Presentation.pptx`**](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/Outside-in-Insights-Customer-Presentation.pptx) · [**`.pdf`**](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/Outside-in-Insights-Customer-Presentation.pdf) | **Customer Presentation Deck:** Executive, PM, and Solution Architect slide deck covering the 3-layer pattern stack, live NFIP → Harborline flow, and private Foundry architecture |
 | [**`docs/blog-series/README.md`**](docs/blog-series/README.md) | **Cross-Pattern Blog & LinkedIn Series:** 3 practitioner blog posts + 5 companion LinkedIn posts weaving all three patterns end to end |
 | [**`docs/PATTERNS.md`**](docs/PATTERNS.md) | Executive, PM, and Architect Pattern Guide, elevator pitches & authoritative Dec 2026 Microsoft naming guide |
 | [**`docs/PATTERN_OUTSIDE_IN_INSIGHTS.md`**](docs/PATTERN_OUTSIDE_IN_INSIGHTS.md) | **Business Pattern:** *Outside-in Insights to Action* operating model, Stage 4 prepared actions & HITL approval |
 | [**`docs/PATTERN_BOUNDED_AUTONOMY.md`**](docs/PATTERN_BOUNDED_AUTONOMY.md) | **Technical Pattern:** Long-running *Bounded Autonomy*, dual offline isolation, two-stage gates & 3 nested feedback loops |
-| [**`docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md`**](docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md) | **Foundry Implementation Pattern:** *Private Foundry Stock-and-Loop* (6 Hosted Agents, 5 Routines, zero ACA Jobs + editable [`.drawio`](docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio)) |
+| [**`docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md`**](docs/PATTERN_PRIVATE_FOUNDRY_STOCK_AND_LOOP.md) | **Foundry Implementation Pattern:** *Private Foundry Stock-and-Loop* (6 Hosted Agents, 5 Routines, zero ACA Jobs + editable [`.drawio`](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-private-foundry-stock-and-loop-blueprint.drawio)) |
 | [**`docs/DESIGN_PERSONA_ACTION_AGENT.md`**](docs/DESIGN_PERSONA_ACTION_AGENT.md) | Persona-Driven Action Agent, 3 Crestline Specialty Insurance personas & offline real artifact generation spec |
 | [**`docs/FUNCTIONAL_PLAYBOOK.md`**](docs/FUNCTIONAL_PLAYBOOK.md) | Functional Architecture Playbook (*Needs → Solutions*, `F-01`–`F-24`) |
 | [**`docs/TECHNICAL_PLAYBOOK.md`**](docs/TECHNICAL_PLAYBOOK.md) | Technical Architecture Playbook (*Components → When to Use Them*, `T-01`–`T-21`) |

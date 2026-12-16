@@ -8,7 +8,7 @@ Giving an AI agent a recurring job is easy in a Tuesday afternoon demo. Keeping 
 
 **Bounded Autonomy** is the vendor-neutral technical pattern we use to run persistent, long-running multi-step work safely while the runtime harness enforces network isolation, cost budgets, deterministic quality gates, state integrity, and explicit human approval before any action commits. You never rely on wishful prompting to keep things safe.
 
-![Bounded Autonomy Technical Pattern showing the Hard Runtime Envelope containing Scoped Workflow, Two-Stage Code Guardrails and Independent Evaluator, Durable Stocks with HITL Approval Commit Boundary, Inner Repair Loop, Trend Adaptation Loop, and Human Steering](assets/pattern-bounded-autonomy-ignite.png)
+![Bounded Autonomy Technical Pattern showing the Hard Runtime Envelope containing Scoped Workflow, Two-Stage Code Guardrails and Independent Evaluator, Durable Stocks with HITL Approval Commit Boundary, Inner Repair Loop, Trend Adaptation Loop, and Human Steering](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/pattern-bounded-autonomy-ignite.png?raw=true)
 
 *Notice the core architectural separation in the diagram above. Safety floors live in the dashed Hard Runtime Envelope and deterministic Code Guardrails, nuanced judgment belongs to an independent decision evaluator, state persists in atomic Durable Stocks with an explicit HITL approval boundary before workspace commits, and adaptation runs across three nested feedback loops.*
 

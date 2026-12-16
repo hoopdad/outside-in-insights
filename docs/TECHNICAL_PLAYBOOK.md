@@ -39,9 +39,9 @@ We elevated 10 building blocks (spanning 13 component cards where tightly couple
 3. **Durable State & Zero-Trust Boundaries (`#08`–`#09`):** Decoupling agents through atomic Blob Storage stocks and leases inside a zero-public-IP, Entra-authenticated, Private Link perimeter.
 4. **Default-On Production Observability (`#10`):** Exporting end-to-end GenAI spans and search-cost telemetry over AMPLS into Microsoft Foundry Portal before the first scheduled run goes live.
 
-![Outside-in Insights — Top 10 Most Impactful Technical Components](assets/outside-in-insights-top10-technical-components.png)
+![Outside-in Insights — Top 10 Most Impactful Technical Components](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/outside-in-insights-top10-technical-components.png?raw=true)
 
-*Diagram regeneration prompt: [`assets/outside-in-insights-top10-technical-components.prompt.md`](assets/outside-in-insights-top10-technical-components.prompt.md).*
+*Diagram regeneration prompt: [`assets/outside-in-insights-top10-technical-components.prompt.md`](https://github.com/hoopdad/writings/blob/main/linkedin/outside-in-insights/resources/presentation/docs/assets/outside-in-insights-top10-technical-components.prompt.md).*
 
 > **Accessible Diagram Summary:** Three left-to-right architectural layers flow horizontally across a Microsoft Azure, Microsoft Foundry, Foundry IQ, Web IQ, and Entra ID & Private Link foundation:
 > 1. **Intelligence & Grounding** (`01` Microsoft Foundry `gpt-6.2-sol`, `02` Microsoft Decision 1.1, `03` Web IQ Responses `web_search`, `04` Foundry IQ Offline Blob KB) flows right into:
