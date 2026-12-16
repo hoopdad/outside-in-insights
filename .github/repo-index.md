@@ -6,7 +6,14 @@ Compact navigation map for the **Outside-in Insights** multi-agent research, eva
 
 ## Freshness
 
-- **Presentation ownership migration (base `32d752d`):** Removed `docs/assets/`,
+- **README link refresh (base `65584cc`):** Customer decks and diagram images are
+  tracked locally again under `docs/Outside-in-Insights-Customer-Presentation.{pptx,pdf}`
+  and `docs/assets/`. `docs/blog-series/` is absent; the README links to
+  `https://hoopdad.github.io/` for related posts. README resources stay in this
+  repository except for links to that blog and `hoopdad/outside-in-insights`.
+  This documentation-only change adds or deletes no paths and changes no runtime
+  boundaries. Earlier migration notes below describe historical ownership.
+- **Presentation ownership migration (base `32d752d`, historical):** Removed `docs/assets/`,
   `docs/re-design/`, `docs/Outside-in-Insights-Customer-Presentation.{pptx,pdf}`,
   and `docs/create-outside-in-insights-deck.js` after all 42 files were preserved
   byte-for-byte on `hoopdad/writings` `main` (`34ac1755`). Presentations, both
