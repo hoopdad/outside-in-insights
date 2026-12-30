@@ -1,0 +1,124 @@
+# Upstream API is injected at runtime via nginx-unprivileged envsubst templating.
+upstream api_upstream {
+    server ${API_UPSTREAM};
+}
+
+# Envoy (ACA ingress) routes on Host: send the upstream app name (port stripped), never the client's Host.
+map "${API_UPSTREAM}" $api_upstream_host {
+    default "${API_UPSTREAM}";
+    "~^(?<upstream_name>[^:]+)" $upstream_name;
+}
+
+# Records whether each API call carried the managed-identity token (never the token itself).
+log_format api '$remote_addr - $remote_user [$time_local] "$request" '
+               '$status $body_bytes_sent "$http_user_agent" api_auth=$api_auth_state';
+
+server {
+    listen 8080;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+    server_tokens off;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    # ACA Built-in Entra Auth (Easy Auth) enforces CSRF protection on cookie-authenticated
+    # browser POST requests by verifying a same-origin Referer header; `same-origin` satisfies
+    # that check while still sending no Referer on any cross-origin navigation or request.
+    add_header Referrer-Policy same-origin always;
+    add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'" always;
+
+    location = /health {
+        default_type application/json;
+        return 200 '{"status":"ok"}';
+    }
+
+    # nginx drops inherited server-level add_header directives whenever a location defines
+    # its own add_header, so every non-/api/ location with Cache-Control repeats all four
+    # security headers below.
+    location = /version {
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options DENY always;
+        add_header Referrer-Policy same-origin always;
+        add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'" always;
+        alias /usr/share/nginx/html/version.json;
+    }
+
+    location = /index.html {
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options DENY always;
+        add_header Referrer-Policy same-origin always;
+        add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'" always;
+    }
+
+    location /assets/ {
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options DENY always;
+        add_header Referrer-Policy same-origin always;
+        add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'" always;
+    }
+
+    location = /_api_token {
+        internal;
+        js_content api_token.authorize;
+    }
+
+    location @api_token_unavailable {
+        default_type application/json;
+        return 503 '{"detail":"The web app could not authenticate to the API. Try again shortly."}';
+    }
+
+    location /api/ {
+        auth_request /_api_token;
+        auth_request_set $api_authorization $sent_http_x_api_authorization;
+        auth_request_set $api_auth_state $sent_http_x_api_auth_state;
+        # auth_request reports a failed token lookup as 500; upstream 500s are not intercepted.
+        error_page 500 = @api_token_unavailable;
+        access_log /var/log/nginx/access.log api;
+
+        proxy_pass ${API_UPSTREAM_SCHEME}://api_upstream;
+        proxy_ssl_server_name on;
+        proxy_ssl_name $api_upstream_host;
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 4;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $api_upstream_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto ${API_UPSTREAM_SCHEME};
+
+        # The API authenticates this container, not the browser: replace the browser's credentials
+        # with the managed-identity token.
+        proxy_set_header Authorization $api_authorization;
+        proxy_set_header Cookie "";
+        proxy_set_header X-ZUMO-AUTH "";
+        proxy_set_header X-MS-TOKEN-AAD-ID-TOKEN "";
+        proxy_set_header X-MS-TOKEN-AAD-ACCESS-TOKEN "";
+        proxy_set_header X-MS-TOKEN-AAD-REFRESH-TOKEN "";
+
+        # API auth rewrites X-MS-CLIENT-PRINCIPAL* to describe this container, so the signed-in user
+        # travels separately. Always set here, so a browser cannot supply its own values.
+        proxy_set_header X-MS-CLIENT-PRINCIPAL "";
+        proxy_set_header X-MS-CLIENT-PRINCIPAL-ID "";
+        proxy_set_header X-MS-CLIENT-PRINCIPAL-NAME "";
+        proxy_set_header X-MS-CLIENT-PRINCIPAL-IDP "";
+        proxy_set_header X-Outside-In-User-Principal $http_x_ms_client_principal;
+        proxy_set_header X-Outside-In-User-Name $http_x_ms_client_principal_name;
+
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+        chunked_transfer_encoding off;
+        add_header X-Accel-Buffering no always;
+    }
+
+    location / {
+        try_files $uri /index.html;
+    }
+}
